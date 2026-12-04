@@ -1,5 +1,6 @@
 //! Shared application services independent of the GUI.
 mod store;
+pub mod artwork;
 pub use store::Store;
 use iptv_library::{Entry, Item};
 use iptv_providers::stalker::{field, Config, Kind, Playback, SeriesEntry, Stalker};
