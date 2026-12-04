@@ -122,6 +122,7 @@ impl PlayerHandle {
         slint::spawn_local(async move {
             use futures::StreamExt;
             while let Some(message) = bus.next().await {
+                if active_for_bus.borrow().is_none() { continue; }
                 match message.view() {
                     gst::MessageView::Buffering(value) => {
                         if let Some(window) = weak_for_bus.upgrade() {
@@ -214,6 +215,7 @@ impl PlayerHandle {
                     }
                     gst::MessageView::Error(error) => {
                         let message = error.error().to_string();
+                        eprintln!("GStreamer playback error: {message}; debug: {:?}", error.debug());
                         finish_current(
                             &pipeline_for_bus,
                             &store_for_bus,
@@ -221,7 +223,9 @@ impl PlayerHandle {
                             &active_for_bus,
                             false,
                         );
+                        stop_and_flush(&pipeline_for_bus);
                         if let Some(window) = weak_for_bus.upgrade() {
+                            window.set_video_frame(slint::Image::default());
                             window
                                 .set_playback_status(format!("Playback failed: {message}").into());
                             window.set_playback_playing(false);
@@ -272,7 +276,22 @@ impl PlayerHandle {
             );
             stop_and_flush(&play_pipeline);
             if let Some(window) = play_weak.upgrade() {
-                window.set_active_screen(if kind == "live" { "Live TV" } else { "Player" }.into());
+                if kind == "live" {
+                    if window.get_active_screen() != "Live TV" {
+                        window.invoke_navigate("Live TV".into());
+                    }
+                    window.set_live_player_expanded(true);
+                    window.set_playback_kind("live".into());
+                    if window.get_selected_channel_id().as_str() != id.as_str() {
+                        window.invoke_select_live_channel(id.clone().into());
+                    }
+                } else {
+                    window.set_active_screen("Player".into());
+                    window.set_playback_kind(kind.clone().into());
+                    window.invoke_select_live_channel("".into());
+                }
+                window.set_video_frame(slint::Image::default());
+                window.set_track_selector_open(false);
                 window.set_playback_title("Opening stream…".into());
                 window.set_playback_status("Resolving portal stream…".into());
                 window.set_playback_playing(false);
@@ -289,7 +308,7 @@ impl PlayerHandle {
             let _ = slint::spawn_local(async move {
                 let lookup_kind = kind.clone();
                 let lookup_id = id.clone();
-                let entry = match store
+                let lookup_result = store
                     .run(move |db| {
                         if lookup_kind == "episode" {
                             let [series, season, episode]: [String; 3] =
@@ -336,8 +355,9 @@ impl PlayerHandle {
                                 .map_err(|error| error.to_string())
                         }
                     })
-                    .await
-                {
+                    .await;
+                if generation.get() != current_generation { return; }
+                let entry = match lookup_result {
                     Ok(Some(entry)) => entry,
                     Ok(None) => {
                         if let Some(window) = weak.upgrade() {
@@ -358,6 +378,9 @@ impl PlayerHandle {
                 };
                 if generation.get() != current_generation {
                     return;
+                }
+                if let Some(window) = weak.upgrade() {
+                    window.set_playback_title(entry.item.title.clone().into());
                 }
                 let episode = if entry.item.kind == "episode" {
                     let identity: [String; 3] = match serde_json::from_str(&entry.item.id) {
@@ -469,6 +492,13 @@ impl PlayerHandle {
                 let preferences = iptv_core::playback::preferences(&store, profile)
                     .await
                     .unwrap_or_default();
+                if generation.get() != current_generation {
+                    let _ = store.post(move |db| {
+                        let _ = db.checkpoint_session(history_id, 0, 0, 0, false, true);
+                    });
+                    let _ = portal.send(Command::Finish(session, None));
+                    return;
+                }
                 stop_and_flush(&pipeline);
                 pipeline.set_property("uri", playback.url.as_str());
                 pipeline.set_property("volume", preferences.volume);
@@ -526,7 +556,14 @@ impl PlayerHandle {
 
         let toggle_pipeline = pipeline.clone();
         let toggle_weak = weak.clone();
+        let toggle_active = active.clone();
         window.on_toggle_playback(move || {
+            if toggle_active.borrow().is_none() {
+                if let Some(window) = toggle_weak.upgrade() {
+                    window.invoke_retry_playback();
+                }
+                return;
+            }
             let state = toggle_pipeline.state(gst::ClockTime::ZERO).1;
             let next = if state == gst::State::Playing {
                 gst::State::Paused
@@ -572,6 +609,7 @@ impl PlayerHandle {
             stop_and_flush(&stop_pipeline);
             if let Some(window) = stop_weak.upgrade() {
                 window.set_playback_playing(false);
+                window.set_video_frame(slint::Image::default());
                 window.set_playback_status("Playback stopped.".into());
             }
         });
