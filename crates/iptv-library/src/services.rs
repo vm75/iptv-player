@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 1 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 2 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -19,6 +19,15 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             CREATE INDEX IF NOT EXISTS media_title ON media(account,kind,title);
             PRAGMA user_version=1;
         ")?;
+        tx.commit()?;
+    }
+    if version < 2 {
+        let tx=db.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS catalog_order(account TEXT NOT NULL,kind TEXT NOT NULL,category TEXT NOT NULL,id TEXT NOT NULL,rank INTEGER NOT NULL,PRIMARY KEY(account,kind,category,id));
+            CREATE TABLE IF NOT EXISTS series_nodes(account TEXT NOT NULL,series TEXT NOT NULL,season TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,number TEXT,rank INTEGER NOT NULL,PRIMARY KEY(account,series,season,id));
+            CREATE TABLE IF NOT EXISTS series_scopes(account TEXT NOT NULL,series TEXT NOT NULL,season TEXT NOT NULL,PRIMARY KEY(account,series,season));
+            CREATE TABLE IF NOT EXISTS metadata(account TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(account,kind,id));
+            PRAGMA user_version=2;")?;
         tx.commit()?;
     }
     Ok(())
@@ -167,12 +176,60 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),2);
     }
     #[test]
     fn future_database_is_rejected() {
         let db=Connection::open_in_memory().unwrap();
         db.execute_batch("PRAGMA user_version=999").unwrap();
         assert!(migrate(&db).is_err());
+    }
+}
+
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct SeriesNode { pub id:String,pub title:String,pub number:Option<String> }
+
+impl Library {
+    pub fn visible_categories(&self,profile:i64,kind:&str)->Result<Vec<String>> {
+        let mut stmt=self.db.prepare("SELECT c.id FROM profiles p JOIN categories c ON c.account=p.account WHERE p.id=?1 AND c.kind=?2 AND c.id!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.id) ORDER BY c.id")?;
+        let rows=stmt.query_map(params![profile,kind],|r|r.get(0))?;
+        rows.collect()
+    }
+    /// Search all visible content types, independent of the current quick filter.
+    pub fn search(&self,profile:i64,term:&str,limit:u32,offset:u32)->Result<Vec<Entry>> {
+        let mut stmt=self.db.prepare("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0)
+            FROM profiles p JOIN media m ON m.account=p.account
+            LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
+            LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
+            LEFT JOIN metadata d ON d.account=m.account AND d.kind=m.kind AND d.id=m.id
+            WHERE p.id=?1 AND (instr(lower(m.title),lower(?2))>0 OR instr(lower(COALESCE(d.payload,'')),lower(?2))>0)
+            AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category))
+            ORDER BY (f.id IS NOT NULL) DESC,m.title COLLATE NOCASE,m.kind,m.id LIMIT ?3 OFFSET ?4")?;
+        let rows=stmt.query_map(params![profile,term,limit,offset],|r|Ok(Entry{item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?}))?;
+        rows.collect()
+    }
+    pub fn cache_metadata(&self,account:&str,kind:&str,id:&str,payload:&str)->Result<()> {
+        self.db.execute("INSERT INTO metadata VALUES(?1,?2,?3,?4,unixepoch()) ON CONFLICT(account,kind,id) DO UPDATE SET payload=excluded.payload,updated=excluded.updated",params![account,kind,id,payload])?;
+        Ok(())
+    }
+    pub fn cached_metadata(&self,account:&str,kind:&str,id:&str)->Result<Option<String>> {
+        self.db.query_row("SELECT payload FROM metadata WHERE account=?1 AND kind=?2 AND id=?3",params![account,kind,id],|r|r.get(0)).optional()
+    }
+    pub fn cache_series_nodes(&mut self,account:&str,series:&str,season:Option<&str>,nodes:&[SeriesNode])->Result<()> {
+        let scope=season.unwrap_or("");
+        let tx=self.db.transaction()?;
+        tx.execute("DELETE FROM series_nodes WHERE account=?1 AND series=?2 AND season=?3",params![account,series,scope])?;
+        for (rank,n) in nodes.iter().enumerate() {
+            tx.execute("INSERT INTO series_nodes VALUES(?1,?2,?3,?4,?5,?6,?7)",params![account,series,scope,n.id,n.title,n.number,rank as i64])?;
+        }
+        tx.execute("INSERT OR IGNORE INTO series_scopes VALUES(?1,?2,?3)",params![account,series,scope])?;
+        tx.commit()
+    }
+    pub fn cached_series_nodes(&self,account:&str,series:&str,season:Option<&str>)->Result<Option<Vec<SeriesNode>>> {
+        let scope=season.unwrap_or("");
+        if !self.db.query_row("SELECT EXISTS(SELECT 1 FROM series_scopes WHERE account=?1 AND series=?2 AND season=?3)",params![account,series,scope],|r|r.get::<_,bool>(0))? {return Ok(None);}
+        let mut stmt=self.db.prepare("SELECT id,title,number FROM series_nodes WHERE account=?1 AND series=?2 AND season=?3 ORDER BY rank,id")?;
+        let rows=stmt.query_map(params![account,series,scope],|r|Ok(SeriesNode{id:r.get(0)?,title:r.get(1)?,number:r.get(2)?}))?;
+        Ok(Some(rows.collect::<Result<Vec<_>>>()?))
     }
 }

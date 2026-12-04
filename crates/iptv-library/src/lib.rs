@@ -14,7 +14,7 @@ pub struct Category {
     pub hidden: bool,
 }
 #[derive(Clone,Copy)]
-pub enum Sort { Name, NameDescending, Added, Watched }
+pub enum Sort { Name, NameDescending, Added, Watched, Provider }
 impl Library {
     pub fn open(path:impl AsRef<Path>)->Result<Self>{Self::init(Connection::open(path)?)}
     pub fn memory()->Result<Self>{Self::init(Connection::open_in_memory()?)}
@@ -65,14 +65,15 @@ impl Library {
     }
     pub fn merge_category(&mut self,account:&str,kind:&str,category:&str,items:&[Item],complete:bool)->Result<()>{
         let tx=self.db.transaction()?;
-        if complete {tx.execute("DELETE FROM membership WHERE account=?1 AND kind=?2 AND category=?3",params![account,kind,category])?;}
+        if complete {tx.execute("DELETE FROM catalog_order WHERE account=?1 AND kind=?2 AND category=?3",params![account,kind,category])?;tx.execute("DELETE FROM membership WHERE account=?1 AND kind=?2 AND category=?3",params![account,kind,category])?;}
         {
             let mut upsert = tx.prepare("INSERT INTO media(account,kind,id,parent,title,raw,added) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(account,kind,id) DO UPDATE SET parent=excluded.parent,title=excluded.title,raw=excluded.raw,added=COALESCE(excluded.added,media.added)")?;
             let mut membership = tx.prepare("INSERT OR IGNORE INTO membership VALUES(?1,?2,?3,?4)")?;
-            for i in items {
+            for (rank,i) in items.iter().enumerate() {
                 if i.kind != kind { return Err(rusqlite::Error::InvalidQuery); }
                 upsert.execute(params![account, i.kind, i.id, i.parent, i.title, i.raw, i.added])?;
                 membership.execute(params![account, kind, i.id, category])?;
+                if complete { tx.execute("INSERT OR IGNORE INTO catalog_order VALUES(?1,?2,?3,?4,?5)",params![account,kind,category,i.id,rank as i64])?; }
             }
         }
         tx.execute("INSERT INTO sync_state VALUES(?1,?2,?3,?4,unixepoch()) ON CONFLICT(account,kind,category) DO UPDATE SET complete=excluded.complete,updated=excluded.updated",params![account,kind,category,complete])?;
@@ -114,7 +115,7 @@ impl Library {
         if add {self.db.execute("INSERT OR IGNORE INTO collection_items VALUES(?1,?2,?3)",params![collection,kind,id])?;}else{self.db.execute("DELETE FROM collection_items WHERE collection=?1 AND kind=?2 AND id=?3",params![collection,kind,id])?;}Ok(())
     }
     pub fn query(&self,profile:i64,kind:&str,category:Option<&str>,filter:&str,sort:Sort,limit:u32,offset:u32)->Result<Vec<Entry>>{
-        let order=match sort{Sort::Name=>"m.title COLLATE NOCASE",Sort::NameDescending=>"m.title COLLATE NOCASE DESC",Sort::Added=>"COALESCE(m.added,m.first_seen) DESC",Sort::Watched=>"w.last_played DESC"};
+        let order=match sort{Sort::Name=>"m.title COLLATE NOCASE",Sort::NameDescending=>"m.title COLLATE NOCASE DESC",Sort::Added=>"COALESCE(m.added,m.first_seen) DESC",Sort::Watched=>"w.last_played DESC",Sort::Provider=>"COALESCE((SELECT MIN(o.rank) FROM catalog_order o WHERE o.account=m.account AND o.kind=m.kind AND o.id=m.id AND (?3 IS NULL OR o.category=?3) AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=o.kind AND x.category=o.category)),9223372036854775807)"};
         let (source, visibility) = if category.is_some() {
             (
                 "profiles p JOIN membership c ON c.account=p.account AND c.kind=?2 AND c.category=?3
