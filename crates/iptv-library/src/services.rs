@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 6 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 7 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -75,6 +75,58 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             CREATE UNIQUE INDEX transfer_filename ON transfers(filename COLLATE NOCASE);
             PRAGMA user_version=6;")?;
         tx.commit()?;
+    }
+    if version < 7 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch("PRAGMA defer_foreign_keys=ON;
+            PRAGMA secure_delete=ON;
+            ALTER TABLE portal_favorites RENAME TO portal_favorites_live;
+            CREATE TABLE portal_favorites(
+                account TEXT NOT NULL, scope TEXT NOT NULL CHECK(scope IN ('live','vod')),
+                id TEXT NOT NULL, PRIMARY KEY(account,scope,id));
+            INSERT INTO portal_favorites SELECT account,'live',id FROM portal_favorites_live;
+            DROP TABLE portal_favorites_live;")?;
+        migrate_portal_account_keys(&tx)?;
+        // The previous provider did not verify all pages or classify the raw title rows.
+        tx.execute_batch("UPDATE sync_state SET complete=0;
+            PRAGMA user_version=7;")?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn migrate_portal_account_keys(db: &Connection) -> Result<()> {
+    const TABLES: &[&str] = &[
+        "profiles", "categories", "media", "membership", "sync_state", "series_episodes",
+        "episode_identity", "series_coverage", "catalog_order", "series_nodes", "series_scopes",
+        "metadata", "portal_favorites", "epg_programs", "epg_refresh", "transfers",
+    ];
+    let mut tables = Vec::new();
+    for &table in TABLES {
+        let exists: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+            [table], |row| row.get(0),
+        )?;
+        if exists {
+            tables.push(table);
+        }
+    }
+    let accounts = {
+        let sql = tables.iter().map(|table| format!("SELECT account FROM {table}"))
+            .collect::<Vec<_>>().join(" UNION ");
+        let mut stmt = db.prepare(&sql)?;
+        let rows = stmt.query_map([], |row| row.get::<_, Option<String>>(0))?;
+        rows.collect::<Result<Vec<_>>>()?
+    };
+    for old in accounts.into_iter().flatten() {
+        let Some((endpoint, mac)) = old.rsplit_once('|') else { continue; };
+        if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
+            continue;
+        }
+        let new = portal_account_key(endpoint, mac);
+        for table in &tables {
+            db.execute(&format!("UPDATE {table} SET account=?1 WHERE account=?2"), params![new,old])?;
+        }
     }
     Ok(())
 }
@@ -214,6 +266,38 @@ mod tests {
 #[cfg(test)]
 mod migration_tests {
     use super::*;
+
+    #[test]
+    fn v6_upgrade_preserves_account_data_under_the_private_key() {
+        let endpoint = "https://portal.invalid/stalker_portal/server/load.php";
+        let mac = "02:00:00:00:00:01";
+        let old = format!("{endpoint}|{mac}");
+        let key = portal_account_key(endpoint, mac);
+        let mut lib = Library::memory().unwrap();
+        let profile = lib.profile(&old, "Fixture").unwrap();
+        lib.category(&old, "live", "8", "News").unwrap();
+        lib.merge_category(&old, "live", "8", &[Item {
+            id: "42".into(), kind: "live".into(), title: "Channel".into(),
+            parent: None, raw: "{}".into(), added: None,
+        }], true).unwrap();
+        lib.enqueue_transfer(&old, &crate::TransferTarget::Live("42".into()), "Channel").unwrap();
+        lib.db.execute_batch("DROP TABLE portal_favorites;
+            CREATE TABLE portal_favorites(account TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(account,id));
+            PRAGMA user_version=6;").unwrap();
+        lib.db.execute("INSERT INTO portal_favorites VALUES(?1,'42')", [&old]).unwrap();
+
+        migrate(&lib.db).unwrap();
+
+        assert_eq!(lib.profile_account(profile).unwrap(), key);
+        assert_eq!(lib.profile(&key, "Fixture").unwrap(), profile);
+        assert!(lib.profiles(&old).unwrap().is_empty());
+        assert_eq!(lib.cached_categories(profile, "live").unwrap().len(), 1);
+        assert_eq!(lib.personal_items(profile, crate::PersonalView::PortalFavorites, 10).unwrap().len(), 1);
+        assert_eq!(lib.transfers(&key).unwrap().len(), 1);
+        assert!(!lib.category_synced(&key, "live", "8").unwrap());
+        assert!(lib.db.prepare("PRAGMA foreign_key_check").unwrap().query([]).unwrap().next().unwrap().is_none());
+    }
+
     #[test]
     fn legacy_database_preserves_watch_and_is_idempotent() {
         let db=Connection::open_in_memory().unwrap();
@@ -224,7 +308,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),6);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),7);
     }
     #[test]
     fn v2_episode_cache_and_legacy_watch_upgrade_without_losing_state() {

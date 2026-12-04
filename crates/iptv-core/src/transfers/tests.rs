@@ -287,7 +287,9 @@ async fn captures_http_movie_hls_episode_and_live_recording() {
     let store = Store::new(library);
     let (portal, commands) = mpsc::unbounded_channel();
     let (sender, mut events) = mpsc::unbounded_channel();
-    let worker = thread::spawn(move || crate::worker(commands, sender));
+    let worker_store = store.clone();
+    let worker =
+        thread::spawn(move || crate::worker_with_store(Some(worker_store), commands, sender));
     let queue = Transfers::open(fixture.0.clone(), store, portal.clone()).unwrap();
     let movie = queue
         .enqueue("fixture".into(), select(item("movie", "10")))
@@ -320,6 +322,7 @@ async fn captures_http_movie_hls_episode_and_live_recording() {
                 timezone: "UTC".into(),
                 user_agent: "fixture".into(),
                 device: Device::Generic,
+                options: Default::default(),
             },
         })
         .unwrap();
@@ -329,6 +332,29 @@ async fn captures_http_movie_hls_episode_and_live_recording() {
             .unwrap(),
         Some(Event::Connected { .. })
     ));
+    for (scope, expected) in [(None, 1), (Some(("50".into(), "Season 7".into())), 0)] {
+        let (reply, response) = oneshot::channel();
+        portal
+            .send(Command::SeriesDownload {
+                account: "fixture".into(),
+                movie: "40".into(),
+                title: "Fixture Show".into(),
+                season: scope,
+                reply,
+            })
+            .unwrap();
+        assert_eq!(response.await.unwrap().unwrap(), expected);
+    }
+    let group_episode = queue
+        .list("fixture".into())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(
+            |job| matches!(&job.target, TransferTarget::Episode { episode, .. } if episode == "61"),
+        )
+        .unwrap()
+        .id;
     queue.connected("fixture".into());
     let live = queue
         .enqueue("fixture".into(), select(item("live", "20")))
@@ -339,7 +365,7 @@ async fn captures_http_movie_hls_episode_and_live_recording() {
     assert!(competing
         .iter()
         .any(|job| job.id == movie && job.state == TransferState::Running));
-    for id in [movie, episode] {
+    for id in [movie, episode, group_episode] {
         wait_for(&queue, "fixture", id, TransferState::Complete).await;
     }
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -367,13 +393,15 @@ async fn captures_http_movie_hls_episode_and_live_recording() {
     stop_server.store(true, Ordering::Relaxed);
     http.join().unwrap();
     let mut recording_path = None;
-    for id in [movie, episode, live] {
+    for id in [movie, episode, group_episode, live] {
         let (_, path) = queue.offline("fixture".into(), id).await.unwrap();
         let filename = path.file_name().unwrap().to_str().unwrap();
         if id == movie {
             assert_eq!(filename, "movie 10.mkv");
         } else if id == episode {
             assert_eq!(filename, "Fixture Show-S07E02.mkv");
+        } else if id == group_episode {
+            assert_eq!(filename, "Fixture Show-S07E03.mkv");
         } else {
             let timestamp = filename
                 .strip_prefix("live 20-")
@@ -471,11 +499,20 @@ fn serve(
         } else if url.contains("action=get_profile") {
             serde_json::json!({"id":"fixture"})
         } else if url.contains("action=get_ordered_list") {
-            serde_json::json!({"data":[{"cmd":"/media/file_10.mpg"}]})
+            if url.contains("movie_id=40&season_id=0&episode_id=0") {
+                serde_json::json!({"data":[{"id":"50","is_season":true,"season_number":"7","name":"Season 7"}]})
+            } else if url.contains("movie_id=40&season_id=50&episode_id=0") {
+                serde_json::json!({"data":[
+                    {"id":"60","is_episode":true,"series_number":"2","name":"Episode 2"},
+                    {"id":"61","is_episode":true,"series_number":"3","name":"Episode 3"}
+                ]})
+            } else {
+                serde_json::json!({"data":[{"cmd":"/media/file_10.mpg"}]})
+            }
         } else if url.contains("action=create_link") {
             let path = if url.contains("type=itv") {
                 "/live"
-            } else if url.contains("series=2") {
+            } else if url.contains("series=2") || url.contains("series=3") {
                 "/episode.m3u8"
             } else {
                 "/movie.ts"

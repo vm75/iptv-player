@@ -58,6 +58,22 @@ pub struct Transfer {
 
 const FIELDS: &str = "id,title,kind,media_id,episode_number,state,bytes,error,filename";
 
+fn insert_transfer(
+    db: &Connection,
+    account: &str,
+    target: &TransferTarget,
+    title: &str,
+) -> Result<usize> {
+    let number = match target {
+        TransferTarget::Episode { number, .. } => number.as_deref(),
+        _ => None,
+    };
+    db.execute(
+        "INSERT OR IGNORE INTO transfers(account,kind,media_id,episode_number,title) VALUES(?1,?2,?3,?4,?5)",
+        params![account, target.kind(), target.media_id(), number, title],
+    )
+}
+
 fn row(r: &Row<'_>) -> Result<Transfer> {
     let kind: String = r.get(2)?;
     let media_id: String = r.get(3)?;
@@ -109,14 +125,7 @@ impl Library {
         title: &str,
     ) -> Result<Option<i64>> {
         let tx = self.db.transaction()?;
-        let number = match target {
-            TransferTarget::Episode { number, .. } => number.as_deref(),
-            _ => None,
-        };
-        tx.execute(
-            "INSERT OR IGNORE INTO transfers(account,kind,media_id,episode_number,title) VALUES(?1,?2,?3,?4,?5)",
-            params![account, target.kind(), target.media_id(), number, title],
-        )?;
+        insert_transfer(&tx, account, target, title)?;
         let id = tx
             .query_row(
                 "SELECT id FROM transfers WHERE account=?1 AND kind=?2
@@ -127,6 +136,23 @@ impl Library {
             .optional()?;
         tx.commit()?;
         Ok(id)
+    }
+
+    pub fn enqueue_episode_batch(
+        &mut self,
+        account: &str,
+        episodes: &[(TransferTarget, String)],
+    ) -> Result<usize> {
+        let tx = self.db.transaction()?;
+        let mut added = 0;
+        for (target, title) in episodes {
+            if !matches!(target, TransferTarget::Episode { .. }) {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            added += insert_transfer(&tx, account, target, title)?;
+        }
+        tx.commit()?;
+        Ok(added)
     }
 
     pub fn transfers(&self, account: &str) -> Result<Vec<Transfer>> {
@@ -311,5 +337,51 @@ impl Library {
                 })
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn episode_batch_is_atomic_and_deduplicates_without_requeuing_existing_jobs() {
+        let mut library = Library::memory().unwrap();
+        let target = |season: &str, episode: &str| TransferTarget::Episode {
+            movie: "10".into(),
+            season: season.into(),
+            episode: episode.into(),
+            number: Some("2".into()),
+        };
+        let first = (target("20", "30"), "First".into());
+        let second = (target("21", "30"), "Second".into());
+        let wrong_kind = (TransferTarget::Movie("40".into()), "Movie".into());
+        assert!(library
+            .enqueue_episode_batch("a", &[first.clone(), wrong_kind])
+            .is_err());
+        assert!(library.transfers("a").unwrap().is_empty());
+        assert_eq!(
+            library
+                .enqueue_episode_batch("a", &[first.clone(), second.clone()])
+                .unwrap(),
+            2
+        );
+        let job = library.claim_transfer("a", false).unwrap().unwrap();
+        assert_eq!(job.target, first.0);
+        assert_eq!(
+            library
+                .enqueue_episode_batch("a", &[first, second.clone()])
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            library.transfer("a", job.id).unwrap().state,
+            TransferState::Running
+        );
+        assert_eq!(
+            library.claim_transfer("a", false).unwrap().unwrap().target,
+            second.0
+        );
+        assert!(library.transfers("b").unwrap().is_empty());
     }
 }

@@ -21,6 +21,8 @@ const TITLE_LIMIT: u32 = 10_000;
 struct Scope {
     account: String,
     profile: i64,
+    endpoint: String,
+    online: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -195,10 +197,12 @@ impl Catalog {
         catalog
     }
 
-    pub fn connected(self: &Rc<Self>, account: String, profile: i64) {
+    pub fn set_scope(self: &Rc<Self>, account: String, profile: i64, endpoint: String, online: bool) {
         self.cancel_loads();
-        self.scope.replace(Some(Scope { account, profile }));
-        self.load_categories(true);
+        let reset = self.scope.borrow().as_ref()
+            .is_none_or(|scope| scope.account != account || scope.profile != profile);
+        self.scope.replace(Some(Scope { account, profile, endpoint, online }));
+        self.load_categories(reset);
         let catalog=self.clone();
         glib::MainContext::default().spawn_local(async move{
             let saved=catalog.store.run(move|db|db.preference(profile,"catalog_sort")).await.ok().flatten().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n<5).unwrap_or(0);
@@ -212,6 +216,17 @@ impl Catalog {
 
     pub fn account(&self) -> Option<String> {
         self.scope.borrow().as_ref().map(|s|s.account.clone())
+    }
+
+    pub fn endpoint(&self) -> Option<String> {
+        self.scope.borrow().as_ref().map(|scope| scope.endpoint.clone())
+    }
+
+    pub fn switch_profile(self: &Rc<Self>, profile: i64) {
+        let scope = self.scope.borrow().clone();
+        if let Some(scope) = scope {
+            self.set_scope(scope.account, profile, scope.endpoint, scope.online);
+        }
     }
 
     pub fn connect_selection_changed(&self, callback: impl Fn() + 'static) {
@@ -326,11 +341,27 @@ impl Catalog {
         self.activity.set_text("Loading categories…");
         let catalog = self.clone();
         let task = glib::MainContext::default().spawn_local(async move {
+            let profile = scope.profile;
+            if let Ok(categories) = catalog.store.run(move |db| db.cached_categories(profile, kind_name(kind))).await {
+                if !categories.is_empty() {
+                    catalog.categories.replace(categories);
+                    catalog.update_menu(true);
+                    catalog.refresh_rows();
+                }
+            }
+            if !scope.online {
+                catalog.activity.set_text(if catalog.categories.borrow().is_empty() {
+                    "Connect to load categories."
+                } else {
+                    "Showing cached categories."
+                });
+                return;
+            }
             let result = async {
                 let (reply, result) = oneshot::channel();
                 catalog
                     .portal
-                    .send(Command::Categories(kind, reply))
+                    .send(Command::Categories(scope.account.clone(), kind, reply))
                     .map_err(|_| "Portal worker is unavailable")?;
                 let names = result.await.map_err(|_| "Portal worker is unavailable")??;
                 catalog
@@ -362,6 +393,11 @@ impl Catalog {
                     });
                     drop(categories);
                     catalog.refresh_rows();
+                    match catalog.selection() {
+                        Selection::Category(id) => catalog.load_items(id, false),
+                        Selection::Everything => catalog.sync_everything(false),
+                        Selection::None => {}
+                    }
                 }
                 Err(error) => {
                     catalog.update_manage_button();
@@ -390,6 +426,11 @@ impl Catalog {
         let Some(scope) = self.scope.borrow().clone() else {
             return;
         };
+        if !scope.online {
+            self.activity.set_text("Showing cached titles.");
+            self.refresh_rows();
+            return;
+        }
         cancel(&self.item_task);
         let kind = self.kind();
         let catalog = self.clone();
@@ -410,7 +451,13 @@ impl Catalog {
                 let (reply, result) = oneshot::channel();
                 catalog
                     .portal
-                    .send(Command::CategoryItems(kind, id.clone(), reply))
+                    .send(Command::CategoryItems {
+                        account: scope.account.clone(),
+                        kind,
+                        id: id.clone(),
+                        refresh_live: force && kind == Kind::Live,
+                        reply,
+                    })
                     .map_err(|_| "Portal worker is unavailable")?;
                 let items = result.await.map_err(|_| "Portal worker is unavailable")??;
                 catalog
@@ -436,6 +483,11 @@ impl Catalog {
 
     fn sync_everything(self: &Rc<Self>, force: bool) {
         let Some(scope)=self.scope.borrow().clone() else {return;};
+        if !scope.online {
+            self.activity.set_text("Showing cached titles.");
+            self.refresh_rows();
+            return;
+        }
         cancel(&self.item_task);
         let catalog=self.clone();
         let kind=self.kind();

@@ -1,9 +1,14 @@
-//! Initial transport port. Not yet wire-parity complete.
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
-use reqwest::{Client, Url, StatusCode};
+//! Stalker portal protocol and playback resolution.
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use regex::Regex;
+use reqwest::{header::HeaderValue, Client, Response, StatusCode, Url};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::{Arc, LazyLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -17,6 +22,21 @@ pub enum Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 type Params = Vec<(&'static str, String)>;
+
+pub const API_USER_AGENT: &str = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3";
+pub const MEDIA_USER_AGENT: &str = "Lavf53.32.100";
+const HTML_ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
+const COOKIE_ESCAPE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
+const GENERIC_COOKIE_ESCAPE: &AsciiSet = &COOKIE_ESCAPE.remove(b'/');
+const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, Default)]
+pub struct ClientOptions {
+    pub hw_version: Option<String>,
+    pub image_version: Option<String>,
+    pub portal_version: Option<String>,
+    pub media_user_agent: Option<String>,
+}
 
 #[derive(Clone)]
 pub enum Device {
@@ -34,6 +54,7 @@ pub struct Config {
     pub timezone: String,
     pub user_agent: String,
     pub device: Device,
+    pub options: ClientOptions,
 }
 struct PortalUrls {
     endpoint: Url,
@@ -45,6 +66,33 @@ impl Config {
     /// Canonical API URL before any same-origin discovery during authentication.
     pub fn portal_endpoint(&self) -> Result<Url> {
         Ok(self.portal_urls()?.endpoint)
+    }
+
+    fn validate(&self) -> Result<()> {
+        let mac = self.mac.as_bytes();
+        if mac.len() != 17 || !mac.iter().enumerate().all(|(i, value)| {
+            if i % 3 == 2 { *value == b':' } else { value.is_ascii_hexdigit() }
+        }) {
+            return Err(Error::Configuration);
+        }
+        if let Device::Mag520 { signature, prehash, hw_version_2, .. } = &self.device {
+            if self.serial.len() != 13
+                || !self.serial.bytes().all(|c| c.is_ascii_alphanumeric())
+                || self.device_id.len() != 64
+                || !self.device_id.bytes().all(|c| c.is_ascii_hexdigit())
+                || prehash.len() != 40
+                || !prehash.bytes().all(|c| c.is_ascii_hexdigit())
+                || [signature, hw_version_2, &self.device_id2].iter().any(|s| s.trim().is_empty())
+            {
+                return Err(Error::Configuration);
+            }
+        }
+        if HeaderValue::from_str(&self.user_agent).is_err()
+            || self.options.media_user_agent.as_deref().is_some_and(|ua| HeaderValue::from_str(ua).is_err())
+        {
+            return Err(Error::Configuration);
+        }
+        Ok(())
     }
 
     fn portal_urls(&self) -> Result<PortalUrls> {
@@ -86,12 +134,24 @@ impl Config {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind { Live, Movie, Series }
-pub struct Page { pub rows: Vec<Value>, pub total_items: usize, pub page_size: usize }
+pub struct Page {
+    pub rows: Vec<Value>,
+    pub total_items: usize,
+    pub page_size: usize,
+    reported_total: Option<usize>,
+}
 impl Page {
     pub fn total_pages(&self) -> usize { self.total_items.div_ceil(self.page_size.max(1)).max(1) }
 }
 #[derive(Clone)]
-pub struct Playback { pub url: Url, pub command: String, pub video_id: Option<String>, pub file_id: Option<String>, pub series: String }
+pub struct Playback {
+    pub url: Url,
+    pub command: String,
+    pub video_id: Option<String>,
+    pub file_id: Option<String>,
+    pub series: String,
+    pub media_user_agent: String,
+}
 pub struct SeriesEntry {
     pub id: String,
     pub title: String,
@@ -106,6 +166,8 @@ pub struct Stalker {
     token: Option<String>,
     authenticated: Option<Instant>,
     bootstrapped: bool,
+    initialized: bool,
+    channels: Option<Arc<Vec<Value>>>,
 }
 pub fn field(v: &Value, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|k| {
@@ -113,30 +175,95 @@ pub fn field(v: &Value, keys: &[&str]) -> Option<String> {
         x.as_str().filter(|s|!s.is_empty()).map(str::to_owned).or_else(||x.as_u64().map(|n|n.to_string()))
     })
 }
-fn favorite_ids(v:Value)->Result<std::collections::BTreeSet<String>> {
+fn numeric_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+}
+fn favorite_ids(v: Value) -> Result<BTreeSet<String>> {
     v.as_array().ok_or(Error::Response("favorite IDs"))?.iter().map(|v| {
-        let id=v.as_str().map(str::to_owned).or_else(||v.as_u64().map(|n|n.to_string())).ok_or(Error::Response("favorite ID"))?;
-        if id.is_empty() || !id.bytes().all(|b|b.is_ascii_digit()) { return Err(Error::Response("favorite ID")); }
-        Ok(id)
+        v.as_str().map(str::to_owned)
+            .or_else(|| v.as_u64().map(|n| n.to_string()))
+            .filter(|id| numeric_id(id))
+            .ok_or(Error::Response("favorite ID"))
     }).collect()
 }
-fn encode(s: &str) -> String { utf8_percent_encode(s, NON_ALPHANUMERIC).to_string() }
+fn encode(s: &str) -> String { utf8_percent_encode(s, COOKIE_ESCAPE).to_string() }
+fn authorization_failed(text: &str) -> bool {
+    text.trim().trim_end_matches('.').eq_ignore_ascii_case("authorization failed")
+}
+
+async fn read_body(mut response: Response) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {
+        if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
+            return Err(Error::Response("response too large"));
+        }
+        body.extend(&chunk);
+    }
+    Ok(body)
+}
+
+fn generated_chars<const N: usize>(alphabet: &[u8]) -> Result<String> {
+    let mut random = [0; N];
+    getrandom::fill(&mut random).map_err(|_| Error::Configuration)?;
+    Ok(random.iter().map(|byte| char::from(alphabet[usize::from(*byte) % alphabet.len()])).collect())
+}
 fn number(v: &Value) -> Option<usize> {
     v.as_u64().and_then(|x| usize::try_from(x).ok()).or_else(|| v.as_str()?.parse().ok())
 }
 fn page(v: Value) -> Result<Page> {
     let rows = v["data"].as_array().ok_or(Error::Response("catalog data"))?.clone();
-    let total_items = number(&v["total_items"]).unwrap_or(rows.len());
+    let reported_total = number(&v["total_items"]);
+    let total_items = reported_total.unwrap_or(rows.len());
     let page_size = number(&v["max_page_items"]).filter(|x| *x > 0).unwrap_or(rows.len().max(1));
-    Ok(Page { rows, total_items, page_size })
+    Ok(Page { rows, total_items, page_size, reported_total })
 }
 fn media_file_id(command: &str) -> Option<&str> {
     command.strip_prefix("/media/file_")?.strip_suffix(".mpg")
         .filter(|id| !id.is_empty() && !id.contains('/'))
 }
 
-fn enabled(value: &Value) -> bool {
+pub fn enabled(value: &Value) -> bool {
     value == true || value == 1 || value.as_str().is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+}
+
+pub fn catalog_id(row: &Value, kind: Kind) -> Option<String> {
+    let keys: &[&str] = match kind {
+        Kind::Live => &["id", "channel_id"],
+        Kind::Movie | Kind::Series => &["id", "movie_id", "video_id"],
+    };
+    keys.iter().find_map(|key| field(row, &[*key]).filter(|id| id != "0"))
+}
+
+pub fn video_id(row: &Value) -> Option<String> {
+    ["movie_id", "video_id", "id"].iter()
+        .find_map(|key| field(row, &[*key]).filter(|id| id != "0"))
+}
+
+fn script_sources(html: &str) -> impl Iterator<Item = &str> {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)<!--.*?-->|<script\b((?:"[^"]*"|'[^']*'|[^'">])*)>.*?</script\s*>"#)
+            .expect("valid script expression")
+    });
+    static ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"([^\s=/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?"#)
+            .expect("valid attribute expression")
+    });
+    TAG.captures_iter(html).filter_map(|tag| {
+        ATTRIBUTE.captures_iter(tag.get(1)?.as_str()).find_map(|attribute| {
+            if !attribute[1].eq_ignore_ascii_case("src") {
+                return None;
+            }
+            (2..=4).find_map(|index| attribute.get(index).map(|value| value.as_str()))
+        })
+    })
+}
+
+fn catalog_kind(row: &Value, kind: Kind) -> bool {
+    kind == Kind::Live
+        || (!enabled(&row["is_file"])
+            && !enabled(&row["is_season"])
+            && !enabled(&row["is_episode"])
+            && enabled(&row["is_series"]) == (kind == Kind::Series))
 }
 
 fn series_entry(row: &Value, episode: bool) -> Option<SeriesEntry> {
@@ -146,7 +273,9 @@ fn series_entry(row: &Value, episode: bool) -> Option<SeriesEntry> {
     let (id_key, title_key, number_keys, label) = if episode {
         ("episode_id", "series_name", &["series_number", "episode_number"][..], "Episode")
     } else {
-        if enabled(&row["is_episode"]) {
+        if enabled(&row["is_episode"]) || (!enabled(&row["is_season"])
+            && field(row, &["season_id", "season_number", "season_name"]).is_none())
+        {
             return None;
         }
         ("season_id", "season_name", &["season_number"][..], "Season")
@@ -159,19 +288,36 @@ fn series_entry(row: &Value, episode: bool) -> Option<SeriesEntry> {
     Some(SeriesEntry { id, title, number })
 }
 
-fn playback(v: Value) -> Result<Playback> {
+fn playback(v: Value, legacy_base: Option<&Url>) -> Result<Playback> {
     if v.get("error").is_some_and(|e| !e.is_null() && e != false && e != "" && e != 0) {
         return Err(Error::Response("create_link rejected"));
     }
-    for field in ["cmd", "url"] {
+    let fields = if legacy_base.is_some() { ["url", "cmd"] } else { ["cmd", "url"] };
+    for field in fields {
         if let Some(command) = v[field].as_str() {
             let s = command.trim();
             let s = s.split_once(char::is_whitespace)
                 .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("ffmpeg") || prefix.eq_ignore_ascii_case("ffrt"))
                 .map_or(s, |(_, url)| url.trim_start());
-            if let Ok(url) = Url::parse(s) {
+            let s = match s.get(..6) {
+                Some(prefix) if prefix.eq_ignore_ascii_case("ffmpeg")
+                    && s.get(6..).is_some_and(|tail| tail.to_ascii_lowercase().starts_with("http")) => &s[6..],
+                _ => s,
+            };
+            let url = Url::parse(s).ok().or_else(|| {
+                let base = legacy_base?;
+                if field != "cmd" || s.is_empty() || s.starts_with("//") || s.contains(['\\', ':'])
+                    || s.chars().any(char::is_whitespace)
+                {
+                    return None;
+                }
+                base.join(s.trim_start_matches('/')).ok().filter(|url| {
+                    url.origin() == base.origin() && url.path().starts_with(base.path())
+                })
+            });
+            if let Some(url) = url {
                 if matches!(url.scheme(), "http" | "https") && url.host_str().is_some() && url.username().is_empty() && url.password().is_none() {
-                    return Ok(Playback { url, command: command.into(), video_id: None, file_id: None, series: String::new() });
+                    return Ok(Playback { url, command: command.into(), video_id: None, file_id: None, series: String::new(), media_user_agent: MEDIA_USER_AGENT.into() });
                 }
             }
         }
@@ -181,9 +327,30 @@ fn playback(v: Value) -> Result<Playback> {
 impl Stalker {
     pub fn new(mut config: Config) -> Result<Self> {
         let PortalUrls { endpoint, referer, entry } = config.portal_urls()?;
+        config.mac = config.mac.trim().into();
+        if config.user_agent.is_empty() {
+            config.user_agent = API_USER_AGENT.into();
+        }
+        config.validate()?;
+        if matches!(config.device, Device::Generic) {
+            // The legacy Python client derives defaults for a provisioned MAC.
+            if config.serial.is_empty() {
+                config.serial = format!("{:X}", md5::compute(config.mac.as_bytes()))[..13].into();
+            }
+            if config.device_id.is_empty() {
+                config.device_id = format!("{:X}", Sha256::digest(config.mac.as_bytes()));
+            }
+            if config.device_id2.is_empty() {
+                config.device_id2.clone_from(&config.device_id);
+            }
+        }
         config.endpoint = endpoint;
         let client = Client::builder().timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_| Error::Transport)?;
-        Ok(Self { config, client, referer, entry, token: None, authenticated: None, bootstrapped: false })
+        Ok(Self { config, client, referer, entry, token: None, authenticated: None, bootstrapped: false, initialized: false, channels: None })
+    }
+
+    pub fn endpoint(&self) -> &Url {
+        &self.config.endpoint
     }
     async fn call(&self, module: &str, action: &str, mut params: Params, auth: bool, token_cookie: bool) -> Result<Value> {
         if matches!(&self.config.device, Device::Mag520 { .. }) && module == "vod" && action == "get_ordered_list" {
@@ -193,26 +360,49 @@ impl Stalker {
         }
         params.extend([("type", module.into()), ("action", action.into()), ("JsHttpRequest", "1-xml".into())]);
         let c = &self.config;
-        let mut cookie = format!("mac={}; stb_lang=en; timezone={}", encode(&c.mac), encode(&c.timezone));
+        let timezone = match c.device {
+            Device::Generic => utf8_percent_encode(&c.timezone, GENERIC_COOKIE_ESCAPE).to_string(),
+            Device::Mag520 { .. } => encode(&c.timezone),
+        };
+        let mut cookie = format!("mac={}; stb_lang=en; timezone={timezone}", encode(&c.mac));
         let model = match &c.device {
             Device::Generic => { if token_cookie { if let Some(t) = &self.token { cookie.push_str(&format!("; token={}", encode(t))); } } "MAG250" },
             Device::Mag520 { adid, .. } => { cookie.push_str(&format!("; adid={}", encode(adid))); "MAG520" }
         };
         let mut r = self.client.get(c.endpoint.clone()).query(&params)
             .header("User-Agent", &c.user_agent).header("Referer", self.referer.as_str())
-            .header("Accept", "*/*").header("X-User-Agent", format!("Model: {model}; Link: WiFi"))
-            .header("Cookie", cookie);
-        if model == "MAG520" { r = r.header("Referrer", self.referer.as_str()).header("Cache-Control", "no-cache"); }
-        else { r = r.header("Accept-Language", "en-US,en;q=0.5").header("Pragma", "no-cache").header("Connection", "Close"); }
+            .header("Accept", "*/*");
+        let discovery = !auth && module == "stb" && action == "get_types_list";
+        if !discovery {
+            r = r.header("X-User-Agent", format!("Model: {model}; Link: WiFi")).header("Cookie", cookie);
+        }
+        if model == "MAG520" {
+            r = r.header("Referrer", self.referer.as_str()).header("Cache-Control", "no-cache")
+                .header("Connection", "Keep-Alive").header("Accept-Encoding", "gzip");
+        } else {
+            r = r.header("Accept-Language", "en-US,en;q=0.5").header("Pragma", "no-cache")
+                .header("Connection", "Close").header("Accept-Encoding", "gzip, deflate");
+        }
         if auth { r = r.bearer_auth(self.token.as_ref().ok_or(Error::Response("missing token"))?); }
         let response = r.send().await.map_err(|_| Error::Transport)?;
         if matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) { return Err(Error::Unauthorized); }
         if response.status() != StatusCode::OK { return Err(Error::Http(response.status())); }
-        let body = response.text().await.map_err(|_| Error::Transport)?;
-        if body.trim().trim_end_matches('.').eq_ignore_ascii_case("authorization failed") { return Err(Error::Unauthorized); }
-        let v: Value = serde_json::from_str(&body).map_err(|_| Error::Response("JSON"))?;
+        let body = read_body(response).await?;
+        let text = String::from_utf8_lossy(&body);
+        if authorization_failed(&text) { return Err(Error::Unauthorized); }
+        let v: Value = serde_json::from_slice(&body).map_err(|_| {
+            if text.trim_start().starts_with('<') {
+                Error::Response("HTML instead of JSON")
+            } else {
+                Error::Response("invalid JSON")
+            }
+        })?;
         let js = &v["js"];
-        if js.as_str().or_else(||js["error"].as_str()).or_else(||js["message"].as_str()).is_some_and(|s|s.trim().trim_end_matches('.').eq_ignore_ascii_case("authorization failed")) { return Err(Error::Unauthorized); }
+        if [js.as_str(), js["error"].as_str(), js["message"].as_str()]
+            .into_iter().flatten().any(authorization_failed)
+        {
+            return Err(Error::Unauthorized);
+        }
         v.get("js").cloned().ok_or(Error::Response("missing js"))
     }
     pub async fn authenticate(&mut self) -> Result<()> {
@@ -223,21 +413,47 @@ impl Stalker {
         }
         let mut params = vec![("token", String::new())];
         if let Device::Mag520 { prehash, .. } = &self.config.device { params.push(("prehash", prehash.clone())); }
-        let h = self.call("stb", "handshake", params, false, false).await?;
-        let token = h["token"].as_str().filter(|s| !s.is_empty()).ok_or(Error::Response("handshake token"))?.to_owned();
+        let h = match self.call("stb", "handshake", params, false, false).await {
+            Err(Error::Http(StatusCode::NOT_FOUND)) if matches!(self.config.device, Device::Generic) => {
+                let token = generated_chars::<32>(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")?;
+                let prehash = format!("{:x}", sha1::Sha1::digest(token.as_bytes()));
+                self.call("stb", "handshake", vec![("token", token), ("prehash", prehash)], false, false).await?
+            }
+            result => result?,
+        };
+        let token = h["token"].as_str()
+            .filter(|s| !s.is_empty() && HeaderValue::from_str(s).is_ok())
+            .ok_or(Error::Response("handshake token"))?.to_owned();
         let c = &self.config;
+        let challenge = h["random"].as_str().filter(|s| !s.is_empty());
         let (model, image, version, signature, prehash, hw, uid, random) = match &c.device {
-            Device::Generic => ("MAG250", "218", "ImageDescription: 0.2.18-r23-250; ImageDate: Thu Sep 13 11:31:16 EEST 2018; PORTAL version: 5.6.2; API Version: JS API version: 343; STB API version: 146; Player Engine version: 0x58c", format!("{:X}", Sha256::digest(format!("{}{}{}{}", c.mac,c.serial,c.device_id,c.device_id2))), String::new(), format!("{:x}",sha1::Sha1::digest(c.mac.as_bytes())), "", h["random"].as_str().unwrap_or("").to_lowercase()),
-            Device::Mag520 { signature, prehash, hw_version_2, .. } => ("MAG520", "220", "ImageDescription: 2.20.02-pub-520; ImageDate: Thu Apr 29 15:17:55 EEST 2021; PORTAL version: 5.6.10; API Version: JS API version: 343; STB API version: 146; Player Engine version: 0x588", signature.clone(), prehash.clone(), hw_version_2.clone(), c.device_id.as_str(), h["random"].as_str().filter(|s| !s.is_empty()).ok_or(Error::Response("handshake challenge"))?.into()),
+            Device::Generic => {
+                let random = match challenge {
+                    Some(value) => value.to_ascii_lowercase(),
+                    None => generated_chars::<40>(b"0123456789abcdef")?,
+                };
+                ("MAG250", "218", "ImageDescription: 0.2.18-r23-250; ImageDate: Thu Sep 13 11:31:16 EEST 2018; PORTAL version: 5.6.2; API Version: JS API version: 343; STB API version: 146; Player Engine version: 0x58c".into(), format!("{:X}", Sha256::digest(format!("{}{}{}{}", c.mac,c.serial,c.device_id,c.device_id2))), String::new(), format!("{:x}",sha1::Sha1::digest(c.mac.as_bytes())), "", random)
+            }
+            Device::Mag520 { signature, prehash, hw_version_2, .. } => {
+                let portal_version = c.options.portal_version.as_deref().unwrap_or("5.6.10");
+                let version = format!("ImageDescription: 2.20.02-pub-520; ImageDate: Thu Apr 29 15:17:55 EEST 2021; PORTAL version: {portal_version}; API Version: JS API version: 343; STB API version: 146; Player Engine version: 0x588");
+                ("MAG520", c.options.image_version.as_deref().unwrap_or("220"), version, signature.clone(), prehash.clone(), hw_version_2.clone(), c.device_id.as_str(), challenge.ok_or(Error::Response("handshake challenge"))?.into())
+            }
         };
         let metrics = json!({"mac":c.mac,"sn":c.serial,"model":model,"type":"STB","uid":uid,"random":random}).to_string();
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| Error::Configuration)?.as_secs().to_string();
-        let params = vec![("hd","1".into()),("ver",version.into()),("num_banks","2".into()),("sn",c.serial.clone()),("stb_type",model.into()),("client_type","STB".into()),("image_version",image.into()),("video_out","hdmi".into()),("device_id",c.device_id.clone()),("device_id2",c.device_id2.clone()),("signature",signature),("auth_second_step","1".into()),("hw_version","1.7-BD-00".into()),("not_valid_token","0".into()),("metrics",metrics),("hw_version_2",hw),("timestamp",timestamp),("api_signature","262".into()),("prehash",prehash)];
+        let params = vec![("hd","1".into()),("ver",version),("num_banks","2".into()),("sn",c.serial.clone()),("stb_type",model.into()),("client_type","STB".into()),("image_version",image.into()),("video_out","hdmi".into()),("device_id",c.device_id.clone()),("device_id2",c.device_id2.clone()),("signature",signature),("auth_second_step","1".into()),("hw_version",c.options.hw_version.as_deref().unwrap_or("1.7-BD-00").into()),("not_valid_token","0".into()),("metrics",metrics),("hw_version_2",hw),("timestamp",timestamp),("api_signature","262".into()),("prehash",prehash)];
         self.token = Some(token);
         let result = self.call("stb","get_profile",params,true,false).await;
         match result {
             Ok(v) if v.as_object().is_some_and(|o| !o.is_empty()) && v["not_valid"] != 1 && v["not_valid"] != "1" => {
-                if let Some(t) = v["token"].as_str().filter(|s| !s.is_empty()) { self.token = Some(t.into()); }
+                if let Some(t) = v["token"].as_str().filter(|s| !s.is_empty()) {
+                    if HeaderValue::from_str(t).is_err() {
+                        self.token = None;
+                        return Err(Error::Response("profile token"));
+                    }
+                    self.token = Some(t.into());
+                }
                 self.authenticated = Some(Instant::now()); Ok(())
             }
             Ok(_) => { self.token = None; Err(Error::Response("profile rejected")) }
@@ -250,11 +466,16 @@ impl Stalker {
     }
     pub async fn request(&mut self, module: &str, action: &str, params: Params) -> Result<Value> {
         self.ensure().await?;
-        // Do not automatically replay potentially state-changing calls.
-        let result = self.call(module,action,params.clone(),true,true).await;
+        let mut result = self.call(module,action,params.clone(),true,true).await;
+        let read = action.starts_with("get_") && module != "watchdog";
+        if read && matches!(result, Err(Error::Transport | Error::Http(
+            StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
+        ))) {
+            result = self.call(module,action,params.clone(),true,true).await;
+        }
         if matches!(&result, Err(Error::Unauthorized)) {
             self.token = None; self.authenticated = None;
-            if action.starts_with("get_") || action == "create_link" {
+            if read || action == "create_link" {
                 self.authenticate().await?;
                 let retry = self.call(module,action,params,true,true).await;
                 if matches!(&retry, Err(Error::Unauthorized)) { self.token = None; self.authenticated = None; }
@@ -270,7 +491,14 @@ impl Stalker {
             if url.origin() != origin || !url.username().is_empty() || url.password().is_some() {
                 return Err(Error::Response("portal page redirected outside the configured origin or to a URL with embedded credentials"));
             }
-            let r = self.client.get(url.clone()).header("User-Agent", &self.config.user_agent).header("Accept","text/html,application/xhtml+xml").send().await.map_err(|_|Error::Transport)?;
+            let r = self.client.get(url.clone())
+                .header("User-Agent", &self.config.user_agent)
+                .header("Accept", HTML_ACCEPT)
+                .header("Accept-Encoding", "gzip")
+                .header("Cache-Control", "no-cache")
+                .header("Referrer", self.referer.as_str())
+                .header("Upgrade-Insecure-Requests", "1")
+                .send().await.map_err(|_| Error::Transport)?;
             if r.status().is_redirection() {
                 url = url.join(r.headers().get("Location").and_then(|v|v.to_str().ok()).ok_or(Error::Response("redirect"))?).map_err(|_|Error::Response("invalid portal page redirect URL"))?;
                 continue;
@@ -284,7 +512,27 @@ impl Stalker {
                 let mut script = self.config.endpoint.clone();
                 let path = script.path().replace("/server/load.php","/server/api/load_js.php");
                 script.set_path(&path);
-                let _ = self.client.get(script).header("User-Agent",&self.config.user_agent).header("Referer",self.referer.as_str()).send().await;
+                let html = read_body(r).await?;
+                let html = String::from_utf8_lossy(&html);
+                let assets = script_sources(&html).filter_map(|src| {
+                    url.join(&src.replace("&amp;", "&")).ok().filter(|asset| {
+                        asset.origin() == origin && asset.username().is_empty() && asset.password().is_none()
+                            && (asset.path().ends_with(".js") || asset.path() == script.path())
+                    })
+                });
+                let mut seen = HashSet::new();
+                for mut asset in std::iter::once(script.clone()).chain(assets).take(128) {
+                    asset.set_fragment(None);
+                    if seen.insert(asset.clone()) {
+                        let _ = self.client.get(asset)
+                            .header("User-Agent", &self.config.user_agent)
+                            .header("Referer", self.referer.as_str())
+                            .header("Referrer", self.referer.as_str())
+                            .header("Cache-Control", "no-cache")
+                            .header("Accept-Encoding", "gzip")
+                            .send().await;
+                    }
+                }
             } else if !matches!(r.status(),StatusCode::NOT_FOUND|StatusCode::METHOD_NOT_ALLOWED) { return Err(Error::Http(r.status())); }
             let _ = self.call("stb","get_types_list",vec![],false,false).await;
             return Ok(());
@@ -293,29 +541,59 @@ impl Stalker {
     }
     pub async fn initialize(&mut self) -> Result<()> {
         self.ensure().await?;
+        if self.initialized || !matches!(self.config.device, Device::Mag520 { .. }) {
+            return Ok(());
+        }
         for (module,action,args) in [
             ("stb","get_localization",vec![]),
             ("stb","get_preload_images",vec![("gmode","720".into())]),
             ("itv","get_epg_info",vec![("period","5".into())]),
             ("stb","get_modules",vec![]),
-            ("itv","get_all_channels",vec![("force_ch_link_check","".into())]),
-            ("watchdog","get_events",vec![("cur_play_type","0".into()),("event_active_id","0".into()),("init","1".into())]),
+        ] { let _ = self.request(module,action,args).await; }
+        self.refresh_live_catalog().await;
+        let _ = self.watchdog(true).await;
+        for (module, action, args) in [
             ("itv","get_fav_ids",vec![("force_ch_link_check","".into())]),
             ("remote_pvr","get_active_recordings",vec![]),
             ("itv","get_all_fav_channels",vec![("fav","1".into()),("force_ch_link_check","".into())]),
         ] { let _ = self.request(module,action,args).await; }
+        self.initialized = true;
         Ok(())
     }
     pub async fn poll_events(&mut self) -> Result<Value> {
-        self.request("watchdog","get_events",vec![("cur_play_type","0".into()),("event_active_id","0".into()),("init","0".into())]).await
+        if !self.initialized {
+            return Ok(Value::Null);
+        }
+        self.watchdog(false).await
+    }
+    async fn watchdog(&mut self, initial: bool) -> Result<Value> {
+        self.request("watchdog","get_events",vec![("cur_play_type","0".into()),("event_active_id","0".into()),("init",usize::from(initial).to_string())]).await
+    }
+    pub async fn account_info(&mut self) -> Result<Value> {
+        self.request("account_info", "get_main_info", vec![]).await
     }
     pub async fn movie_details(&mut self, id: &str) -> Result<Value> {
-        self.request("vod","get_movie_details",vec![("movie_id",id.into())]).await
+        let details = self.request("vod","get_movie_details",vec![("movie_id",id.into())]).await?;
+        if details.as_object().is_some_and(|fields| !fields.is_empty()) {
+            Ok(details)
+        } else {
+            Err(Error::Response("movie details unavailable"))
+        }
     }
     pub async fn all_channels(&mut self) -> Result<Page> {
         page(self.request("itv","get_all_channels",vec![("force_ch_link_check","".into())]).await?)
     }
+    pub async fn refresh_live_catalog(&mut self) {
+        if matches!(self.config.device, Device::Mag520 { .. }) {
+            self.channels = self.all_channels().await.ok()
+                .filter(|page| page.rows.len() == page.total_items)
+                .map(|page| Arc::new(page.rows));
+        }
+    }
     pub async fn categories(&mut self, kind: Kind) -> Result<Vec<Value>> {
+        if kind == Kind::Live {
+            self.initialize().await?;
+        }
         let v = if kind == Kind::Live { self.request("itv","get_genres",vec![]).await? } else { self.request("vod","get_categories",vec![]).await? };
         let rows = if let Some(a) = v.as_array() { a.clone() } else if let Some(o) = v.as_object() {
             if o.contains_key("id") || o.contains_key("category_id") { vec![v.clone()] }
@@ -334,28 +612,93 @@ impl Stalker {
         let (module,key) = if kind == Kind::Live { ("itv","genre") } else { ("vod","category") };
         page(self.request(module,"get_ordered_list",vec![(key,category.into()),("p",p.to_string())]).await?)
     }
+
+    pub async fn catalog_rows(&mut self, kind: Kind, category: &str) -> Result<Vec<Value>> {
+        if kind == Kind::Live {
+            self.initialize().await?;
+        }
+        let (module, key) = if kind == Kind::Live { ("itv", "genre") } else { ("vod", "category") };
+        let cached = self.channels.as_ref().filter(|channels| {
+            kind == Kind::Live && (category == "*" || channels.iter().any(|row| field(row, &["tv_genre_id"]).is_some()))
+        });
+        let rows = if let Some(channels) = cached {
+            channels.iter().filter(|row| {
+                category == "*" || field(row, &["tv_genre_id"]).is_some_and(|genres| {
+                    genres.split(',').any(|genre| genre.trim() == category)
+                })
+            }).cloned().collect()
+        } else {
+            self.ordered_rows(module, vec![(key, category.into())]).await?
+        };
+        let mut seen = HashSet::new();
+        Ok(rows.into_iter().filter(|row| {
+            catalog_kind(row, kind)
+                && field(row, &["name", "title"]).is_some()
+                && catalog_id(row, kind).is_some_and(|id| seen.insert(id))
+        }).collect())
+    }
+
+    async fn ordered_rows(&mut self, module: &str, params: Params) -> Result<Vec<Value>> {
+        let mut rows = Vec::new();
+        self.visit_ordered_rows(module, params, |page| {
+            rows.extend_from_slice(page);
+            Ok(())
+        }).await?;
+        Ok(rows)
+    }
+
+    async fn visit_ordered_rows(
+        &mut self,
+        module: &str,
+        params: Params,
+        mut visit: impl FnMut(&[Value]) -> Result<()>,
+    ) -> Result<()> {
+        let mut count = 0;
+        let mut total = None;
+        let mut pages = 1;
+        let mut p = 1;
+        let mut previous = Vec::new();
+        while p <= pages {
+            let mut query = params.clone();
+            query.push(("p", p.to_string()));
+            let data = page(self.request(module, "get_ordered_list", query).await?)?;
+            if p == 1 {
+                total = data.reported_total;
+                pages = data.total_pages();
+            }
+            if pages > 10_000
+                || (data.rows.is_empty() && (p > 1 || total.is_some_and(|n| n > 0)))
+                || (p > 1 && data.rows == previous)
+                || data.reported_total.zip(total).is_some_and(|(current, first)| current != first)
+            {
+                return Err(Error::Response("incomplete ordered list"));
+            }
+            visit(&data.rows)?;
+            count += data.rows.len();
+            previous = data.rows;
+            p += 1;
+        }
+        if total.is_some_and(|n| n != count) {
+            return Err(Error::Response("incomplete ordered list"));
+        }
+        Ok(())
+    }
     pub async fn series_page(&mut self, movie: &str, season: Option<&str>, p: usize) -> Result<Page> {
         if movie.is_empty() || p == 0 { return Err(Error::Configuration); }
         page(self.request("vod","get_ordered_list",vec![("movie_id",movie.into()),("season_id",season.unwrap_or("0").into()),("episode_id","0".into()),("p",p.to_string())]).await?)
     }
     pub async fn series_entries(&mut self, movie: &str, season: Option<&str>) -> Result<Vec<SeriesEntry>> {
-        let mut entries = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut pages = 1;
-        let mut p = 1;
-        while p <= pages {
-            let data = self.series_page(movie, season, p).await?;
-            if p == 1 {
-                pages = data.total_pages();
-            }
-            if pages > 10_000 || (data.rows.is_empty() && p < pages) {
-                return Err(Error::Response("incomplete series listing"));
-            }
-            entries.extend(data.rows.iter().filter_map(|row| series_entry(row, season.is_some()))
-                .filter(|entry| seen.insert(entry.id.clone())));
-            p += 1;
+        if movie.is_empty() || season == Some("") {
+            return Err(Error::Configuration);
         }
-        Ok(entries)
+        let rows = self.ordered_rows("vod", vec![
+            ("movie_id", movie.into()),
+            ("season_id", season.unwrap_or("0").into()),
+            ("episode_id", "0".into()),
+        ]).await?;
+        let mut seen = HashSet::new();
+        Ok(rows.iter().filter_map(|row| series_entry(row, season.is_some()))
+            .filter(|entry| seen.insert(entry.id.clone())).collect())
     }
     pub async fn file_page(&mut self, movie: &str, season: Option<&str>, episode: Option<&str>) -> Result<Page> {
         let mut args = vec![("movie_id",movie.into()),("p","1".into())];
@@ -365,7 +708,13 @@ impl Stalker {
     }
     pub async fn create_link(&mut self, kind: Kind, command: &str, series: &str) -> Result<Playback> {
         let (module,storage) = if kind == Kind::Live { ("itv","0") } else { ("vod","") };
-        playback(self.request(module,"create_link",vec![("cmd",command.into()),("series",series.into()),("forced_storage",storage.into()),("disable_ad","0".into()),("download","0".into()),("force_ch_link_check","0".into())]).await?)
+        let legacy_base = matches!(self.config.device, Device::Generic)
+            .then(|| self.config.endpoint.join("/vod4/").ok()).flatten();
+        let mut link = playback(self.request(module,"create_link",vec![("cmd",command.into()),("series",series.into()),("forced_storage",storage.into()),("disable_ad","0".into()),("download","0".into()),("force_ch_link_check","0".into())]).await?, legacy_base.as_ref())?;
+        if let Some(agent) = &self.config.options.media_user_agent {
+            link.media_user_agent.clone_from(agent);
+        }
+        Ok(link)
     }
     pub async fn resolve_channel(&mut self, id: &str, cmd: &str) -> Result<Playback> {
         let link = self.create_link(Kind::Live,cmd,"").await?;
@@ -376,7 +725,10 @@ impl Stalker {
         self.resolve_video_with_command(movie, season, episode, number, None).await
     }
     pub async fn resolve_video_with_command(&mut self, movie: &str, season: Option<&str>, episode: Option<&str>, number: Option<&str>, catalog_cmd: Option<&str>) -> Result<Playback> {
-        let mut rows = self.file_page(movie,season,episode).await?.rows;
+        let mut params = vec![("movie_id", movie.into())];
+        if let Some(season) = season { params.push(("season_id", season.into())); }
+        if let Some(episode) = episode { params.push(("episode_id", episode.into())); }
+        let mut rows = self.ordered_rows("vod", params).await?;
         if rows.is_empty() {
             if let Some(cmd) = catalog_cmd.filter(|cmd| media_file_id(cmd).is_some()) {
                 rows.push(json!({"cmd": cmd}));
@@ -385,6 +737,9 @@ impl Stalker {
         let series = if episode.is_some() { number.unwrap_or("1") } else { "" };
         let mut attempted = std::collections::HashSet::new();
         for row in rows {
+            if enabled(&row["is_season"]) || enabled(&row["is_episode"]) || enabled(&row["is_series"]) {
+                continue;
+            }
             let cmd = row["cmd"].as_str().filter(|s| !s.is_empty());
             let id = cmd.and_then(media_file_id).map(str::to_owned).or_else(|| field(&row,&["file_id","id"]));
             let mut commands = Vec::new();
@@ -403,29 +758,60 @@ impl Stalker {
     }
     pub async fn finish_playback(&mut self, link: &Playback, position: Option<u64>) -> Result<()> {
         if !matches!(&self.config.device,Device::Mag520{..}) || link.video_id.is_none() { return Ok(()); }
+        let mut release = Ok(());
         if let Some((base,query)) = link.command.split_once('?') {
             let mut expires = None;
             let keep: Vec<_> = query.split('&').filter(|part| {
                 if let Some(value)=part.strip_prefix("e=") { expires=Some(value); false } else { true }
             }).collect();
-            if let Some(e)=expires {
+            if let Some(e)=expires.filter(|e| !e.is_empty()) {
                 let item=if keep.is_empty(){base.into()}else{format!("{base}?{}",keep.join("&"))};
-                self.request("vod","del_link",vec![("item",item),("e",e.into())]).await?;
+                release = self.request("vod","del_link",vec![("item",item),("e",e.into())]).await.map(|_| ());
             }
         }
         if let (Some(video),Some(file),Some(pos))=(&link.video_id,&link.file_id,position) {
-            if pos>0 && !link.series.is_empty() { self.request("vod","set_not_ended",vec![("video_id",video.clone()),("file_id",file.clone()),("series",link.series.clone()),("end_time",pos.to_string())]).await?; }
+            if pos>0 && !link.series.is_empty() {
+                let progress = self.request("vod","set_not_ended",vec![("video_id",video.clone()),("file_id",file.clone()),("series",link.series.clone()),("end_time",pos.to_string())]).await.map(|_| ());
+                return release.and(progress);
+            }
         }
-        Ok(())
+        release
     }
-    pub async fn toggle_live_favorite(&mut self, id: &str) -> Result<bool> {
-        if id.is_empty() || !id.bytes().all(|b|b.is_ascii_digit()) { return Err(Error::Configuration); }
-        let mut ids = favorite_ids(self.live_favorite_ids().await?)?;
+    pub async fn favorite_ids(&mut self, kind: Kind) -> Result<BTreeSet<String>> {
+        if kind == Kind::Live {
+            return favorite_ids(self.live_favorite_ids().await?);
+        }
+        let mut ids = BTreeSet::new();
+        self.visit_ordered_rows("vod", vec![("category", "*".into()), ("fav", "1".into())], |rows| {
+            for row in rows {
+                let id = video_id(row).filter(|id| numeric_id(id));
+                if !enabled(&row["fav"]) || !id.is_some_and(|id| ids.insert(id)) {
+                    return Err(Error::Response("invalid VOD favorites list"));
+                }
+            }
+            Ok(())
+        }).await?;
+        Ok(ids)
+    }
+
+    pub async fn toggle_favorite(&mut self, kind: Kind, id: &str) -> Result<BTreeSet<String>> {
+        if !numeric_id(id) {
+            return Err(Error::Configuration);
+        }
+        let mut ids = self.favorite_ids(kind).await?;
         let adding = !ids.remove(id);
         if adding { ids.insert(id.into()); }
-        self.request("itv","set_fav",vec![("fav_ch",ids.iter().cloned().collect::<Vec<_>>().join(","))]).await?;
-        if favorite_ids(self.live_favorite_ids().await?)? != ids { return Err(Error::Response("favorite write unconfirmed")); }
-        Ok(adding)
+        let (module, action, params) = if kind == Kind::Live {
+            ("itv", "set_fav", vec![("fav_ch", ids.iter().cloned().collect::<Vec<_>>().join(","))])
+        } else {
+            ("vod", if adding { "set_fav" } else { "del_fav" }, vec![("video_id", id.into())])
+        };
+        let write = self.request(module, action, params).await;
+        if self.favorite_ids(kind).await.is_ok_and(|verified| verified == ids) {
+            return Ok(ids);
+        }
+        write?;
+        Err(Error::Response("favorite write unconfirmed"))
     }
     pub async fn live_favorite_ids(&mut self) -> Result<Value> { self.request("itv","get_fav_ids",vec![("force_ch_link_check","".into())]).await }
     pub async fn short_epg(&mut self, id: &str) -> Result<Value> { self.request("itv","get_short_epg",vec![("ch_id",id.into()),("size","10".into())]).await }
@@ -437,22 +823,23 @@ mod tests {
     fn config(url: &str, device: Device) -> Config {
         Config {
             endpoint: Url::parse(url).unwrap(),
-            mac: String::new(),
-            serial: String::new(),
-            device_id: String::new(),
-            device_id2: String::new(),
+            mac: "02:00:00:00:00:01".into(),
+            serial: "FIXTURESERIAL".into(),
+            device_id: "a".repeat(64),
+            device_id2: "b".repeat(64),
             timezone: String::new(),
             user_agent: String::new(),
             device,
+            options: Default::default(),
         }
     }
 
     #[test]
     fn accepts_python_portal_urls_and_explicit_api_urls() {
         let mag520 = Device::Mag520 {
-            signature: String::new(),
-            prehash: String::new(),
-            hw_version_2: String::new(),
+            signature: "fixture-signature".into(),
+            prehash: "c".repeat(40),
+            hw_version_2: "d".repeat(40),
             adid: String::new(),
         };
         for (device, input, endpoint, entry) in [
@@ -495,10 +882,16 @@ mod tests {
         assert!(page(json!({"data":null})).is_err());
     }
     #[test] fn links() {
-        assert_eq!(playback(json!({"cmd":"ffmpeg https://example.test/video"})).unwrap().url.host_str(),Some("example.test"));
-        assert!(playback(json!({"cmd":"file:///etc/passwd"})).is_err());
-        let link = playback(json!({"cmd": "FFRT\thttps://example.test/live.m3u8?token=one%2Ftwo"})).unwrap();
+        assert_eq!(playback(json!({"cmd":"ffmpeg https://example.test/video"}), None).unwrap().url.host_str(),Some("example.test"));
+        assert!(playback(json!({"cmd":"file:///etc/passwd"}), None).is_err());
+        let link = playback(json!({"cmd": "FFRT\thttps://example.test/live.m3u8?token=one%2Ftwo"}), None).unwrap();
         assert_eq!(link.url.query(), Some("token=one%2Ftwo"));
+        let base = Url::parse("https://example.test/vod4/").unwrap();
+        let link = playback(json!({"cmd": "ffmpeg /show.mp4?token=one%2Ftwo"}), Some(&base)).unwrap();
+        assert_eq!(link.url.as_str(), "https://example.test/vod4/show.mp4?token=one%2Ftwo");
+        for cmd in ["//other.test/file", "../file", "/../file", "file:///etc/passwd", "https://user@example.test/file"] {
+            assert!(playback(json!({"cmd":cmd}), Some(&base)).is_err());
+        }
     }
 
     #[test]

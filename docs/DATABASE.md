@@ -31,3 +31,9 @@ The queue resolves media links when a job starts. SQLite stores no signed transf
 ## Implemented schema v6
 
 The queue reserves each new media file's name in `transfers.filename` before capture. Saved files from schema v5 retain their numeric names and remain available offline.
+
+## Implemented schema v7
+
+The library migrates portal account keys to hashes of the configured endpoint and MAC. Profiles, cached titles, watched state, favorites, guides and transfers retain their account associations. The first catalog refresh checks the existing snapshots against the stricter pagination and title-type rules.
+
+The `portal_favorites` cache tracks live channel IDs and VOD title IDs in separate scopes. Each scope is replaced independently after a verified read.

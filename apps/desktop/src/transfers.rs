@@ -196,7 +196,7 @@ fn offline_scope(path: &Path) -> Result<(String, String), String> {
     let endpoint = config
         .portal_endpoint()
         .map_err(|error| error.to_string())?;
-    Ok((format!("{endpoint}|{}", config.mac), settings.profile))
+    Ok((iptv_library::portal_account_key(endpoint.as_str(), &config.mac), settings.profile))
 }
 
 struct Panel {

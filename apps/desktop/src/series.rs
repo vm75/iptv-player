@@ -20,6 +20,7 @@ pub struct SeriesBrowser {
     heading: gtk::Label,
     status: gtk::Label,
     back: gtk::Button,
+    download_group: gtk::Button,
     list: gtk::ListView,
     model: gtk::StringList,
     location: RefCell<Option<Location>>,
@@ -39,6 +40,7 @@ impl SeriesBrowser {
         store: Store,
         play: impl Fn(Selection) + 'static,
         download: impl Fn(Selection) + 'static,
+        download_account: impl Fn() -> Result<String, String> + 'static,
     ) -> Rc<Self> {
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
         panel.set_visible(false);
@@ -62,6 +64,7 @@ impl SeriesBrowser {
             .row_spacing(4)
             .build();
         panel.append(&actions);
+        let download_group = gtk::Button::with_label("Download whole series");
 
         let model = gtk::StringList::new(&[]);
         let selection = gtk::SingleSelection::new(Some(model.clone()));
@@ -87,6 +90,7 @@ impl SeriesBrowser {
             heading,
             status,
             back,
+            download_group: download_group.clone(),
             list,
             model,
             location: RefCell::default(),
@@ -136,6 +140,20 @@ impl SeriesBrowser {
                     download(episode);
                 } else {
                     browser.status.set_text("Open a season and select an episode to download.");
+                }
+            });
+        }
+        actions.insert(&download_group, -1);
+        {
+            let weak = Rc::downgrade(&browser);
+            download_group.connect_clicked(move |_| {
+                let Some(browser) = weak.upgrade() else { return; };
+                match download_account() {
+                    Ok(account) => browser.download_group(account),
+                    Err(error) => {
+                        browser.status.set_text(&error);
+                        browser.status.set_visible(true);
+                    }
                 }
             });
         }
@@ -295,6 +313,46 @@ impl SeriesBrowser {
         })
     }
 
+    fn download_group(self: &Rc<Self>, account: String) {
+        let (movie, title, season) = {
+            let location = self.location.borrow();
+            let Some(location) = location.as_ref() else { return; };
+            let title = if location.title.is_empty() { "Series".into() } else { location.title.clone() };
+            (location.movie.clone(), title, location.season.clone())
+        };
+        let profile = self.profile.get();
+        let (reply, response) = oneshot::channel();
+        if self.portal.send(Command::SeriesDownload {
+            account, movie: movie.clone(), title, season: season.clone(), reply,
+        }).is_err() {
+            self.status.set_text("The portal worker is unavailable.");
+            self.status.set_visible(true);
+            return;
+        }
+        self.download_group.set_sensitive(false);
+        self.status.set_text("Loading episodes to download…");
+        self.status.set_visible(true);
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let result = response.await;
+            let Some(browser) = weak.upgrade() else { return; };
+            browser.download_group.set_sensitive(true);
+            if browser.profile.get() != profile || !browser.location.borrow().as_ref()
+                .is_some_and(|loc| loc.movie == movie && loc.season == season)
+            {
+                return;
+            }
+            let status = match result {
+                Ok(Ok(0)) => "These episodes are already in Downloads.".into(),
+                Ok(Ok(count)) => format!("Added {count} episodes to Downloads."),
+                Ok(Err(error)) => error,
+                Err(_) => "Download request canceled.".into(),
+            };
+            browser.status.set_text(&status);
+            browser.status.set_visible(true);
+        });
+    }
+
     fn favorite_episode(self:&Rc<Self>){
         let Some(profile)=self.profile.get() else{return;};
         let id={
@@ -343,10 +401,10 @@ impl SeriesBrowser {
                 b.status.set_visible(true);
                 if let Some(season_id)=season.clone(){
                     let (reply,response)=oneshot::channel();
-                    if b.portal.send(Command::SeriesEntries(movie.clone(),Some(season_id),reply)).is_ok(){let _=response.await;}
+                    if b.portal.send(Command::SeriesEntries(profile,movie.clone(),Some(season_id),reply)).is_ok(){let _=response.await;}
                 }else{
                     let (reply,response)=oneshot::channel();
-                    if b.portal.send(Command::SyncSeries(movie.clone(),reply)).is_ok(){let _=response.await;}
+                    if b.portal.send(Command::SyncSeries(profile,movie.clone(),reply)).is_ok(){let _=response.await;}
                 }
             }
             let result=b.store.run(move|db|{
@@ -371,7 +429,7 @@ impl SeriesBrowser {
         let b=self.clone();
         self.continue_task.replace(Some(glib::MainContext::default().spawn_local(async move{
             let (reply,response)=oneshot::channel();
-            let refreshed=b.portal.send(Command::SyncSeries(movie.clone(),reply)).is_ok() && matches!(response.await,Ok(Ok(_)));
+            let refreshed=b.portal.send(Command::SyncSeries(profile,movie.clone(),reply)).is_ok() && matches!(response.await,Ok(Ok(_)));
             let id=movie.clone();
             let result=b.store.run(move|db|db.next_episode(profile,&id)).await;
             if b.profile.get()!=Some(profile)||!b.location.borrow().as_ref().is_some_and(|l|l.movie==movie){return;}
@@ -415,6 +473,7 @@ impl SeriesBrowser {
     }
 
     fn load(self: &Rc<Self>) {
+        let Some(profile) = self.profile.get() else { return; };
         self.cancel();
         let location = self.location.borrow();
         let Some(location) = location.as_ref() else {
@@ -430,6 +489,11 @@ impl SeriesBrowser {
         let heading = if title.is_empty() { section.to_owned() } else { format!("{title} · {section}") };
         self.heading.set_text(&heading);
         self.back.set_visible(location.season.is_some());
+        self.download_group.set_label(if location.season.is_some() {
+            "Download season"
+        } else {
+            "Download whole series"
+        });
         self.entries.borrow_mut().clear();
         self.model.splice(0, self.model.n_items(), &[]);
         self.status.set_text(&format!("Loading {noun}…"));
@@ -440,6 +504,7 @@ impl SeriesBrowser {
         if self
             .portal
             .send(Command::SeriesEntries(
+                profile,
                 location.movie.clone(),
                 season,
                 reply,

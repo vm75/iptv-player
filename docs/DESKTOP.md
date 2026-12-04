@@ -6,7 +6,7 @@ sudo apt install libgtk-4-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstr
 gst-inspect-1.0 gtk4paintablesink
 cargo run -p iptv-desktop
 ```
-Install gtk4paintablesink separately if the distribution does not package it; verify the plugin before launching. Only use authorized portal credentials. Open **Portal settings** to save your portal URL, device credentials, and profile. The portal URL can be a base URL from the Python app, a client page such as `/stalker_portal/c/`, or a full `/server/load.php` URL. **Save** works offline and keeps the settings available when you reopen the app. The app tries to connect at startup using your saved settings. Use **Connect** to retry or apply edits. The app displays any connection error and stores settings in a user-only `portal.json` file alongside `library.sqlite` under `iptv-player` in the GLib user data directory.
+Install gtk4paintablesink separately if the distribution does not package it; verify the plugin before launching. Only use authorized portal credentials. Open **Portal settings** to save your portal URL, device credentials, and profile. The portal URL can be a base URL from the Python app, a client page such as `/stalker_portal/c/`, or a full `/server/load.php` URL. **Save** works offline and keeps the settings available when you reopen the app. The app tries to connect at startup using your saved settings. Use **Connect** to retry or apply edits. The app displays connection errors and opens cached categories from the saved account while connecting. It keeps a keyring reference in `portal.json` when a desktop Secret Service and `secret-tool` are available. On other systems it can save to the user-only `portal.json` beside `library.sqlite` in the GLib user data directory. Saving an existing file on a system with a keyring migrates the settings.
 
 Live TV, Movies, and Series open with no category selected. Choose a category to load its titles. **Refresh catalog** reloads the selected category or, when no category is selected, the category names. **Everything** synchronizes visible categories and displays cached titles while synchronization proceeds. Refreshing Everything forces a refresh. Open **Manage categories…** in the current section to hide or show categories for your profile.
 
@@ -22,7 +22,7 @@ The desktop also supports title filtering, sorting, local favorite and watched t
 - Profiles: create, rename, switch and delete an inactive profile (type its exact name to confirm). Profile choice is saved to portal settings; catalog sort is persisted per profile.
 - Personal library: recently watched, continue watching, continue series, recently tuned, local favorites and cached portal favorites. Choose a row and Play / Continue. Refresh reloads the selected view. Favorite and watched actions apply to selected titles; add selected items to a named collection.
 - Collections: create, rename, delete, add the selected catalog title, remove a member, reorder and play/browse members. Collections are local to the active profile.
-- Sync portal favorites and Toggle portal favorite affect the account-level Stalker live favorites only; the ordinary Favorite action is local.
+- Sync portal favorites and Toggle portal favorite use the account-level Stalker lists for channels, movies, and series. The ordinary Favorite action is local to the current profile.
 - In the series browser, select an episode or season to mark/unmark it. Mark through applies across known seasons. Mark series and Unmark series refresh the hierarchy before updating known episodes. Favorite episode and Refresh progress operate on the active series; Continue series refreshes and plays the earliest unwatched episode, resuming it when applicable.
 - History is populated after 30 seconds of actual playback or on completion. Short VOD sessions can still resume. The watched threshold is 90% and checkpoints run every 10 seconds.
 
@@ -38,6 +38,8 @@ Run `cargo test --locked --workspace`, then launch the desktop with an authorize
 6. Interrupt a running stream. Check for a single automatic reconnect after an eligible stream error, then use **Retry** after a terminal failure. Stop while opening or change profiles while an episode is ending and confirm that the old stream does not start afterward.
 
 ## M5 downloads and recording
+
+Series browsing supports **Download episode**, **Download season**, and **Download whole series**. The batch actions fetch the complete requested scope before committing queue entries.
 
 Install FFmpeg and put it on `PATH`. The desktop saves the original video and audio streams in Matroska files in the app's `downloads` data directory. New files use the movie title, the series title followed by `-S01E02`, or the channel name followed by the local recording start time. The portal account shares saved files and the transfer queue across its profiles. Playback progress remains specific to each profile.
 

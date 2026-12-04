@@ -2,6 +2,7 @@
 use crate::{Catalog,Command,PortalSender,Store,Player,SeriesBrowser,PortalSettings};
 use gtk::{glib,prelude::*};
 use iptv_library::{Named,PersonalItem,PersonalView};
+use iptv_providers::stalker::{video_id, Kind};
 use std::{cell::{Cell,RefCell},rc::Rc,path::PathBuf};
 use tokio::sync::oneshot;
 
@@ -49,22 +50,41 @@ pub fn install(parent:&gtk::ApplicationWindow,toolbar:&gtk::Box,catalog:Rc<Catal
             if let Some(parent)=parent.upgrade(){collections(&parent,catalog.clone(),store.clone(),player.clone(),series.clone());}
         });
     }
-    for (label,toggle) in [("Sync portal favorites",false),("Toggle portal favorite",true)]{
-        let (catalog,portal)=(catalog.clone(),portal.clone());
-        button(&bar,label,move||{
-            let id=if toggle{
-                let Some(e)=catalog.selected_entry() else{return;};
-                if e.item.kind!="live"{catalog.activity.set_text("Select a live channel.");return;}
-                Some(e.item.id)
-            }else{None};
-            let (reply,response)=oneshot::channel();
-            if portal.send(Command::PortalFavorites(id,reply)).is_err(){return;}
-            let catalog=catalog.clone();
-            glib::MainContext::default().spawn_local(async move{
-                match response.await{
-                    Ok(Ok(n))=>catalog.activity.set_text(&format!("Portal favorites: {n}")),
-                    Ok(Err(e))=>catalog.activity.set_text(&e),
-                    Err(_)=>catalog.activity.set_text("Portal favorites request canceled"),
+    for (label, toggle) in [("Sync portal favorites", false), ("Toggle portal favorite", true)] {
+        let (catalog, portal) = (catalog.clone(), portal.clone());
+        button(&bar, label, move || {
+            let Some(account) = catalog.account() else { return; };
+            let requests = if toggle {
+                let Some(entry) = catalog.selected_entry() else { return; };
+                match entry.item.kind.as_str() {
+                    "live" => vec![("Live", Kind::Live, Some(entry.item.id))],
+                    "movie" | "series" => {
+                        let raw = serde_json::from_str(&entry.item.raw).unwrap_or_default();
+                        vec![("Movies and series", Kind::Movie, Some(video_id(&raw).unwrap_or(entry.item.id)))]
+                    }
+                    _ => return,
+                }
+            } else {
+                vec![("Live", Kind::Live, None), ("Movies and series", Kind::Movie, None)]
+            };
+            let (catalog, portal) = (catalog.clone(), portal.clone());
+            glib::MainContext::default().spawn_local(async move {
+                let mut status = Vec::new();
+                for (label, kind, toggle) in requests {
+                    let (reply, response) = oneshot::channel();
+                    if portal.send(Command::PortalFavorites { account: account.clone(), kind, toggle, reply }).is_err() {
+                        status.push("Portal worker unavailable".into());
+                        break;
+                    }
+                    let message = match response.await {
+                        Ok(Ok(n)) => format!("{n} favorites"),
+                        Ok(Err(error)) => error,
+                        Err(_) => "Request canceled".into(),
+                    };
+                    status.push(format!("{label} · {message}"));
+                }
+                if catalog.account().as_deref() == Some(&account) {
+                    catalog.activity.set_text(&status.join(" | "));
                 }
             });
         });
@@ -125,7 +145,7 @@ fn profiles(parent:&gtk::ApplicationWindow,catalog:Rc<Catalog>,store:Store,playe
                         })();
                         if let Err(e)=save{status.set_text(&e);return;}
                         if let Some(player)=&player{player.stop();}
-                        series.close();catalog.cancel_loads();catalog.connected(account,id);
+                        series.close();catalog.switch_profile(id);
                         if let Some(d)=weak.upgrade(){d.close();}
                     }
                     Ok(None)=>refresh(),
@@ -178,10 +198,10 @@ fn library(parent:&gtk::ApplicationWindow,catalog:Rc<Catalog>,store:Store,portal
                 let Some(d)=weak.upgrade() else{return;};
                 if item.entry.item.kind=="series" {
                     let raw:serde_json::Value=serde_json::from_str(&item.entry.item.raw).unwrap_or_default();
-                    let movie=iptv_providers::stalker::field(&raw,&["movie_id"]).filter(|id|id!="0").unwrap_or(item.entry.item.id);
+                    let movie=video_id(&raw).unwrap_or(item.entry.item.id);
                     if matches!(v,PersonalView::ContinueSeries){
                         let (reply,response)=oneshot::channel();
-                        if portal.send(Command::SyncSeries(movie.clone(),reply)).is_ok(){let _=response.await;}
+                        if portal.send(Command::SyncSeries(profile,movie.clone(),reply)).is_ok(){let _=response.await;}
                         let result=store.run(move|db|db.next_episode(profile,&movie)).await;
                         if catalog.profile()!=Some(profile)||!d.is_visible(){return;}
                         match result{Ok(Some(next))=>{if let Some(player)=&player{series.close();player.play(profile,next.into());d.close();}},Ok(None)=>status.set_text("No known unwatched episodes."),Err(e)=>status.set_text(&e)}
@@ -201,7 +221,7 @@ fn library(parent:&gtk::ApplicationWindow,catalog:Rc<Catalog>,store:Store,portal
                     0=>db.favorite(profile,&e.item.kind,&e.item.id,!e.favorite),
                     _ if e.item.kind=="series"=>{
                         let raw:serde_json::Value=serde_json::from_str(&e.item.raw).unwrap_or_default();
-                        let id=iptv_providers::stalker::field(&raw,&["movie_id"]).filter(|id|id!="0").unwrap_or(e.item.id);
+                        let id=video_id(&raw).unwrap_or(e.item.id);
                         db.mark_series(profile,&id,None,None,mode==1).map(|_|())
                     }
                     _ if e.item.kind!="live"=>db.mark(profile,&e.item.kind,&e.item.id,mode==1),
@@ -314,7 +334,7 @@ fn collections(parent:&gtk::ApplicationWindow,catalog:Rc<Catalog>,store:Store,pl
             if catalog.profile()!=Some(profile){return;}
             if item.entry.item.kind=="series" {
                 let raw:serde_json::Value=serde_json::from_str(&item.entry.item.raw).unwrap_or_default();
-                let movie=iptv_providers::stalker::field(&raw,&["movie_id"]).filter(|id|id!="0").unwrap_or(item.entry.item.id);
+                let movie=video_id(&raw).unwrap_or(item.entry.item.id);
                 series.open(profile,movie,item.entry.item.title);
             }else if let Some(player)=&player{
                 series.close();player.play(profile,item.into());

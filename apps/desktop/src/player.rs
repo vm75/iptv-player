@@ -5,7 +5,8 @@ use iptv_core::playback::{
     validate_rate, Aspect, FailureKind, PlaybackEngine, PlaybackFailure, PlaybackPhase,
     PlaybackPreferences, PlaybackStatus, Track, TrackKind,
 };
-use iptv_providers::stalker::Playback;
+use iptv_core::PlaybackSession;
+use iptv_providers::stalker::MEDIA_USER_AGENT;
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -25,14 +26,14 @@ struct Request {
 }
 
 enum Source {
-    Portal(Playback),
+    Portal(PlaybackSession),
     Local(url::Url),
 }
 
 impl Source {
     fn uri(&self) -> &str {
         match self {
-            Self::Portal(link) => link.url.as_str(),
+            Self::Portal(link) => link.playback().url.as_str(),
             Self::Local(uri) => uri.as_str(),
         }
     }
@@ -222,7 +223,7 @@ impl Player {
                     .map_err(|_| "Could not open the saved media file.")
             } else {
                 let (reply, response) = oneshot::channel();
-                if portal.send(Command::Play(selection.clone(), reply)).is_ok() {
+                if portal.send(Command::Play(profile, selection.clone(), reply)).is_ok() {
                     match response.await {
                         Ok(Ok((link, accept))) => accept
                             .send(())
@@ -235,6 +236,9 @@ impl Player {
                 }
             };
             let Some(player) = weak.upgrade() else {
+                if let Ok(Source::Portal(link)) = result {
+                    let _ = portal.send(Command::Finish(link, None));
+                }
                 return;
             };
             player.pending.take();
@@ -249,7 +253,7 @@ impl Player {
         self.pending.replace(Some(task));
     }
 
-    fn create_pipeline(self: &Rc<Self>) -> Result<gst::Element, String> {
+    fn create_pipeline(self: &Rc<Self>, user_agent: String) -> Result<gst::Element, String> {
         let pipeline = gst::ElementFactory::make(playback_factory())
             .build()
             .map_err(|_| "Could not create GStreamer player.")?;
@@ -263,7 +267,7 @@ impl Player {
         pipeline
             .downcast_ref::<gst::Bin>()
             .ok_or("Invalid playback element")?
-            .connect_deep_element_added(|_, _, element| configure_http(element));
+            .connect_deep_element_added(move |_, _, element| configure_http(element, &user_agent));
         let weak = Rc::downgrade(self);
         let guard = pipeline
             .bus()
@@ -284,7 +288,11 @@ impl Player {
     fn start(self: &Rc<Self>, profile: i64, selection: Selection, source: Source, retried: bool) {
         self.buffering.set(false);
         self.paused.set(false);
-        let pipeline = match self.create_pipeline() {
+        let user_agent = match &source {
+            Source::Portal(link) => link.playback().media_user_agent.clone(),
+            Source::Local(_) => MEDIA_USER_AGENT.into(),
+        };
+        let pipeline = match self.create_pipeline(user_agent) {
             Ok(pipeline) => pipeline,
             Err(error) => {
                 self.report_failure(FailureKind::Engine, &error);
@@ -984,14 +992,14 @@ fn playback_factory() -> &'static str {
     }
 }
 
-fn configure_http(element: &gst::Element) {
+fn configure_http(element: &gst::Element, user_agent: &str) {
     if !element
         .factory()
         .is_some_and(|factory| factory.name() == "souphttpsrc")
     {
         return;
     }
-    element.set_property("user-agent", "Lavf53.32.100");
+    element.set_property("user-agent", user_agent);
     // Typefinding and VOD seeks need byte offsets in the uncompressed stream.
     let headers = gst::Structure::builder("headers")
         .field("Accept-Encoding", "identity")

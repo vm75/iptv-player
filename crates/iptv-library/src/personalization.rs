@@ -93,38 +93,47 @@ impl Library {
         if removed==0{tx.execute("INSERT INTO favorites VALUES(?1,?2,?3)",params![profile,kind,id])?;}
         tx.commit()?;Ok(removed==0)
     }
-    pub fn replace_portal_favorites(&mut self,account:&str,ids:&[String])->Result<()> {
-        let tx=self.db.transaction()?;tx.execute("DELETE FROM portal_favorites WHERE account=?1",[account])?;
-        for id in ids{tx.execute("INSERT OR IGNORE INTO portal_favorites VALUES(?1,?2)",params![account,id])?;}tx.commit()
+    pub fn replace_portal_favorites(&mut self, account: &str, vod: bool, ids: &[String]) -> Result<()> {
+        let scope = if vod { "vod" } else { "live" };
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM portal_favorites WHERE account=?1 AND scope=?2", params![account,scope])?;
+        for id in ids {
+            tx.execute("INSERT OR IGNORE INTO portal_favorites VALUES(?1,?2,?3)", params![account,scope,id])?;
+        }
+        tx.commit()
     }
     pub fn personal_items(&self,profile:i64,view:PersonalView,limit:u32)->Result<Vec<PersonalItem>>{
         // A visible parent series gives its episodes visibility. Match both catalog ID
         // and portal movie_id because some Stalker portals use different identifiers.
-        let source="WITH visible AS (
+        let source=format!("WITH visible AS (
           SELECT m.* FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 AND EXISTS(
             SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
             AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category))),
           items AS (
             SELECT account,kind,id,parent,title,raw,added,NULL AS series,NULL AS season,NULL AS episode,NULL AS number FROM visible
             UNION ALL
-            SELECT e.account,'episode',i.watch_id,e.series,MIN(v.title)||' · '||e.title,'{}',NULL,e.series,e.season,e.id,n.number
-            FROM visible v JOIN series_episodes e ON e.account=v.account AND (e.series=v.id OR e.series=CASE WHEN json_valid(v.raw) THEN CAST(json_extract(v.raw,'$.movie_id') AS TEXT) END)
+            SELECT e.account,'episode',i.watch_id,e.series,MIN(m.title)||' · '||e.title,'{{}}',NULL,e.series,e.season,e.id,n.number
+            FROM visible m JOIN series_episodes e ON e.account=m.account AND (e.series=m.id OR e.series={SERIES_ID})
             JOIN episode_identity i ON i.account=e.account AND i.series=e.series AND i.season=e.season AND i.id=e.id
             LEFT JOIN series_nodes n ON n.account=e.account AND n.series=e.series AND n.season=e.season AND n.id=e.id
-            WHERE v.kind='series' OR (v.kind='movie' AND CASE WHEN json_valid(v.raw) THEN CAST(json_extract(v.raw,'$.is_series') AS TEXT)='1' ELSE 0 END)
+            WHERE {SERIES_ROW}
             GROUP BY e.account,e.series,e.season,e.id,i.watch_id,e.title,n.number),
           recent AS (SELECT kind,media_id,MAX(CASE WHEN played>=30 OR finished=1 THEN started END) AS last,MAX(CASE WHEN played>0 OR finished=1 THEN started END) AS latest FROM watch_sessions WHERE profile=?1 GROUP BY kind,media_id)
           SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0),m.series,m.season,m.episode,m.number,COALESCE(r.last,w.last_played,0)
           FROM items m LEFT JOIN watch w ON w.profile=?1 AND w.kind=m.kind AND w.id=m.id
           LEFT JOIN favorites f ON f.profile=?1 AND f.kind=m.kind AND f.id=m.id
-          LEFT JOIN recent r ON r.kind=m.kind AND r.media_id=m.id".replace("COALESCE(w.watched,0)",&series_watched_sql("?1"));
+          LEFT JOIN recent r ON r.kind=m.kind AND r.media_id=m.id").replace("COALESCE(w.watched,0)",&series_watched_sql("?1"));
         let continue_condition=format!("{SERIES_ROW} AND EXISTS(SELECT 1 FROM episode_identity i JOIN watch ew ON ew.profile=?1 AND ew.kind='episode' AND ew.id=i.watch_id WHERE i.account=m.account AND i.series={SERIES_ID} AND (ew.last_played IS NOT NULL OR ew.position>0 OR ew.watched=1)) AND NOT ({})",series_watched_sql("?1"));
+        let portal_favorites = format!("EXISTS(
+            SELECT 1 FROM portal_favorites pf WHERE pf.account=m.account AND (
+                (pf.scope='live' AND m.kind='live' AND pf.id=m.id)
+                OR (pf.scope='vod' AND m.kind IN('movie','series') AND pf.id={SERIES_ID})))");
         let (condition,order,collection)=match view{
             PersonalView::Recent=>("m.kind IN('movie','episode') AND (r.last IS NOT NULL OR w.last_played IS NOT NULL)","COALESCE(r.last,w.last_played,0) DESC",0),
             PersonalView::Resume=>("m.kind IN('movie','episode') AND w.position>0 AND w.watched=0","COALESCE(r.latest,w.last_played,0) DESC",0),
             PersonalView::LiveHistory=>("m.kind='live' AND r.last IS NOT NULL","r.last DESC",0),
             PersonalView::Favorites=>("f.id IS NOT NULL","m.title COLLATE NOCASE",0),
-            PersonalView::PortalFavorites=>("m.kind='live' AND EXISTS(SELECT 1 FROM portal_favorites pf WHERE pf.account=m.account AND pf.id=m.id)","m.title COLLATE NOCASE",0),
+            PersonalView::PortalFavorites=>(portal_favorites.as_str(),"m.title COLLATE NOCASE",0),
             PersonalView::Collection(c)=>("EXISTS(SELECT 1 FROM collection_items ci JOIN collections co ON co.id=ci.collection WHERE co.profile=?1 AND co.id=?3 AND ci.kind=m.kind AND ci.id=m.id)","(SELECT rank FROM collection_items WHERE collection=?3 AND kind=m.kind AND id=m.id)",c),
             PersonalView::ContinueSeries=>(continue_condition.as_str(),"m.title COLLATE NOCASE",0),
         };
@@ -143,7 +152,7 @@ impl Library {
         self.episode_item(profile,series,e).map(Some)
     }
     fn series_visible(&self,profile:i64,series:&str)->Result<bool>{
-        self.db.query_row("SELECT EXISTS(SELECT 1 FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 AND (m.kind='series' OR (m.kind='movie' AND CASE WHEN json_valid(m.raw) THEN CAST(json_extract(m.raw,'$.is_series') AS TEXT)='1' ELSE 0 END)) AND (m.id=?2 OR CASE WHEN json_valid(m.raw) THEN CAST(json_extract(m.raw,'$.movie_id') AS TEXT)=?2 ELSE 0 END) AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)))",params![profile,series],|r|r.get(0))
+        self.db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 AND {SERIES_ROW} AND (m.id=?2 OR {SERIES_ID}=?2) AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)))"),params![profile,series],|r|r.get(0))
 
     }
     fn episode_item(&self,profile:i64,series:&str,e:&EpisodeState)->Result<PersonalItem>{
@@ -252,7 +261,7 @@ mod tests {
     fn local_and_portal_favorites_collections_preferences_and_deletion_are_isolated(){
         let (mut db,a,b)=fixture();
         db.favorite(a,"movie","m",true).unwrap();
-        db.replace_portal_favorites("portal",&["l".into()]).unwrap();
+        db.replace_portal_favorites("portal",false,&["l".into()]).unwrap();
         assert_eq!(db.personal_items(a,PersonalView::Favorites,20).unwrap().len(),1);
         assert!(db.personal_items(b,PersonalView::Favorites,20).unwrap().is_empty());
         assert_eq!(db.personal_items(b,PersonalView::PortalFavorites,20).unwrap().len(),1);

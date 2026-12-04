@@ -33,6 +33,22 @@ impl Library {
         self.db.execute("INSERT OR IGNORE INTO profiles(account,name) VALUES(?1,?2)",params![account,name])?;
         self.db.query_row("SELECT id FROM profiles WHERE account=?1 AND name=?2",params![account,name],|r|r.get(0))
     }
+    pub fn profile_account(&self, profile: i64) -> Result<String> {
+        self.db.query_row("SELECT account FROM profiles WHERE id=?1", [profile], |row| row.get(0))
+    }
+
+    pub fn cached_categories(&self, profile: i64, kind: &str) -> Result<Vec<Category>> {
+        let mut stmt = self.db.prepare(
+            "SELECT c.id,c.name,x.category IS NOT NULL
+             FROM profiles p JOIN categories c ON c.account=p.account
+             LEFT JOIN exclusions x ON x.profile=p.id AND x.kind=c.kind AND x.category=c.id
+             WHERE p.id=?1 AND c.kind=?2 AND c.id!='*' ORDER BY c.name COLLATE NOCASE,c.id",
+        )?;
+        let rows = stmt.query_map(params![profile,kind], |row| {
+            Ok(Category { id: row.get(0)?, name: row.get(1)?, hidden: row.get(2)? })
+        })?;
+        rows.collect()
+    }
     pub fn category(&self,account:&str,kind:&str,id:&str,name:&str)->Result<()>{
         self.db.execute("INSERT INTO categories VALUES(?1,?2,?3,?4) ON CONFLICT(account,kind,id) DO UPDATE SET name=excluded.name",params![account,kind,id,name])?;Ok(())
     }
@@ -153,8 +169,17 @@ impl Library {
     }
 }
 
+/// Keep the provisioned device identifier out of persisted account keys.
+pub fn portal_account_key(endpoint: &str, mac: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("stalker:{:x}", Sha256::digest(format!("{endpoint}|{mac}")))
+}
+
 pub(crate) const SERIES_ROW: &str = "(m.kind='series' OR (m.kind='movie' AND CASE WHEN json_valid(m.raw) THEN CAST(json_extract(m.raw,'$.is_series') AS TEXT)='1' ELSE 0 END))";
-pub(crate) const SERIES_ID: &str = "COALESCE(CASE WHEN json_valid(m.raw) THEN NULLIF(NULLIF(CAST(json_extract(m.raw,'$.movie_id') AS TEXT),'0'),'') END,m.id)";
+pub(crate) const SERIES_ID: &str = "COALESCE(CASE WHEN json_valid(m.raw) THEN COALESCE(
+    NULLIF(NULLIF(CAST(json_extract(m.raw,'$.movie_id') AS TEXT),'0'),''),
+    NULLIF(NULLIF(CAST(json_extract(m.raw,'$.video_id') AS TEXT),'0'),'')
+    ) END,m.id)";
 /// Derive the series badge from coverage and the episode-level watch state.
 pub(crate) fn series_watched_sql(profile:&str)->String{
     format!("CASE WHEN {SERIES_ROW} THEN

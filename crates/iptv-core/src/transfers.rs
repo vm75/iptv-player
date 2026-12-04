@@ -142,6 +142,10 @@ impl Transfers {
             .send_modify(|connected| connected.account = Some(account));
     }
 
+    pub fn disconnected(&self) {
+        self.connection.send_modify(|connected| connected.account = None);
+    }
+
     pub async fn shutdown(&self) {
         self.connection
             .send_modify(|connected| connected.shutdown = true);
@@ -643,7 +647,7 @@ impl CaptureProcess {
                 "-rw_timeout",
                 "10000000",
                 "-user_agent",
-                "Lavf53.32.100",
+                &link.media_user_agent,
                 "-headers",
                 "Accept-Encoding: identity\r\n",
                 "-i",

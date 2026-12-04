@@ -5,6 +5,8 @@ mod player;
 mod playback_controls;
 mod personal;
 mod portal_settings;
+#[cfg(test)]
+mod portal_smoke;
 mod series;
 mod store;
 mod transfers;
@@ -12,7 +14,7 @@ mod transfers;
 use catalog::Catalog;
 use gtk::{glib, prelude::*};
 use iptv_library::Library;
-use iptv_providers::stalker::field;
+use iptv_providers::stalker::video_id;
 use iptv_core::{Command, Event, PortalSender, kind_name, worker_with_store};
 use player::{Player, Selection};
 use portal_settings::PortalSettings;
@@ -30,6 +32,19 @@ fn main() {
     app.run();
 }
 
+fn prepare_data_dir(path: &std::path::Path) -> std::io::Result<()> {
+    let mut directory = std::fs::DirBuilder::new();
+    directory.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        directory.mode(0o700).create(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+    }
+    #[cfg(not(unix))]
+    directory.create(path)
+}
+
 fn build(app: &gtk::Application) {
     if let Some(window) = app.active_window() {
         window.present();
@@ -37,7 +52,7 @@ fn build(app: &gtk::Application) {
     }
 
     let path = glib::user_data_dir().join("iptv-player");
-    if let Err(error) = std::fs::create_dir_all(&path) {
+    if let Err(error) = prepare_data_dir(&path) {
         eprintln!("Cannot create application data directory: {error}");
         return;
     }
@@ -178,6 +193,14 @@ fn build(app: &gtk::Application) {
             let transfers = transfers.clone();
             move |episode| transfers::enqueue(&transfers, &catalog, episode)
         },
+        {
+            let catalog = catalog.clone();
+            let transfers = transfers.clone();
+            move || {
+                transfers.as_ref().map_err(Clone::clone)?;
+                catalog.account().ok_or_else(|| "Connect to this series' portal first".into())
+            }
+        },
     );
     sidebar.add_named(&series.panel, Some("series"));
     series.panel.connect_visible_notify({
@@ -219,6 +242,7 @@ fn build(app: &gtk::Application) {
         let controls = controls.clone();
         let series = series.clone();
         let store = store.clone();
+        let transfers = transfers.clone();
         let window = window.downgrade();
         connect.connect_clicked(move |button| {
             let settings = match PortalSettings::load(&settings_path) {
@@ -236,11 +260,14 @@ fn build(app: &gtk::Application) {
                 Ok(endpoint) => endpoint,
                 Err(error) => return status.set_text(&error.to_string()),
             };
-            let account = format!("{}|{}", endpoint, config.mac);
+            let account = iptv_library::portal_account_key(endpoint.as_str(), &config.mac);
             catalog.cancel_loads();
             series.close();
             if let Some(player) = &player {
                 player.stop();
+            }
+            if let Ok(transfers) = &transfers {
+                transfers.disconnected();
             }
 
             button.set_sensitive(false);
@@ -263,13 +290,13 @@ fn build(app: &gtk::Application) {
                     return;
                 }
                 let result = match profile {
-                    Ok(profile) => portal
-                        .send(Command::Connect {
-                            config,
-                            account,
-                            profile,
-                        })
-                        .map_err(|_| "The portal worker is unavailable.".to_owned()),
+                    Ok(profile) => {
+                        catalog.set_scope(account.clone(), profile, endpoint.to_string(), false);
+                        catalog.toolbar.set_sensitive(true);
+                        controls.set_sensitive(true);
+                        portal.send(Command::Connect { config, account, profile })
+                            .map_err(|_| "The portal worker is unavailable.".to_owned())
+                    }
                     Err(error) => Err(format!("Could not open profile: {error}")),
                 };
                 if let Err(error) = result {
@@ -286,12 +313,12 @@ fn build(app: &gtk::Application) {
         let catalog=catalog.clone();
         let portal=portal.clone();
         sync_series.connect_clicked(move |_| {
-            let Some(entry)=catalog.selected_entry() else {return;};
+            let (Some(entry), Some(profile)) = (catalog.selected_entry(), catalog.profile()) else {return;};
             if entry.item.kind!="series" {return;}
             let raw:Value=serde_json::from_str(&entry.item.raw).unwrap_or_default();
-            let movie=field(&raw,&["movie_id"]).filter(|id|id!="0").unwrap_or(entry.item.id);
+            let movie=video_id(&raw).unwrap_or(entry.item.id);
             let (reply,response)=tokio::sync::oneshot::channel();
-            if portal.send(Command::SyncSeries(movie,reply)).is_err() {return;}
+            if portal.send(Command::SyncSeries(profile,movie,reply)).is_err() {return;}
             let catalog=catalog.clone();
             glib::MainContext::default().spawn_local(async move {
                 catalog.activity.set_text("Synchronizing episodes…");
@@ -319,7 +346,7 @@ fn build(app: &gtk::Application) {
             if let Some(task)=fetch_pending.borrow_mut().take(){task.abort();}
             preview.set_visible(false);
             let Some(catalog)=weak.upgrade() else{return;};
-            let (Some(entry),Some(account))=(catalog.selected_entry(),catalog.account()) else{return;};
+            let (Some(entry),Some(account),Some(base))=(catalog.selected_entry(),catalog.account(),catalog.endpoint()) else{return;};
             let Ok(cache)=&cache else{return;};
             let cache=cache.clone();
             let preview=preview.clone();
@@ -331,10 +358,9 @@ fn build(app: &gtk::Application) {
                 let (a,k,id)=(account.clone(),entry.item.kind.clone(),entry.item.id.clone());
                 let cached=store.run(move |db|db.cached_metadata(&a,&k,&id)).await.ok().flatten()
                     .and_then(|s|serde_json::from_str::<Value>(&s).ok());
-                let base=account.rsplit_once('|').map(|(url,_)|url).unwrap_or(&account);
                 let url=cached.as_ref().and_then(iptv_core::artwork::artwork_url)
                     .or_else(||iptv_core::artwork::artwork_url(&raw))
-                    .and_then(|url|iptv_core::artwork::resolve_artwork_url(base,&url));
+                    .and_then(|url|iptv_core::artwork::resolve_artwork_url(&base,&url));
                 let Some(url)=url else{return;};
                 let request=runtime.spawn(async move {cache.get(&url).await});
                 fetch_pending.replace(Some(request.abort_handle()));
@@ -365,10 +391,10 @@ fn build(app: &gtk::Application) {
                 let flag=&raw["is_series"];
                 let is_series=entry.item.kind=="series" || (entry.item.kind=="movie" && (flag==true||flag==1||flag=="1"));
                 if !is_favorite && is_series {
-                    let id=field(&raw,&["movie_id"]).filter(|id|id!="0").unwrap_or_else(||entry.item.id.clone());
+                    let id=video_id(&raw).unwrap_or_else(||entry.item.id.clone());
                     let (reply,response)=tokio::sync::oneshot::channel();
                     catalog.activity.set_text("Refreshing known episodes…");
-                    if portal.send(Command::SyncSeries(id,reply)).is_ok(){let _=response.await;}
+                    if portal.send(Command::SyncSeries(profile,id,reply)).is_ok(){let _=response.await;}
                 }
                 let result = store
                     .run(move |db| {
@@ -376,7 +402,7 @@ fn build(app: &gtk::Application) {
                             db.favorite(profile, &entry.item.kind, &entry.item.id, !entry.favorite)
                         } else if is_series {
                             let raw:Value=serde_json::from_str(&entry.item.raw).unwrap_or_default();
-                            let movie=field(&raw,&["movie_id"]).filter(|id|id!="0").unwrap_or(entry.item.id);
+                            let movie=video_id(&raw).unwrap_or(entry.item.id);
                             let status=db.series_status(profile,&movie)?;
                             db.mark_series(profile,&movie,None,None,!(!status.episodes.is_empty()&&status.episodes.iter().all(|e|e.watched))).map(|_|())
                         } else if entry.item.kind=="movie" {
@@ -397,8 +423,8 @@ fn build(app: &gtk::Application) {
         let catalog = catalog.clone();
         let portal = portal.clone();
         details_button.connect_clicked(move |_| {
-            if let Some(entry) = catalog.selected_entry() {
-                let _ = portal.send(Command::Details(entry));
+            if let (Some(entry), Some(profile)) = (catalog.selected_entry(), catalog.profile()) {
+                let _ = portal.send(Command::Details(profile, entry));
             }
         });
     }
@@ -420,8 +446,7 @@ fn build(app: &gtk::Application) {
             };
             let raw: Value = serde_json::from_str(&entry.item.raw).unwrap_or_default();
             if entry.item.kind == "series" || iptv_core::transfers::is_series(&entry.item.raw) {
-                let movie = field(&raw, &["movie_id"])
-                    .filter(|id| id != "0")
+                let movie = video_id(&raw)
                     .unwrap_or(entry.item.id);
                 series.open(profile, movie, entry.item.title);
             } else if let Some(player) = &player {
@@ -442,7 +467,7 @@ fn build(app: &gtk::Application) {
         glib::MainContext::default().spawn_local(async move {
             while let Some(event) = events.recv().await {
                 match event {
-                    Event::Connected { account, profile } => {
+                    Event::Connected { account, profile, endpoint } => {
                         if player.is_some() {
                             info.set_text("");
                         }
@@ -453,7 +478,9 @@ fn build(app: &gtk::Application) {
                         if let Ok(transfers) = &transfers {
                             transfers.connected(account.clone());
                         }
-                        catalog.connected(account, profile);
+                        let profile = catalog.profile().filter(|_| catalog.account().as_deref() == Some(&account))
+                            .unwrap_or(profile);
+                        catalog.set_scope(account, profile, endpoint, true);
                     }
                     Event::ConnectFailed(error) => {
                         portal_status.set_text(&format!("Connection failed: {error}"));
