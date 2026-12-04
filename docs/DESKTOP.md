@@ -1,0 +1,2 @@
+# Desktop-first milestone
+Desktop precedes terminal. Initial target Linux (GTK4/GStreamer candidate), because integrated rendering, metadata and thumbnails matter more than terminal parity. Keep a separate playback adapter and do not execute provider commands. Preserve all existing Python features, including downloads, resolution selection, portal favorites, series and playback lifecycle. Feature parity requires tests, not merely methods. Terminal deferred; no requirement for terminal thumbnail support.
