@@ -60,6 +60,7 @@ pub(super) fn reset(window: &AppWindow) {
     window.set_artwork_preview(slint::Image::default());
     window.set_artwork_preview_title("".into());
     window.set_playback_title("".into());
+    window.set_playback_kind("".into());
     window.set_playback_status("".into());
     window.set_playback_playing(false);
     window.set_playback_position(0.0);
