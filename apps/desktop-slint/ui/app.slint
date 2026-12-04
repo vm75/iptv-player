@@ -1140,33 +1140,61 @@ export component AppWindow inherits Window {
         Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: parent.width < 700px ? parent.width - 32px : 660px;
-            height: parent.height - 32px;
-            background: Theme.raised;
+            width: min(900px, parent.width - 32px);
+            height: min(620px, parent.height - 32px);
+            background: Theme.canvas;
             border-color: Theme.border;
             border-width: 1px;
             border-radius: 12px;
+            clip: true;
             VerticalLayout {
-                padding: 18px;
-                spacing: 10px;
+                padding: 16px;
+                spacing: 12px;
                 HorizontalLayout {
-                    Text { text: root.details-title; color: Theme.text; font-size: 20px; }
-                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "← Back"; clicked => { root.close-details(); } }
+                    Text { text: root.details-title; color: Theme.text; font-size: 20px; font-weight: 700; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                     Button { text: "✕"; clicked => { root.close-details(); } }
                 }
-                if root.artwork-preview.width > 0: Image { source: root.artwork-preview; image-fit: contain; height: 190px; }
-                ScrollView {
-                    vertical-stretch: 1;
-                    Text { text: root.details-text; color: Theme.text; wrap: word-wrap; horizontal-stretch: 1; }
-                }
                 HorizontalLayout {
-                    Button { text: "Resume / Play"; clicked => { root.details-open = false; root.play-media(root.details-kind, root.details-id); } }
-                    if root.details-kind == "movie": Button { text: "Restart"; clicked => { root.details-open = false; root.restart-media(root.details-kind, root.details-id); } }
-                    if root.details-kind == "movie": Button { text: "Download"; clicked => { root.enqueue-transfer(root.details-kind, root.details-id, root.details-title); } }
-                    if root.details-kind == "movie" && root.collection-title != "": Button { text: "Add to " + root.collection-title; clicked => { root.add-collection-item(root.details-kind, root.details-id); } }
-                    Button { text: "Favorite"; clicked => { root.toggle-favorite(root.details-kind, root.details-id); } }
-                    Rectangle { horizontal-stretch: 1; }
-                    Button { text: "Close"; clicked => { root.close-details(); } }
+                    spacing: 16px;
+                    min-height: 0px; min-width: 0px;
+                    vertical-stretch: 1;
+                    Rectangle {
+                        width: min(235px, parent.width * 0.31);
+                        min-height: 0px;
+                        VerticalLayout {
+                            alignment: start;
+                            Rectangle {
+                                height: min(self.width * 1.5, max(60px, root.height - 120px));
+                                background: Theme.surface; border-radius: Theme.radius; clip: true;
+                                Image { source: root.artwork-preview; image-fit: contain; width: parent.width; height: parent.height; }
+                                if root.artwork-preview.width == 0: Image { source: @image-url("icons/movies.svg"); width: 32px; height: 32px; }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        min-width: 0px; min-height: 0px; horizontal-stretch: 1;
+                        spacing: 8px;
+                        Text { text: root.details-title; color: Theme.text; font-size: 20px; font-weight: 600; wrap: word-wrap; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Button { text: "▶ Play / Resume"; primary: true; clicked => { root.details-open = false; root.play-media(root.details-kind, root.details-id); } }
+                            Button { text: "Favorite"; clicked => { root.toggle-favorite(root.details-kind, root.details-id); } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            if root.details-kind == "movie": Button { text: "Restart"; clicked => { root.details-open = false; root.restart-media(root.details-kind, root.details-id); } }
+                            if root.details-kind == "movie": Button { text: "Download"; clicked => { root.enqueue-transfer(root.details-kind, root.details-id, root.details-title); } }
+                            if root.details-kind == "movie" && root.collection-title != "": Button { text: "Add"; clicked => { root.add-collection-item(root.details-kind, root.details-id); } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        ScrollView {
+                            min-height: 0px; min-width: 0px; vertical-stretch: 1;
+                            content-width: self.visible-width;
+                            Text { width: parent.width; text: root.details-text; color: Theme.text; wrap: word-wrap; }
+                        }
+                    }
                 }
             }
         }
