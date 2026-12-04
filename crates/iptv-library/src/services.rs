@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 3 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 4 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -41,6 +41,13 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
                 SELECT n.account,n.series,n.season,n.id,n.title,COALESCE(s.rank,0),n.rank FROM series_nodes n LEFT JOIN series_nodes s ON s.account=n.account AND s.series=n.series AND s.season='' AND s.id=n.season WHERE n.season!='';
             INSERT OR IGNORE INTO episode_identity(account,series,season,id,watch_id) SELECT account,series,season,id,json_array(series,season,id) FROM series_nodes WHERE season!='';
             PRAGMA user_version=3;")?;
+        tx.commit()?;
+    }
+    if version < 4 {
+        let tx=db.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE epg_programs(account TEXT NOT NULL,channel TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,title TEXT NOT NULL,description TEXT NOT NULL,PRIMARY KEY(account,channel,start,end,title));
+            CREATE TABLE epg_refresh(account TEXT NOT NULL,channel TEXT NOT NULL,fetched INTEGER NOT NULL,PRIMARY KEY(account,channel));
+            PRAGMA user_version=4;")?;
         tx.commit()?;
     }
     Ok(())
@@ -191,7 +198,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),3);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),4);
     }
     #[test]
     fn v2_episode_cache_and_legacy_watch_upgrade_without_losing_state() {

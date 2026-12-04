@@ -2,6 +2,7 @@
 mod store;
 pub mod artwork;
 pub mod playback;
+pub mod epg;
 pub use store::Store;
 use iptv_library::{Entry, Item};
 use iptv_providers::stalker::{field, Config, Kind, Playback, SeriesEntry, Stalker};
@@ -46,6 +47,7 @@ pub enum Command {
     SyncSeries(String, Reply<usize>),
     PortalFavorites(Option<String>, Reply<usize>),
     Finish(Playback, Option<u64>),
+    Epg(String, bool, Reply<iptv_library::Guide>),
 }
 
 pub enum Event {
@@ -189,6 +191,26 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                         let count=ids.len();
                         store.run(move |db|db.replace_portal_favorites(&account,&ids)).await?;
                         Ok(count)
+                    }).await;
+                    continue;
+                }
+                Command::Epg(channel,force,reply) => {
+                    respond(reply,async {
+                        let account=active_account.clone().ok_or("Connect first")?;
+                        let store=store.as_ref().ok_or("Library unavailable")?;
+                        let (a,c)=(account.clone(),channel.clone());
+                        let cached=store.run(move|db|db.guide(&a,&c)).await?;
+                        let now=epg::unix_now();
+                        if !force && cached.as_ref().is_some_and(|g|g.is_fresh(now)){return Ok(cached.unwrap());}
+                        let result=async {
+                            let portal=portal.as_mut().ok_or("Connect first")?;
+                            let raw=portal.short_epg(&channel).await.map_err(|_|"EPG request failed")?;
+                            let programs=epg::normalize(&raw)?;
+                            let (a,c)=(account.clone(),channel.clone());
+                            store.run(move|db|db.replace_guide(&a,&c,now,&programs)).await?;
+                            store.run(move|db|db.guide(&account,&channel)).await?.ok_or_else(||"EPG cache unavailable".to_owned())
+                        }.await;
+                        match result{Ok(g)=>Ok(g),Err(e)=>cached.map(|mut g|{g.refresh_failed=true;g}).ok_or(e)}
                     }).await;
                     continue;
                 }

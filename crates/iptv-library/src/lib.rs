@@ -2,6 +2,8 @@ use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::{collections::HashSet, path::Path};
 mod services;
 mod personalization;
+mod epg;
+pub use epg::*;
 pub use personalization::*;
 pub use services::*;
 pub struct Library { db: Connection }
