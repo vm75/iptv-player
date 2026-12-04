@@ -21,6 +21,10 @@ fn busy(window: &AppWindow) -> bool {
     window.get_connection_pending() || window.get_profile_busy()
 }
 
+fn profile_busy(window: &AppWindow) -> bool {
+    window.get_profile_busy() || window.get_active_profile_id().is_empty()
+}
+
 fn show_settings(window: &AppWindow, settings: PortalSettings, new: bool) {
     window.set_portal_new(new);
     window.set_portal_endpoint(settings.endpoint.into());
@@ -65,40 +69,48 @@ pub(super) fn install(window: &AppWindow, context: Context, mut events_rx: tokio
     let weak = window.as_weak();
     let connection_for_events = connection_ready.clone();
     let transfers_for_events = transfers.clone();
+    let account_for_events = active_account.clone();
     std::thread::spawn(move || {
         while let Some(event) = events_rx.blocking_recv() {
-            let (status, completed, online) = match event {
-                iptv_core::Event::Connected { account, .. } => {
-                    connection_for_events.store(true, std::sync::atomic::Ordering::Release);
-                    if let Some(transfers) = &transfers_for_events {
-                        transfers.connected(account);
-                    }
-                    ("Connected to portal.".to_owned(), true, true)
-                }
-                iptv_core::Event::ConnectFailed(error) => {
-                    connection_for_events.store(false, std::sync::atomic::Ordering::Release);
-                    if let Some(transfers) = &transfers_for_events {
-                        transfers.disconnected();
-                    }
-                    (format!("Offline — cached library available: {error}"), true, false)
-                }
-                iptv_core::Event::Error(error) => (error, false, false),
-                iptv_core::Event::Details(details) => (details, false, false),
-            };
-            let scope = profile_scope::Scope::capture();
             let weak = weak.clone();
-            scope.post(move || {
-                if let Some(window) = weak.upgrade() {
-                    if completed {
+            let connection = connection_for_events.clone();
+            let transfers = transfers_for_events.clone();
+            let current_account = account_for_events.clone();
+            match event {
+                iptv_core::Event::Connected { account, .. } => {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(window) = weak.upgrade() else { return; };
+                        if !window.get_connection_pending() ||
+                            current_account.lock().ok().and_then(|value| value.clone()).as_deref() != Some(account.as_str()) {
+                            return;
+                        }
+                        connection.store(true, std::sync::atomic::Ordering::Release);
+                        if let Some(transfers) = &transfers { transfers.connected(account); }
                         window.set_connection_pending(false);
-                        window.set_connection_label(if online { "Online".into() } else { "Offline".into() });
-                        if online && matches!(window.get_active_screen().as_str(), "Live TV" | "Movies" | "TV Series" | "Categories") {
+                        window.set_connection_label("Online".into());
+                        window.set_status("Connected to portal.".into());
+                        if matches!(window.get_active_screen().as_str(), "Live TV" | "Movies" | "TV Series" | "Categories") {
                             window.invoke_navigate(window.get_active_screen());
                         }
-                    }
-                    window.set_status(status.into());
+                    });
                 }
-            });
+                iptv_core::Event::ConnectFailed(error) => {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(window) = weak.upgrade() else { return; };
+                        if !window.get_connection_pending() { return; }
+                        connection.store(false, std::sync::atomic::Ordering::Release);
+                        if let Some(transfers) = &transfers { transfers.disconnected(); }
+                        window.set_connection_pending(false);
+                        window.set_connection_label("Offline".into());
+                        window.set_status(format!("Offline — cached library available: {error}").into());
+                    });
+                }
+                iptv_core::Event::Error(error) | iptv_core::Event::Details(error) => {
+                    profile_scope::Scope::capture().post(move || {
+                        if let Some(window) = weak.upgrade() { window.set_status(error.into()); }
+                    });
+                }
+            }
         }
     });
     let profile_list_account = active_account.clone();
@@ -295,7 +307,7 @@ pub(super) fn install(window: &AppWindow, context: Context, mut events_rx: tokio
     let create_profile_account = active_account.clone();
     let create_profile_window = window.as_weak();
     window.on_create_profile(move |name| {
-        if create_profile_window.upgrade().is_none_or(|window| window.get_connection_pending() || window.get_profile_busy()) { return; }
+        if create_profile_window.upgrade().is_none_or(|window| profile_busy(&window)) { return; }
         if name.trim().is_empty() {
             if let Some(window) = create_profile_window.upgrade() {
                 window.set_status("Profile name cannot be empty.".into());
@@ -360,7 +372,7 @@ pub(super) fn install(window: &AppWindow, context: Context, mut events_rx: tokio
     let reset_for_switch = reset_scope.clone();
     window.on_switch_profile(move |id, name| {
         let Some(window) = switch_window.upgrade() else { return; };
-        if busy(&window) { return; }
+        if profile_busy(&window) { return; }
         let Ok(profile) = id.parse::<i64>() else { return; };
         if switch_profile_state.lock().ok().and_then(|value| *value) == Some(profile) {
             window.set_profile_selector_open(false);
@@ -423,7 +435,7 @@ pub(super) fn install(window: &AppWindow, context: Context, mut events_rx: tokio
     let rename_path = portal_path.clone();
     let rename_window = window.as_weak();
     window.on_rename_profile(move |id, name| {
-        if rename_window.upgrade().is_none_or(|window| window.get_connection_pending() || window.get_profile_busy()) { return; }
+        if rename_window.upgrade().is_none_or(|window| profile_busy(&window)) { return; }
         let Some(account) = rename_account.lock().ok().and_then(|value| value.clone()) else {
             return;
         };
@@ -504,7 +516,7 @@ pub(super) fn install(window: &AppWindow, context: Context, mut events_rx: tokio
     let delete_active = active_profile.clone();
     let delete_window = window.as_weak();
     window.on_delete_profile(move |id| {
-        if delete_window.upgrade().is_none_or(|window| window.get_connection_pending() || window.get_profile_busy()) { return; }
+        if delete_window.upgrade().is_none_or(|window| profile_busy(&window)) { return; }
         let Some(account) = delete_account.lock().ok().and_then(|value| value.clone()) else {
             return;
         };
@@ -590,16 +602,10 @@ pub(super) fn install(window: &AppWindow, context: Context, mut events_rx: tokio
                 let account_for_db = account.clone();
                 let saved_profile = settings.profile_id;
                 let runtime = tokio::runtime::Runtime::new().map_err(|error| error.to_string())?;
-                let (profile, name) = runtime.block_on(store.run(move |db| {
-                    if let Some(id) = saved_profile {
-                        if let Some(row) = db.profiles(&account_for_db).map_err(|e| e.to_string())?.into_iter().find(|row| row.id == id) {
-                            return Ok::<_, String>((row.id, row.name));
-                        }
-                    }
-                    let id = db.profile(&account_for_db, &name).map_err(|e| e.to_string())?;
-                    Ok((id, name))
+                let selected = runtime.block_on(store.run(move |db| {
+                    db.resolve_profile(&account_for_db, saved_profile, &name)
                 }))?;
-                Ok::<_, String>((config, account, account_label, name, profile))
+                Ok::<_, String>((config, account, account_label, selected.name, selected.id))
             })();
             scope.post(move || {
                 let Some(window) = weak.upgrade() else { return; };

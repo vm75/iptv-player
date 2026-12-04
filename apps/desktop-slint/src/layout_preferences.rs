@@ -9,11 +9,12 @@ pub(crate) struct Layout {
     pub width: u32,
     pub height: u32,
     pub maximized: bool,
+    pub position: Option<(i32, i32)>,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { sidebar_collapsed: false, width: 1180, height: 760, maximized: false }
+        Self { sidebar_collapsed: false, width: 1180, height: 760, maximized: false, position: None }
     }
 }
 
@@ -28,6 +29,11 @@ pub(crate) fn load(path: &Path) -> Layout {
         width: dimension("width", default.width),
         height: dimension("height", default.height),
         maximized: value.get("maximized").and_then(|v| v.as_bool()).unwrap_or(false),
+        position: value.get("position").and_then(|value| {
+            let x = i32::try_from(value.get(0)?.as_i64()?).ok()?;
+            let y = i32::try_from(value.get(1)?.as_i64()?).ok()?;
+            ((-32768..=32768).contains(&x) && (-32768..=32768).contains(&y)).then_some((x, y))
+        }),
     }
 }
 
@@ -37,12 +43,20 @@ pub(crate) fn save(path: &Path, layout: &Layout) -> io::Result<()> {
         let data = serde_json::to_vec(&serde_json::json!({
             "sidebar_collapsed": layout.sidebar_collapsed,
             "width": layout.width, "height": layout.height, "maximized": layout.maximized,
+            "position": layout.position,
         })).map_err(io::Error::other)?;
         fs::write(&temporary, data)?;
         fs::rename(&temporary, path)
     })();
     if result.is_err() { let _ = fs::remove_file(&temporary); }
     result
+}
+
+fn can_restore_position() -> bool {
+    // Wayland deliberately leaves placement to the compositor.
+    std::env::var_os("DISPLAY").is_some()
+        && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        && std::env::var("XDG_SESSION_TYPE").map_or(true, |session| session == "x11")
 }
 
 fn capture(window: &AppWindow, layout: &mut Layout) {
@@ -59,12 +73,21 @@ fn capture(window: &AppWindow, layout: &mut Layout) {
         layout.width = width;
         layout.height = height;
     }
+    if can_restore_position() {
+        let position = native.position();
+        layout.position = Some((position.x, position.y));
+    }
 }
 
 pub(crate) fn install(window: &AppWindow, path: &Path) -> slint::Timer {
     let initial = load(path);
     window.set_sidebar_collapsed(initial.sidebar_collapsed);
     window.window().set_size(slint::LogicalSize::new(initial.width as f32, initial.height as f32));
+    if can_restore_position() {
+        if let Some((x, y)) = initial.position {
+            window.window().set_position(slint::PhysicalPosition::new(x, y));
+        }
+    }
     window.window().set_maximized(initial.maximized);
     let state = Rc::new(RefCell::new(initial));
     let timer = slint::Timer::default();
@@ -101,7 +124,7 @@ mod tests {
         assert_eq!(load(&path), Layout::default());
         fs::write(&path, b"{\"sidebar_collapsed\":true}").unwrap();
         assert_eq!(load(&path), Layout { sidebar_collapsed: true, ..Default::default() });
-        let changed = Layout { width: 1440, height: 900, maximized: true, sidebar_collapsed: true };
+        let changed = Layout { width: 1440, height: 900, maximized: true, sidebar_collapsed: true, position: Some((48, 72)) };
         save(&path, &changed).unwrap();
         assert_eq!(load(&path), changed);
         fs::write(&path, b"{\"width\":0,\"height\":999999}").unwrap();

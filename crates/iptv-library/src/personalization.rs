@@ -11,6 +11,18 @@ pub struct PersonalItem {
     pub last_played:i64,
 }
 impl Library {
+    /// Restore a stable local profile only within its own portal account.
+    /// Legacy settings store only the profile name; create that name if missing.
+    pub fn resolve_profile(&self, account: &str, id: Option<i64>, name: &str) -> Result<Named> {
+        if let Some(id) = id {
+            if let Some(profile) = self.profiles(account)?.into_iter().find(|profile| profile.id == id) {
+                return Ok(profile);
+            }
+        }
+        let name = if name.trim().is_empty() { "Default" } else { name.trim() };
+        Ok(Named { id: self.profile(account, name)?, name: name.to_owned() })
+    }
+
     pub fn profiles(&self,account:&str)->Result<Vec<Named>> {
         let mut s=self.db.prepare("SELECT id,name FROM profiles WHERE account=?1 ORDER BY name COLLATE NOCASE,id")?;
         let rows=s.query_map([account],|r|Ok(Named{id:r.get(0)?,name:r.get(1)?}))?;rows.collect()
@@ -307,5 +319,25 @@ mod collection_crud_tests {
         assert_eq!(db.collections(first).unwrap()[0].name, "Favorites");
         assert!(db.collections(second).unwrap().is_empty());
         assert_ne!(id, db.create_collection(second, "Favorites").unwrap());
+    }
+}
+
+#[cfg(test)]
+mod profile_restore_tests {
+    use super::*;
+
+    #[test]
+    fn profile_restore_uses_stable_identity_after_rename_but_never_across_accounts() {
+        let db = Library::memory().unwrap();
+        let first = db.profile("first", "Original").unwrap();
+        db.rename_profile("first", first, "Renamed").unwrap();
+        let restored = db.resolve_profile("first", Some(first), "Original").unwrap();
+        assert_eq!(restored.id, first);
+        assert_eq!(restored.name, "Renamed");
+        assert_eq!(db.profiles("first").unwrap().len(), 1);
+        let other = db.resolve_profile("second", Some(first), "Original").unwrap();
+        assert_ne!(other.id, first);
+        assert_eq!(db.profile_account(other.id).unwrap(), "second");
+        assert_eq!(db.resolve_profile("second", None, " ").unwrap().name, "Default");
     }
 }

@@ -411,7 +411,7 @@ export component AppWindow inherits Window {
             active-profile-id: root.active-profile-id;
             account-label: root.account-label;
             connection-label: root.connection-label;
-            busy: root.connection-pending || root.profile-busy;
+            busy: root.active-profile-id == "" || root.profile-busy;
             profiles: root.profiles;
             collapsed <=> root.sidebar-collapsed;
             selector-open <=> root.profile-selector-open;
@@ -475,7 +475,7 @@ export component AppWindow inherits Window {
             }
             if root.active-screen == "Profiles": HorizontalLayout {
                 LineEdit { placeholder-text: "New profile name"; text <=> root.profile-name; accepted => { root.create-profile(root.profile-name); } }
-                Button { text: "Create profile"; enabled: !root.connection-pending && !root.profile-busy; clicked => { root.create-profile(root.profile-name); } }
+                Button { text: "Create profile"; enabled: root.active-profile-id != "" && !root.profile-busy; clicked => { root.create-profile(root.profile-name); } }
             }
             if root.active-screen == "Settings": HorizontalLayout {
                 Text { text: "Automatically play the next episode"; color: #d7d5de; vertical-alignment: center; }
@@ -620,10 +620,10 @@ export component AppWindow inherits Window {
                     }
                     if root.active-screen == "Profiles": ListView {
                         for profile in root.profiles: HorizontalLayout {
-                            Button { text: profile.title + (profile.id == root.active-profile-id ? " (active)" : ""); enabled: !root.connection-pending && !root.profile-busy; clicked => { root.switch-profile(profile.id, profile.title); } }
-                            rename_input := LineEdit { placeholder-text: "New name"; text: profile.title; enabled: !root.connection-pending && !root.profile-busy; accepted => { root.rename-profile(profile.id, rename_input.text); } }
-                            Button { text: "Rename"; enabled: !root.connection-pending && !root.profile-busy; clicked => { root.rename-profile(profile.id, rename_input.text); } }
-                            if profile.id != root.active-profile-id: Button { text: "Delete"; enabled: !root.connection-pending && !root.profile-busy; clicked => { root.confirm-delete-profile(profile.id); } }
+                            Button { text: profile.title + (profile.id == root.active-profile-id ? " (active)" : ""); enabled: root.active-profile-id != "" && !root.profile-busy; clicked => { root.switch-profile(profile.id, profile.title); } }
+                            rename_input := LineEdit { placeholder-text: "New name"; text: profile.title; enabled: root.active-profile-id != "" && !root.profile-busy; accepted => { root.rename-profile(profile.id, rename_input.text); } }
+                            Button { text: "Rename"; enabled: root.active-profile-id != "" && !root.profile-busy; clicked => { root.rename-profile(profile.id, rename_input.text); } }
+                            if profile.id != root.active-profile-id: Button { text: "Delete"; enabled: root.active-profile-id != "" && !root.profile-busy; clicked => { root.confirm-delete-profile(profile.id); } }
                         }
                     }
                     if root.active-screen == "Downloads/Recordings": ListView {

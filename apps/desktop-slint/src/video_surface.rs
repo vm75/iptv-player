@@ -12,7 +12,7 @@ use gst::prelude::*;
 use gst_gl::prelude::*;
 use slint::ComponentHandle;
 
-use crate::AppWindow;
+use crate::{AppWindow, profile_scope::Scope};
 
 pub fn install(
     app: &AppWindow,
@@ -172,7 +172,7 @@ impl CpuVideoSink {
         bin.add_pad(&ghost_pad)
             .map_err(|error| format!("Could not expose CPU video sink pad: {error}"))?;
         let latest = Arc::new(Mutex::new(
-            None::<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+            None::<(Scope, slint::SharedPixelBuffer<slint::Rgba8Pixel>)>,
         ));
         let event_pending = Arc::new(AtomicBool::new(false));
         let sample_latest = latest.clone();
@@ -181,6 +181,7 @@ impl CpuVideoSink {
         appsink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
                 .new_sample(move |appsink| {
+                    let scope = Scope::capture();
                     let sample = appsink
                         .pull_sample()
                         .map_err(|_| gst::FlowError::Flushing)?;
@@ -194,7 +195,7 @@ impl CpuVideoSink {
                         return Ok(gst::FlowSuccess::Ok);
                     };
                     if let Ok(mut latest) = sample_latest.lock() {
-                        *latest = Some(image);
+                        *latest = Some((scope, image));
                     }
                     if !sample_pending.swap(true, Ordering::AcqRel) {
                         let latest = sample_latest.clone();
@@ -203,8 +204,10 @@ impl CpuVideoSink {
                         if window
                             .upgrade_in_event_loop(move |window| {
                                 if let Ok(mut latest) = latest.lock() {
-                                    if let Some(buffer) = latest.take() {
-                                        window.set_video_frame(slint::Image::from_rgba8(buffer));
+                                    if let Some((scope, buffer)) = latest.take() {
+                                        if scope.is_current() {
+                                            window.set_video_frame(slint::Image::from_rgba8(buffer));
+                                        }
                                     }
                                 }
                                 pending.store(false, Ordering::Release);
@@ -326,8 +329,8 @@ mod tests {
 struct SlintOpenGlSink {
     appsink: gst_app::AppSink,
     glsink: gst::Element,
-    next_frame: Arc<Mutex<Option<(gst_video::VideoInfo, gst::Buffer)>>>,
-    current_frame: Mutex<Option<gst_gl::GLVideoFrame<gst_gl::gl_video_frame::Readable>>>,
+    next_frame: Arc<Mutex<Option<(Scope, gst_video::VideoInfo, gst::Buffer)>>>,
+    current_frame: Mutex<Option<(Scope, gst_gl::GLVideoFrame<gst_gl::gl_video_frame::Readable>)>>,
     gst_gl_context: Option<gst_gl::GLContext>,
 }
 
@@ -449,6 +452,7 @@ impl SlintOpenGlSink {
         self.appsink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
                 .new_sample(move |appsink| {
+                    let scope = Scope::capture();
                     let sample = appsink
                         .pull_sample()
                         .map_err(|_| gst::FlowError::Flushing)?;
@@ -474,7 +478,7 @@ impl SlintOpenGlSink {
                     else {
                         return Err(gst::FlowError::NotNegotiated);
                     };
-                    *next_frame.lock().expect("video mailbox poisoned") = Some((info, buffer));
+                    *next_frame.lock().expect("video mailbox poisoned") = Some((scope, info, buffer));
                     frame_ready();
                     Ok(gst::FlowSuccess::Ok)
                 })
@@ -484,15 +488,18 @@ impl SlintOpenGlSink {
     }
 
     fn fetch_next_frame(&self) -> Option<slint::Image> {
-        if let Some((info, buffer)) = self.next_frame.lock().ok()?.take() {
-            let sync = buffer.meta::<gst_gl::GLSyncMeta>()?;
-            sync.wait(self.gst_gl_context.as_ref()?);
-            if let Ok(frame) = gst_gl::GLVideoFrame::from_buffer_readable(buffer, &info) {
-                *self.current_frame.lock().ok()? = Some(frame);
+        if let Some((scope, info, buffer)) = self.next_frame.lock().ok()?.take() {
+            if scope.is_current() {
+                let sync = buffer.meta::<gst_gl::GLSyncMeta>()?;
+                sync.wait(self.gst_gl_context.as_ref()?);
+                if let Ok(frame) = gst_gl::GLVideoFrame::from_buffer_readable(buffer, &info) {
+                    *self.current_frame.lock().ok()? = Some((scope, frame));
+                }
             }
         }
         let current = self.current_frame.lock().ok()?;
-        let frame = current.as_ref()?;
+        let (scope, frame) = current.as_ref()?;
+        if !scope.is_current() { return None; }
         let texture = frame.texture_id(0).ok()?.try_into().ok()?;
         Some(unsafe {
             slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(

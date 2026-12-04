@@ -92,6 +92,16 @@ impl PortalAccounts {
     /// Preserve the previous account before replacing the GTK-compatible active
     /// file. Each saved credential file gets its own independent keyring entry.
     pub fn activate(&self, settings: &PortalSettings) -> Result<(), String> {
+        self.activate_with(settings, |settings, path, protected| {
+            settings.save_with_keyring_required(path, protected)
+        })
+    }
+
+    fn activate_with(
+        &self,
+        settings: &PortalSettings,
+        mut save: impl FnMut(&PortalSettings, &Path, bool) -> Result<(), String>,
+    ) -> Result<(), String> {
         let (id, _) = Self::identity(settings)?;
         if let Some(previous) = PortalSettings::load(&self.active)? {
             // Allow replacement of legacy invalid settings, but never overwrite
@@ -106,12 +116,12 @@ impl PortalAccounts {
                         fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o700))
                             .map_err(|e| e.to_string())?;
                     }
-                    previous.save_with_keyring_required(&self.archive_path(&previous_id)?, protected)?;
+                    save(&previous, &self.archive_path(&previous_id)?, protected)?;
                 }
             }
         }
         let require_keyring = uses_keyring(&self.archive_path(&id)?);
-        settings.save_with_keyring_required(&self.active, require_keyring)
+        save(settings, &self.active, require_keyring || uses_keyring(&self.active))
     }
 
     pub fn select(&self, id: &str) -> Result<(), String> {
@@ -158,6 +168,56 @@ fn remove_settings(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Inject a private-file writer so tests never contact the desktop keyring.
+    fn write_fixture(settings: &PortalSettings, path: &Path, _: bool) -> Result<(), String> {
+        let bytes = serde_json::to_vec(settings).map_err(|error| error.to_string())?;
+        super::super::write_private_file(path, &bytes).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn switching_accounts_preserves_both_profiles_and_failed_replacement_keeps_active() {
+        let dir = std::env::temp_dir().join(format!("iptv-portal-switch-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let active = dir.join("portal.json");
+        let accounts = PortalAccounts::new(active.clone());
+        let first = PortalSettings {
+            endpoint: "https://one.invalid/stalker_portal/c/".into(),
+            mac: "00:11:22:33:44:55".into(),
+            profile: "First".into(),
+            profile_id: Some(10),
+            ..Default::default()
+        };
+        let mut second = PortalSettings {
+            endpoint: "https://two.invalid/stalker_portal/c/".into(),
+            mac: "00:11:22:33:44:66".into(),
+            profile: "Second".into(),
+            profile_id: Some(20),
+            ..Default::default()
+        };
+        accounts.activate_with(&first, write_fixture).unwrap();
+        let first_id = PortalAccounts::identity(&first).unwrap().0;
+        let second_id = PortalAccounts::identity(&second).unwrap().0;
+        let failure = accounts.activate_with(&second, |settings, path, protected| {
+            if path == active.as_path() {
+                Err("simulated failure replacing active settings".into())
+            } else {
+                write_fixture(settings, path, protected)
+            }
+        });
+        assert!(failure.is_err());
+        assert_eq!(PortalSettings::load(&active).unwrap().unwrap().profile_id, Some(10));
+        accounts.activate_with(&second, write_fixture).unwrap();
+        second.profile = "Renamed second".into();
+        accounts.activate_with(&second, write_fixture).unwrap();
+        accounts.activate_with(&accounts.load(&first_id).unwrap(), write_fixture).unwrap();
+        assert_eq!(PortalSettings::load(&active).unwrap().unwrap().profile_id, Some(10));
+        let saved_second = accounts.load(&second_id).unwrap();
+        assert_eq!(saved_second.profile, "Renamed second");
+        assert_eq!(saved_second.profile_id, Some(20));
+        assert_eq!(accounts.list().unwrap().len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn reads_legacy_active_and_saved_accounts_without_exposing_credentials() {

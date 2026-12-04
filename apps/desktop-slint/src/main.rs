@@ -808,6 +808,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let nav_home_generation = home_artwork_generation.clone();
     let nav_item_generation = item_generation.clone();
     let nav_visible_rows = visible_rows.clone();
+    let nav_catalog_filter = catalog_filter.clone();
     let nav_selected_category = selected_catalog_category.clone();
     window.on_navigate(move |page| {
         if let Some(window) = weak.upgrade() {
@@ -815,6 +816,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if previous != page && matches!(page.as_str(), "Live TV" | "Movies" | "TV Series" | "Categories") {
                 nav_item_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 if let Ok(mut rows) = nav_visible_rows.lock() { rows.clear(); }
+                if let Ok(mut filter) = nav_catalog_filter.lock() { filter.clear(); }
                 if let Ok(mut category) = nav_selected_category.lock() { category.clear(); }
                 window.set_live_categories([].as_slice().into());
                 set_catalog_rows(&window, Vec::new());
@@ -1057,7 +1059,6 @@ fn main() -> Result<(), slint::PlatformError> {
                     .is_ok()
                 {
                     let weak = weak.clone();
-                    let is_category_management = page == "Categories";
                     let page_for_cache = page.clone();
                     let page_for_result = page.clone();
                     let scope = profile_scope::Scope::capture();
@@ -1152,9 +1153,6 @@ fn main() -> Result<(), slint::PlatformError> {
                                     if let Some(window) = weak.upgrade() {
                                         if window.get_active_screen() == page_for_result {
                                             window.set_live_categories(rows.as_slice().into());
-                                            if !is_category_management {
-                                                set_catalog_rows(&window, Vec::new());
-                                            }
                                             window.set_status("Categories loaded.".into());
                                         }
                                     }
