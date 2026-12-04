@@ -1,6 +1,8 @@
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::{collections::HashSet, path::Path};
 mod services;
+mod personalization;
+pub use personalization::*;
 pub use services::*;
 pub struct Library { db: Connection }
 #[derive(Clone,Debug)]
@@ -112,7 +114,7 @@ impl Library {
         self.db.query_row("SELECT id FROM collections WHERE profile=?1 AND name=?2",params![profile,name],|r|r.get(0))
     }
     pub fn collect(&self,collection:i64,kind:&str,id:&str,add:bool)->Result<()>{
-        if add {self.db.execute("INSERT OR IGNORE INTO collection_items VALUES(?1,?2,?3)",params![collection,kind,id])?;}else{self.db.execute("DELETE FROM collection_items WHERE collection=?1 AND kind=?2 AND id=?3",params![collection,kind,id])?;}Ok(())
+        if add {self.db.execute("INSERT OR IGNORE INTO collection_items(collection,kind,id,rank) VALUES(?1,?2,?3,COALESCE((SELECT MAX(rank)+1 FROM collection_items WHERE collection=?1),0))",params![collection,kind,id])?;}else{self.db.execute("DELETE FROM collection_items WHERE collection=?1 AND kind=?2 AND id=?3",params![collection,kind,id])?;}Ok(())
     }
     pub fn query(&self,profile:i64,kind:&str,category:Option<&str>,filter:&str,sort:Sort,limit:u32,offset:u32)->Result<Vec<Entry>>{
         let order=match sort{Sort::Name=>"m.title COLLATE NOCASE",Sort::NameDescending=>"m.title COLLATE NOCASE DESC",Sort::Added=>"COALESCE(m.added,m.first_seen) DESC",Sort::Watched=>"w.last_played DESC",Sort::Provider=>"COALESCE((SELECT MIN(o.rank) FROM catalog_order o WHERE o.account=m.account AND o.kind=m.kind AND o.id=m.id AND (?3 IS NULL OR o.category=?3) AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=o.kind AND x.category=o.category)),9223372036854775807)"};

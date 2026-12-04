@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 2 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 3 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -28,6 +28,16 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             CREATE TABLE IF NOT EXISTS series_scopes(account TEXT NOT NULL,series TEXT NOT NULL,season TEXT NOT NULL,PRIMARY KEY(account,series,season));
             CREATE TABLE IF NOT EXISTS metadata(account TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,payload TEXT NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(account,kind,id));
             PRAGMA user_version=2;")?;
+        tx.commit()?;
+    }
+    if version < 3 {
+        let tx=db.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE watch_sessions(id INTEGER PRIMARY KEY,profile INTEGER NOT NULL REFERENCES profiles(id),kind TEXT NOT NULL,media_id TEXT NOT NULL,title TEXT NOT NULL,started INTEGER NOT NULL DEFAULT(unixepoch()),ended INTEGER,position INTEGER NOT NULL DEFAULT 0,duration INTEGER NOT NULL DEFAULT 0,played INTEGER NOT NULL DEFAULT 0,finished INTEGER NOT NULL DEFAULT 0);
+            CREATE INDEX watch_sessions_recent ON watch_sessions(profile,kind,started DESC);
+            CREATE TABLE profile_preferences(profile INTEGER NOT NULL REFERENCES profiles(id),key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(profile,key));
+            CREATE TABLE portal_favorites(account TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(account,id));
+            ALTER TABLE collection_items ADD COLUMN rank INTEGER NOT NULL DEFAULT 0;
+            PRAGMA user_version=3;")?;
         tx.commit()?;
     }
     Ok(())
@@ -176,7 +186,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),2);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),3);
     }
     #[test]
     fn future_database_is_rejected() {
