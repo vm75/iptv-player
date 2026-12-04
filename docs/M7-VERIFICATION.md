@@ -163,3 +163,38 @@ Manual acceptance (use a test account and non-production fixture values):
 
 Run `cargo test --locked -p iptv-desktop-slint` and
 `cargo test --locked -p iptv-core` before marking this gate verified.
+
+
+## M7.1 continuous-resize acceptance (responsive refactor)
+
+The production shell now uses horizontal layout negotiation for the sidebar and
+content, with proportional, bounded pane sizing and reusable draggable dividers.
+Drag the expanded sidebar divider, category divider, or the wide Live TV player
+divider; double-click a divider to return its ratio to the default. Ratios are
+session-local; existing saved window size and collapsed-sidebar preferences are
+unchanged. The remaining flexible pane receives the available space. The Live TV
+video area is bounded by window height as well as width. Home poster columns
+reflow, and movie/series reflow retains the prior viewport offset rather than
+resetting it to the top (the exact first visible title may change with columns).
+
+The visual CI script now opens each production fixture once, resizes the same
+native window from 1280×720 to larger and smaller sizes and back, checks captured
+window dimensions, and uploads screenshots and startup logs. This is an
+automated smoke test, not visual approval or a live portal test.
+
+Required before M7.1 sign-off:
+
+- [ ] Drag window edges continuously in both dimensions, maximize and restore;
+  panes and grids must resize in the existing window without relaunch or clipping.
+- [ ] Drag each divider and double-click to reset; shrink and grow after moving
+  dividers. The icon rail remains usable at narrow sizes.
+- [ ] Resize from 1920×1080 down to 640×360 and back with Home, Live TV, Movies
+  and TV Series open; use 100%, 150% and 200% native scaling where supported.
+- [ ] Check catalog scroll, selected item and keyboard focus during reflow; check
+  Live TV playback continuity and the compact browse/player toggle.
+- [ ] Verify dialogs and action controls remain reachable at the minimum size.
+- [ ] Review rendered screenshots against approved mocks and repeat the same
+  resize checks under WSLg and native Windows. Compare responsiveness with GTK.
+
+Status: source changes committed, CI and interactive acceptance pending. Do not
+mark M7.1 accepted solely on the basis of a successful build or screenshot run.
