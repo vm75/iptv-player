@@ -363,7 +363,8 @@ export component AppWindow inherits Window {
     default-font-size: Theme.body-size;
     background: Theme.canvas;
     private property <bool> narrow-window: root.width < 900px;
-    private property <bool> compact-live: root.width - root.shell-sidebar-width < 830px;
+    private property <bool> compact-live: root.width - root.shell-sidebar-width < 960px;
+    private property <bool> live-session-visible: root.playback-kind == "live" && root.selected-channel-id != "";
     private property <bool> compact-posters: root.width - root.shell-sidebar-width < 750px;
     private property <bool> narrow-sidebar-open: false;
     private property <bool> effective-compact-sidebar: root.narrow-window ? !root.narrow-sidebar-open : root.sidebar-collapsed;
@@ -378,6 +379,7 @@ export component AppWindow inherits Window {
     in-out property <string> artwork-preview-title: "";
     in-out property <string> playback-status: "";
     in-out property <string> playback-title: "";
+    in-out property <string> playback-kind: "";
     in-out property <bool> playback-playing: false;
     in-out property <float> playback-position: 0;
     in-out property <float> playback-duration: 0;
@@ -833,7 +835,7 @@ export component AppWindow inherits Window {
                         min-height: 0px;
                         vertical-stretch: 1;
                             if root.active-screen != "Live TV" || !root.compact-live || !root.live-player-expanded: Rectangle {
-                                width: root.narrow-window ? 130px : 174px;
+                                width: root.active-screen == "Live TV" ? (root.compact-live ? 160px : min(240px, max(190px, (root.width - root.shell-sidebar-width) * 0.18))) : (root.narrow-window ? 130px : 174px);
                                 min-height: 0px;
                                 background: Theme.surface; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius; clip: true;
                                 VerticalLayout {
@@ -868,13 +870,13 @@ export component AppWindow inherits Window {
                                             HorizontalLayout {
                                                 padding: 4px; spacing: 4px;
                                                 if !root.narrow-window: Text { width: 25px; text: "" + (index + 1); color: Theme.subtle; font-size: 10px; vertical-alignment: center; }
-                                                Image { width: 30px; height: 25px; source: item.artwork; image-fit: contain; }
+                                                if item.artwork.width > 0: Image { width: 30px; height: 25px; source: item.artwork; image-fit: contain; }
                                                 NavItem {
                                                     height: 30px; text: item.title; selected: root.selected-channel-id == item.id;
-                                                    clicked => { root.select-live-channel(item.id); root.live-player-expanded = true; root.play-media(item.kind, item.id); }
+                                                    clicked => { root.play-media(item.kind, item.id); }
                                                 }
                                                 Button { width: 28px; text: item.favorite ? "★" : "☆"; primary: item.favorite; clicked => { root.toggle-favorite(item.kind, item.id); } }
-                                                Button { width: 32px; text: "Rec"; clicked => { root.enqueue-transfer(item.kind, item.id, item.title); } }
+                                                Button { width: 64px; text: "Record"; clicked => { root.enqueue-transfer(item.kind, item.id, item.title); } }
                                                 if root.collection-title != "" && root.active-screen != "Collection": Button { width: 32px; text: "Add"; clicked => { root.add-collection-item(item.kind, item.id); } }
                                             }
                                         }
@@ -907,8 +909,8 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if root.active-screen == "Live TV" && (!root.compact-live || root.live-player-expanded): Rectangle {
-                                preferred-width: max(300px, root.width * 0.32);
-                                max-width: root.compact-live ? 10000px : max(300px, root.width * 0.32);
+                                preferred-width: max(320px, (root.width - root.shell-sidebar-width) * 0.38);
+                                max-width: root.compact-live ? 10000px : max(320px, (root.width - root.shell-sidebar-width) * 0.38);
                                 min-width: 0px;
                                 min-height: 0px;
                                 horizontal-stretch: root.compact-live ? 1 : 0;
@@ -927,46 +929,46 @@ export component AppWindow inherits Window {
                                         padding: 8px;
                                         spacing: 6px;
                                         Rectangle {
-                                            height: min(320px, self.width * 9 / 16);
+                                            height: self.width * 9 / 16;
                                             background: #08080a;
-                                            Image { source: root.video-frame; image-fit: root.playback-aspect == "stretch" ? ImageFit.fill : (root.playback-aspect == "fill" ? ImageFit.cover : ImageFit.contain); width: parent.width; height: parent.height; }
+                                            if root.live-session-visible: Image { source: root.video-frame; image-fit: root.playback-aspect == "stretch" ? ImageFit.fill : (root.playback-aspect == "fill" ? ImageFit.cover : ImageFit.contain); width: parent.width; height: parent.height; }
                                         }
-                                        Text { text: root.playback-title == "" ? "Select a channel to start watching" : root.playback-title; color: Theme.text; font-size: 17px; font-weight: 600; wrap: word-wrap; }
-                                        Text { text: root.playback-status; color: Theme.muted; wrap: word-wrap; }
+                                        Text { text: !root.live-session-visible ? "Select a channel to start watching" : root.playback-title; color: Theme.text; font-size: 17px; font-weight: 600; wrap: word-wrap; }
+                                        if root.live-session-visible: Text { text: root.playback-status; color: Theme.muted; wrap: word-wrap; }
                                         HorizontalLayout {
                                             spacing: 4px;
-                                            Button { text: "Prev"; enabled: root.playback-title != ""; clicked => { root.previous-channel(); } }
-                                            Button { text: root.playback-playing ? "Pause" : "Play"; enabled: root.playback-title != ""; clicked => { root.toggle-playback(); } }
-                                            Button { text: "Stop"; enabled: root.playback-title != ""; clicked => { root.stop-playback(); } }
-                                            Button { text: "Retry"; enabled: root.playback-title != ""; clicked => { root.retry-playback(); } }
-                                            Button { text: "Next"; enabled: root.playback-title != ""; clicked => { root.next-channel(); } }
-                                        }
-                                        HorizontalLayout {
-                                            spacing: 4px;
-                                            Button { text: "Fullscreen"; enabled: root.playback-title != ""; clicked => { root.toggle-fullscreen(); } }
-                                            Button { text: "Aspect: " + root.playback-aspect; enabled: root.playback-title != ""; clicked => { root.set-playback-aspect(root.playback-aspect == "fit" ? "stretch" : (root.playback-aspect == "stretch" ? "fill" : "fit")); } }
+                                            Button { text: "Prev"; enabled: root.live-session-visible; clicked => { root.previous-channel(); } }
+                                            Button { text: root.playback-playing ? "Pause" : "Play"; enabled: root.live-session-visible; clicked => { root.toggle-playback(); } }
+                                            Button { text: "Stop"; enabled: root.live-session-visible; clicked => { root.stop-playback(); } }
+                                            Button { text: "Retry"; enabled: root.live-session-visible; clicked => { root.retry-playback(); } }
+                                            Button { text: "Next"; enabled: root.live-session-visible; clicked => { root.next-channel(); } }
                                         }
                                         HorizontalLayout {
                                             spacing: 4px;
-                                            Button { text: "Audio"; enabled: root.playback-title != ""; clicked => { root.show-playback-tracks("audio"); } }
-                                            Button { text: "Subtitles"; enabled: root.playback-title != ""; clicked => { root.show-playback-tracks("subtitle"); } }
+                                            Button { text: "Fullscreen"; enabled: root.live-session-visible; clicked => { root.toggle-fullscreen(); } }
+                                            Button { text: "Aspect: " + root.playback-aspect; enabled: root.live-session-visible; clicked => { root.set-playback-aspect(root.playback-aspect == "fit" ? "stretch" : (root.playback-aspect == "stretch" ? "fill" : "fit")); } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 4px;
+                                            Button { text: "Audio"; enabled: root.live-session-visible; clicked => { root.show-playback-tracks("audio"); } }
+                                            Button { text: "Subtitles"; enabled: root.live-session-visible; clicked => { root.show-playback-tracks("subtitle"); } }
                                         }
                                         Rectangle { height: 1px; background: Theme.border; }
                                         HorizontalLayout {
                                             Text { text: "PROGRAM GUIDE"; color: Theme.muted; font-size: 11px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-                                            Button { text: "Refresh"; enabled: root.selected-channel-id != ""; clicked => { root.refresh-epg(); } }
+                                            Button { text: "Refresh"; enabled: root.live-session-visible; clicked => { root.refresh-epg(); } }
                                         }
-                                        Text { text: root.epg-state; color: Theme.muted; wrap: word-wrap; }
-                                        Text { text: root.epg-current-title == "" ? "No current program" : "Now · " + root.epg-current-title; color: Theme.text; wrap: word-wrap; }
-                                        Rectangle {
+                                        Text { text: root.live-session-visible ? root.epg-state : "Select a channel to load its guide."; color: Theme.muted; wrap: word-wrap; }
+                                        if root.live-session-visible: Text { text: root.epg-current-title == "" ? "No current program" : "Now · " + root.epg-current-title; color: Theme.text; wrap: word-wrap; }
+                                        if root.live-session-visible && root.epg-current-title != "": Rectangle {
                                             height: 5px;
                                             border-radius: 3px;
                                             background: #34343c;
                                             Rectangle { width: parent.width * root.epg-progress; height: parent.height; border-radius: 3px; background: Theme.accent; }
                                         }
-                                        Text { text: root.epg-progress-label; color: Theme.muted; overflow: elide; }
-                                        Text { text: root.epg-next-title == "" ? "No upcoming program" : "Next · " + root.epg-next-title; color: Theme.text; wrap: word-wrap; }
-                                        ListView {
+                                        if root.live-session-visible && root.epg-current-title != "": Text { text: root.epg-progress-label; color: Theme.muted; overflow: elide; }
+                                        if root.live-session-visible: Text { text: root.epg-next-title == "" ? "No upcoming program" : "Next · " + root.epg-next-title; color: Theme.text; wrap: word-wrap; }
+                                        if root.live-session-visible && root.epg-programs.length > 0: ListView {
                                             height: 160px;
                                             min-width: 0px;
                                             for program in root.epg-programs: VerticalLayout {
