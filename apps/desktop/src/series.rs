@@ -1,12 +1,12 @@
 use crate::{
     picker::string_rows,
     player::{Episode, Selection},
-    Command, PortalSender,
+    Command, PortalSender, Store,
 };
 use gtk::{glib, prelude::*};
 use iptv_library::{Entry, Item};
 use iptv_providers::stalker::SeriesEntry;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::{Cell,RefCell}, rc::Rc};
 use tokio::sync::oneshot;
 
 struct Location {
@@ -26,10 +26,13 @@ pub struct SeriesBrowser {
     entries: RefCell<Vec<SeriesEntry>>,
     task: RefCell<Option<glib::JoinHandle<()>>>,
     portal: PortalSender,
+    store: Store,
+    profile: Cell<Option<i64>>,
+    selection: gtk::SingleSelection,
 }
 
 impl SeriesBrowser {
-    pub fn new(portal: PortalSender, play: impl Fn(Selection) + 'static) -> Rc<Self> {
+    pub fn new(portal: PortalSender, store: Store, play: impl Fn(Selection) + 'static) -> Rc<Self> {
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
         panel.set_visible(false);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -45,14 +48,17 @@ impl SeriesBrowser {
         header.append(&heading);
         header.append(&close);
         panel.append(&header);
+        let actions=gtk::Box::new(gtk::Orientation::Horizontal,4);
+        panel.append(&actions);
 
         let model = gtk::StringList::new(&[]);
         let selection = gtk::SingleSelection::new(Some(model.clone()));
         selection.set_autoselect(false);
+        selection.set_can_unselect(true);
         let list = gtk::ListView::builder()
             .model(&selection)
             .factory(&string_rows())
-            .single_click_activate(true)
+            .single_click_activate(false)
             .build();
         panel.append(
             &gtk::ScrolledWindow::builder()
@@ -76,6 +82,9 @@ impl SeriesBrowser {
             entries: RefCell::default(),
             task: RefCell::default(),
             portal,
+            store,
+            profile:Cell::new(None),
+            selection,
         });
 
         let weak = Rc::downgrade(&browser);
@@ -94,6 +103,32 @@ impl SeriesBrowser {
             }
             browser.load();
         });
+        let play=Rc::new(play);
+        let open=gtk::Button::with_label("Open / Play");
+        actions.append(&open);
+        {
+            let weak=Rc::downgrade(&browser);
+            let play=play.clone();
+            open.connect_clicked(move |_| {
+                if let Some(b)=weak.upgrade(){if let Some(item)=b.activate(b.selection.selected() as usize){play(item);}}
+            });
+        }
+        for (label,mode,watched) in [
+            ("Mark selected",0,true),("Unmark selected",0,false),("Mark through",1,true),
+            ("Mark series",2,true),("Unmark series",2,false)
+        ] {
+            let button=gtk::Button::with_label(label);
+            actions.append(&button);
+            let weak=Rc::downgrade(&browser);
+            button.connect_clicked(move |_|{if let Some(b)=weak.upgrade(){b.mark(mode,watched);}});
+        }
+        let next=gtk::Button::with_label("Continue series");
+        actions.append(&next);
+        {
+            let weak=Rc::downgrade(&browser);
+            let play=play.clone();
+            next.connect_clicked(move |_|{if let Some(b)=weak.upgrade(){b.continue_series(play.clone());}});
+        }
         let weak = Rc::downgrade(&browser);
         browser.list.connect_activate(move |_, index| {
             let Some(browser) = weak.upgrade() else {
@@ -106,7 +141,8 @@ impl SeriesBrowser {
         browser
     }
 
-    pub fn open(self: &Rc<Self>, movie: String, title: String) {
+    pub fn open(self: &Rc<Self>, profile:i64, movie: String, title: String) {
+        self.profile.set(Some(profile));
         self.location.replace(Some(Location {
             movie,
             title,
@@ -119,6 +155,7 @@ impl SeriesBrowser {
     pub fn close(&self) {
         self.cancel();
         self.location.take();
+        self.profile.set(None);
         self.panel.set_visible(false);
     }
 
@@ -164,6 +201,86 @@ impl SeriesBrowser {
         drop(current);
         self.load();
         None
+    }
+
+    fn mark(self:&Rc<Self>,mode:i32,watched:bool){
+        let Some(profile)=self.profile.get() else{return;};
+        let (movie,season,through,episode)={
+            let loc=self.location.borrow();
+            let Some(loc)=loc.as_ref() else{return;};
+            let entries=self.entries.borrow();
+            let selected=entries.get(self.selection.selected() as usize);
+            let (season,through,episode)=match mode{
+                2=>(None,None,None),
+                1=>{
+                    let (Some((season,_)),Some(entry))=(&loc.season,selected) else {self.status.set_text("Select an episode first.");self.status.set_visible(true);return;};
+                    (None,Some(serde_json::json!([loc.movie,season,entry.id]).to_string()),None)
+                }
+                _=>{
+                    let Some(entry)=selected else{return;};
+                    if let Some((season,_))=&loc.season{
+                        (None,None,Some(serde_json::json!([loc.movie,season,entry.id]).to_string()))
+                    }else{(Some(entry.id.clone()),None,None)}
+                }
+            };
+            (loc.movie.clone(),season,through,episode)
+        };
+        let b=self.clone();
+        glib::MainContext::default().spawn_local(async move{
+            let result=b.store.run(move|db|{
+                if let Some(id)=episode{db.mark(profile,"episode",&id,watched)?;Ok(1)}
+                else{db.mark_series(profile,&movie,season.as_deref(),through.as_deref(),watched)}
+            }).await;
+            if b.profile.get()!=Some(profile){return;}
+            match result{
+                Ok(n)=>{b.status.set_text(&format!("Updated {n} known episodes."));b.refresh_labels();}
+                Err(e)=>b.status.set_text(&e),
+            }
+            b.status.set_visible(true);
+        });
+    }
+
+    fn continue_series(self:&Rc<Self>,play:Rc<impl Fn(Selection)+'static>){
+        let Some(profile)=self.profile.get() else{return;};
+        let Some(movie)=self.location.borrow().as_ref().map(|l|l.movie.clone()) else{return;};
+        let b=self.clone();
+        glib::MainContext::default().spawn_local(async move{
+            let (reply,response)=oneshot::channel();
+            if b.portal.send(Command::SyncSeries(movie.clone(),reply)).is_ok(){let _=response.await;}
+            if b.profile.get()!=Some(profile){return;}
+            let result=b.store.run(move|db|db.next_episode(profile,&movie)).await;
+            if b.profile.get()!=Some(profile){return;}
+            match result{
+                Ok(Some(item))=>play(item.into()),
+                Ok(None)=>{b.status.set_text("No known unwatched episodes. Synchronize to check for new episodes.");b.status.set_visible(true);}
+                Err(e)=>{b.status.set_text(&e);b.status.set_visible(true);}
+            }
+        });
+    }
+
+    fn refresh_labels(self:&Rc<Self>){
+        let Some(profile)=self.profile.get() else{return;};
+        let Some((movie,season))=self.location.borrow().as_ref().map(|l|(l.movie.clone(),l.season.as_ref().map(|s|s.0.clone()))) else{return;};
+        let b=self.clone();
+        glib::MainContext::default().spawn_local(async move{
+            let id=movie.clone();
+            let Ok(status)=b.store.run(move|db|db.series_status(profile,&id)).await else{return;};
+            if b.profile.get()!=Some(profile)||!b.location.borrow().as_ref().is_some_and(|l|l.movie==movie && l.season.as_ref().map(|s|&s.0)==season.as_ref()){return;}
+            let labels:Vec<_>=b.entries.borrow().iter().map(|entry|{
+                let matching:Vec<_>=status.episodes.iter().filter(|e|if let Some(s)=&season{e.episode.season==*s&&e.episode.id==entry.id}else{e.episode.season==entry.id}).collect();
+                let watched=matching.iter().filter(|e|e.watched).count();
+                if matching.is_empty(){entry.title.clone()}
+                else if season.is_some(){format!("{}{}{}",entry.title,if watched>0{" ✓"}else{""},if matching[0].position>0&&!matching[0].watched{format!(" · resume {}s",matching[0].position)}else{String::new()})}
+                else{format!("{} · {watched}/{} watched",entry.title,matching.len())}
+            }).collect();
+            let refs:Vec<_>=labels.iter().map(String::as_str).collect();
+            let selected=b.selection.selected();
+            b.model.splice(0,b.model.n_items(),&refs);
+            b.selection.set_selected(selected);
+            let count=status.episodes.iter().filter(|e|e.watched).count();
+            b.status.set_text(&format!("{count}/{} known episodes watched · {}",status.episodes.len(),if status.caught_up(){"Caught up"}else if status.complete{"Not caught up"}else{"Incomplete hierarchy"}));
+            b.status.set_visible(true);
+        });
     }
 
     fn load(self: &Rc<Self>) {
@@ -220,6 +337,7 @@ impl SeriesBrowser {
                         browser.entries.replace(entries);
                         browser.status.set_visible(false);
                         browser.list.grab_focus();
+                        browser.refresh_labels();
                     }
                     Err(error) => browser
                         .status

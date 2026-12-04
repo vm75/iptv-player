@@ -129,7 +129,7 @@ fn build(app: &gtk::Application) {
     root.append(&footer);
 
     let player = Player::new(&picture, &info, portal.clone(), store.clone());
-    let series = SeriesBrowser::new(portal.clone(), {
+    let series = SeriesBrowser::new(portal.clone(), store.clone(), {
         let player = player.clone();
         let catalog = catalog.clone();
         move |episode| {
@@ -291,9 +291,14 @@ fn build(app: &gtk::Application) {
                     .run(move |db| {
                         if is_favorite {
                             db.favorite(profile, &entry.item.kind, &entry.item.id, !entry.favorite)
-                        } else {
+                        } else if entry.item.kind=="series" {
+                            let raw:Value=serde_json::from_str(&entry.item.raw).unwrap_or_default();
+                            let movie=field(&raw,&["movie_id"]).filter(|id|id!="0").unwrap_or(entry.item.id);
+                            let status=db.series_status(profile,&movie)?;
+                            db.mark_series(profile,&movie,None,None,!status.caught_up()).map(|_|())
+                        } else if entry.item.kind=="movie" {
                             db.mark(profile, &entry.item.kind, &entry.item.id, !entry.watched)
-                        }
+                        } else {Ok(())}
                     })
                     .await;
                 match result {
@@ -332,7 +337,7 @@ fn build(app: &gtk::Application) {
                 let movie = field(&raw, &["movie_id"])
                     .filter(|id| id != "0")
                     .unwrap_or(entry.item.id);
-                series.open(movie, entry.item.title);
+                series.open(profile, movie, entry.item.title);
             } else if let Some(player) = &player {
                 series.close();
                 player.play(
