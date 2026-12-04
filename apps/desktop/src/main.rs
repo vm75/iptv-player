@@ -115,7 +115,8 @@ fn build(app: &gtk::Application) {
     let watched = gtk::Button::with_label("Watched");
     let details_button = gtk::Button::with_label("Details");
     let sync_series = gtk::Button::with_label("Sync episodes");
-    for button in [&play, &pause, &stop, &favorite, &watched, &details_button, &sync_series] {
+    let artwork_button=gtk::Button::with_label("Test artwork");
+    for button in [&play, &pause, &stop, &favorite, &watched, &details_button, &sync_series, &artwork_button] {
         controls.append(button);
     }
     right.append(&controls);
@@ -229,6 +230,35 @@ fn build(app: &gtk::Application) {
                     Err(_)=>catalog.activity.set_text("Episode synchronization canceled"),
                 }
             });
+        });
+    }
+    {
+        let catalog=catalog.clone();
+        let (sender,mut receiver)=mpsc::unbounded_channel::<Result<std::path::PathBuf,String>>();
+        let cache=iptv_core::artwork::ArtworkCache::new(path.join("artwork"),256*1024*1024);
+        let runtime=tokio::runtime::Runtime::new().expect("artwork runtime");
+        let runtime=std::rc::Rc::new(runtime);
+        let status=info.clone();
+        let preview=gtk::Picture::new();
+        preview.set_size_request(160,100);
+        preview.set_visible(false);
+        right.append(&preview);
+        let status_clone=status.clone();
+        glib::MainContext::default().spawn_local(async move {
+            while let Some(result)=receiver.recv().await {
+                match result {
+                    Ok(file)=>{preview.set_filename(Some(file));preview.set_visible(true);status_clone.set_text("Artwork cached.");}
+                    Err(e)=>status_clone.set_text(&e),
+                }
+            }
+        });
+        artwork_button.connect_clicked(move |_| {
+            let Some(entry)=catalog.selected_entry() else{return;};
+            let raw:Value=serde_json::from_str(&entry.item.raw).unwrap_or_default();
+            let Some(url)=iptv_core::artwork::artwork_url(&raw) else {status.set_text("No artwork URL in catalog.");return;};
+            let Ok(cache)=&cache else {status.set_text("Artwork cache unavailable.");return;};
+            let cache=cache.clone();let sender=sender.clone();
+            runtime.spawn(async move {let _=sender.send(cache.get(&url).await);});
         });
     }
     for (button, is_favorite) in [(&favorite, true), (&watched, false)] {
