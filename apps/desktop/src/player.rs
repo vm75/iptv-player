@@ -345,7 +345,8 @@ impl Player {
     pub fn current(&self)->Option<(i64,Selection)>{
         self.active.borrow().as_ref().map(|s|(s.profile,s.selection.clone()))
     }
-    pub fn set_autoplay(&self,value:bool){self.autoplay.set(value);self.save_pref("autoplay",value.to_string());}
+    pub fn preferences_snapshot(&self)->PlaybackPreferences{self.preferences.borrow().clone()}
+    pub fn set_autoplay(&self,value:bool){self.autoplay.set(value);self.preferences.borrow_mut().autoplay=value;self.save_pref("autoplay",value.to_string());}
     fn report_failure(&self,kind:FailureKind,message:&str){
         self.phase.replace(PlaybackPhase::Failed);
         self.failure.replace(Some(PlaybackFailure{kind,message:message.into()}));
@@ -510,12 +511,14 @@ impl PlaybackEngine for Player {
     fn volume(&self,volume:f64)->Result<(),String>{
         if !volume.is_finite()||!(0.0..=1.0).contains(&volume){return Err("Volume must be 0–100%".into());}
         self.volume.set(volume);
+        self.preferences.borrow_mut().volume=volume;
         self.save_pref("volume",volume.to_string());
         if let Some(p)=self.pipeline.borrow().as_ref(){p.set_property("volume",volume);}
         Ok(())
     }
     fn mute(&self,muted:bool)->Result<(),String>{
         self.muted.set(muted);
+        self.preferences.borrow_mut().muted=muted;
         self.save_pref("muted",muted.to_string());
         if let Some(p)=self.pipeline.borrow().as_ref(){p.set_property("mute",muted);}
         Ok(())

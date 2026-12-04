@@ -2,6 +2,7 @@ mod catalog;
 mod diagnostics;
 mod picker;
 mod player;
+mod playback_controls;
 mod personal;
 mod portal_settings;
 mod series;
@@ -140,6 +141,7 @@ fn build(app: &gtk::Application) {
         }
     });
     right.prepend(&series.panel);
+    if let Some(player)=&player { playback_controls::install(&window,&right,&picture,&split,&catalog,&portal_bar,&footer,player.clone(),store.clone(),portal.clone()); }
     personal::install(&window,&catalog.toolbar,catalog.clone(),store.clone(),portal.clone(),player.clone(),series.clone(),settings_path.clone());
     {
         let portal = portal.clone();
