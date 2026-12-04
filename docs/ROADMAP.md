@@ -1,6 +1,6 @@
 # Roadmap
-M1 — Backend foundation: shared core, typed commands/events, database migrations, regression tests. Implementation committed; verification required before approval.
-M2 — Catalog and series: Everything synchronization, exclusions, search, sorting, persisted seasons/episodes, metadata and artwork cache.
+M1 — Backend foundation: shared core, typed commands/events, database migrations, regression tests. Validated by user.
+M2 — Catalog and series: Everything synchronization, exclusions, search, sorting, persisted seasons/episodes, metadata and artwork cache. Implementation committed; awaiting milestone verification.
 M3 — Personalization: history, resume, next episode, watched hierarchies, profiles, favorites, collections.
 M4 — Playback: engine abstraction, controls, tracks, EPG and lifecycle.
 M5 — Downloads and recording: persistent queues, VOD/episodes, live recording and offline playback.
