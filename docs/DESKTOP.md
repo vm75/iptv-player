@@ -16,7 +16,7 @@ On WSL, the app detects the environment and defaults to Mesa software GL to avoi
 LIBGL_ALWAYS_SOFTWARE=1 cargo run --locked -p iptv-desktop-slint
 ```
 
-It uses Slint 1.19.1 with a winit OpenGL ES/EGL window renderer and GStreamer 0.25. The preferred video path uses GStreamer OpenGL texture interop. If the GStreamer GL sink plugin or context interop is unavailable, Slint falls back to bounded CPU RGBA frames at up to 1280×720; the Slint window renderer still requires OpenGL ES/EGL. Embedded video and playback are not yet validated on X11 or Wayland. Slint saves sidebar and window-size/maximized preferences in `slint-layout.json` in the existing data directory. The selected portal remains in `portal.json`; other saved portals are stored in `saved-portals/` with the same keyring/private-file format. Removing a saved portal deletes credentials only, not its cached library or downloads. GTK uses only the active portal and does not maintain Slint's inactive archive; manage multiple saved accounts from Slint. Window position is restored on X11 when available; Wayland window placement is managed by the compositor. This package is not yet a replacement for the GTK application; see [M7 verification](M7-VERIFICATION.md) for implemented behavior and remaining acceptance work.
+It uses Slint 1.19.1 with GStreamer 0.25. On Linux the winit window renderer requires OpenGL ES/EGL; on Windows it uses Slint's normal winit renderer selection. The preferred video path uses GStreamer OpenGL texture interop. If the GStreamer GL sink plugin or context interop is unavailable, Slint falls back to bounded CPU RGBA frames at up to 1280×720; the Linux window renderer still requires OpenGL ES/EGL. On Windows the portable CPU surface is selected at compile time, without Linux EGL dependencies. Embedded video and playback are not yet validated on X11 or Wayland. Slint saves sidebar and window-size/maximized preferences in `slint-layout.json` in the existing data directory. The selected portal remains in `portal.json`; other saved portals are stored in `saved-portals/` with the same keyring/private-file format. Removing a saved portal deletes credentials only, not its cached library or downloads. GTK uses only the active portal and does not maintain Slint's inactive archive; manage multiple saved accounts from Slint. Window position is restored on X11 when available; Wayland window placement is managed by the compositor. This package is not yet a replacement for the GTK application; see [M7 verification](M7-VERIFICATION.md) for implemented behavior and remaining acceptance work.
 
 ```
 sudo apt install libgtk-4-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
@@ -34,6 +34,33 @@ To capture input, dropdown, and category save diagnostics, close the running app
 The section, category, and sort menus open below the toolbar inside the main window. This avoids the [Wayland popup stacking issue in WSLg](https://github.com/microsoft/wslg/issues/1299) while letting GTK choose its normal display backend.
 
 The desktop also supports title filtering, sorting, local favorite and watched toggles, movie details, and playback controls. The roadmap covers the remaining desktop work.
+
+## Native Windows build (x64)
+
+Install the current stable Rust MSVC toolchain, Visual Studio 2022 Build Tools with Desktop development with C++ and a Windows SDK, and both matching x86-64 MSVC [GStreamer runtime and development installers](https://gstreamer.freedesktop.org/download/) (complete installation including plugins). Do not mix MinGW libraries with MSVC. FFmpeg on PATH is optional for downloads/recording.
+
+In a new PowerShell terminal, set the actual GStreamer installation directory (the example is a system-wide install; older installations may use C:\gstreamer):
+
+```powershell
+rustup default stable-x86_64-pc-windows-msvc
+$gst = 'C:\Program Files\gstreamer\1.0\msvc_x86_64'
+$env:Path = "$gst\bin;$env:Path"
+$env:PKG_CONFIG_PATH = "$gst\lib\pkgconfig"
+pkg-config --modversion gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0
+gst-inspect-1.0 playbin
+gst-inspect-1.0 appsink
+gst-inspect-1.0 videoconvert
+gst-inspect-1.0 videoscale
+cargo build --locked -p iptv-desktop-slint
+cargo test --locked -p iptv-desktop-slint -p iptv-core -p iptv-library -p iptv-providers
+cargo run --locked -p iptv-desktop-slint
+```
+
+Use package-specific commands: GTK is still a Linux reference frontend, not a Windows requirement. If pkg-config cannot locate GStreamer, verify the development installer and PATH ordering. If Windows reports missing DLLs, verify the matching runtime bin directory on PATH. GStreamer 1.26.11 MSVC x64 is the initial Windows CI SDK.
+
+Windows stores application data under %LOCALAPPDATA%\iptv-player (or %USERPROFILE%\AppData\Local\iptv-player if LOCALAPPDATA is unset); an explicit XDG_DATA_HOME overrides the location. Windows uses the existing JSON credential fallback in the user profile, protected by inherited filesystem ACLs, not Windows Credential Manager. Do not put this directory in a shared location. Existing Linux keyring references cannot be moved to Windows without re-entering credentials. Video uses bounded 1280×720 RGBA system-memory frames; native zero-copy GPU presentation is not implemented on Windows.
+
+Windows acceptance remains pending a native build and interactive playback check: save/reopen portal settings, switch profiles, play Live TV, movies and episodes, seek, resize, fullscreen, restart and resume, and stop/switch streams. Check downloads/recording separately with FFmpeg.
 
 ## M3 personalization test controls
 - Profiles: create, rename, switch and delete an inactive profile (type its exact name to confirm). Profile choice is saved to portal settings; catalog sort is persisted per profile.

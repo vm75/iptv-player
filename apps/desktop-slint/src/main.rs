@@ -379,6 +379,7 @@ fn request_epg(
     });
 }
 
+#[cfg(slint_gstreamer_egl)]
 fn configure_wsl_renderer() {
     let is_wsl = std::env::var_os("WSL_INTEROP").is_some()
         || std::env::var_os("WSL_DISTRO_NAME").is_some()
@@ -630,20 +631,39 @@ fn load_home(
     });
 }
 
+fn application_data_root() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if let Some(root) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(root));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty())
+                .map(|home| PathBuf::from(home).join("AppData").join("Local")))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
-    configure_wsl_renderer();
-    slint::BackendSelector::new()
-        .backend_name("winit".into())
-        .require_opengl_es()
-        .select()?;
+    #[cfg(slint_gstreamer_egl)]
+    {
+        configure_wsl_renderer();
+        slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .require_opengl_es()
+            .select()?;
+    }
+    #[cfg(not(slint_gstreamer_egl))]
+    slint::BackendSelector::new().backend_name("winit".into()).select()?;
     gst::init().expect("initialize GStreamer");
-    let Some(data_root) = std::env::var_os("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/share"))
-        })
-    else {
-        eprintln!("Cannot determine the application data directory (set XDG_DATA_HOME or HOME).");
+    let Some(data_root) = application_data_root() else {
+        eprintln!("Cannot determine the application data directory (set XDG_DATA_HOME, LOCALAPPDATA on Windows, or HOME on Unix).");
         return Ok(());
     };
     let data_dir = data_root.join("iptv-player");

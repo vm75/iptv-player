@@ -5,7 +5,7 @@ use iptv_providers::stalker::{ClientOptions, Config, Device, API_USER_AGENT};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
-    io::{Read, Write},
+    io::Write,
     path::Path,
     process::{Command, Stdio},
 };
@@ -85,7 +85,7 @@ fn valid_uuid(value: &str) -> bool {
 
 fn new_uuid() -> std::io::Result<String> {
     let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    getrandom::fill(&mut bytes).map_err(|error| std::io::Error::other(error.to_string()))?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let value = bytes
@@ -238,6 +238,7 @@ fn write_private_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
         let mut file = options.open(&temporary)?;
         file.write_all(data)?;
         file.sync_all()?;
+        drop(file);
         fs::rename(&temporary, path)?;
         #[cfg(unix)]
         {
@@ -261,6 +262,22 @@ mod tests {
         assert!(valid_uuid("550e8400-e29b-41d4-a716-446655440000"));
         assert!(!valid_uuid("not-a-uuid"));
         assert!(!valid_uuid("550e8400-e29b-41d4-a716-44665544000g"));
+    }
+
+    #[test]
+    fn generates_v4_keyring_ids_and_replaces_private_settings() {
+        let first = new_uuid().unwrap();
+        let second = new_uuid().unwrap();
+        assert!(valid_uuid(&first));
+        assert_ne!(first, second);
+        assert_eq!(&first[14..15], "4");
+        assert!(matches!(&first[19..20], "8" | "9" | "a" | "b"));
+        let dir = std::env::temp_dir().join(format!("iptv-settings-{first}"));
+        let path = dir.join("portal.json");
+        write_private_file(&path, b"first").unwrap();
+        write_private_file(&path, b"second").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

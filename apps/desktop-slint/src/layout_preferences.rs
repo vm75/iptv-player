@@ -54,9 +54,10 @@ pub(crate) fn save(path: &Path, layout: &Layout) -> io::Result<()> {
 
 fn can_restore_position() -> bool {
     // Wayland deliberately leaves placement to the compositor.
-    std::env::var_os("DISPLAY").is_some()
-        && std::env::var_os("WAYLAND_DISPLAY").is_none()
-        && std::env::var("XDG_SESSION_TYPE").map_or(true, |session| session == "x11")
+    cfg!(target_os = "windows")
+        || (std::env::var_os("DISPLAY").is_some()
+            && std::env::var_os("WAYLAND_DISPLAY").is_none()
+            && std::env::var("XDG_SESSION_TYPE").map_or(true, |session| session == "x11"))
 }
 
 fn capture(window: &AppWindow, layout: &mut Layout) {
