@@ -3,6 +3,7 @@ use gst::prelude::*;
 use slint::Model;
 slint::include_modules!();
 mod player;
+mod profile_scope;
 mod video_surface;
 
 #[derive(Clone)]
@@ -168,6 +169,7 @@ fn queue_series_download(
     season: Option<(String, String)>,
     window: slint::Weak<AppWindow>,
 ) {
+    let scope = profile_scope::Scope::capture();
     std::thread::spawn(move || {
         let result = tokio::runtime::Runtime::new()
             .map_err(|error| error.to_string())
@@ -188,7 +190,7 @@ fn queue_series_download(
                         .map_err(|_| "Series download request was cancelled".to_owned())?
                 })
             });
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = scope.post(move || {
             if let Some(window) = window.upgrade() {
                 window.set_status(match result {
                     Ok(count) => {
@@ -291,6 +293,7 @@ fn request_epg(
         window.set_epg_progress_step(0.0);
         window.set_epg_programs([].as_slice().into());
     }
+    let scope = profile_scope::Scope::capture();
     std::thread::spawn(move || {
         let request_account = account.clone();
         let result = tokio::runtime::Runtime::new()
@@ -354,7 +357,7 @@ fn request_epg(
                     ))
                 })
             });
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = scope.post(move || {
             if generation.load(std::sync::atomic::Ordering::Acquire) != request
                 || active_account.lock().ok().and_then(|value| value.clone()) != Some(account)
             {
@@ -402,6 +405,221 @@ fn configure_wsl_renderer() {
         std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1");
         eprintln!("WSL detected; using Mesa software GL by default. Set LIBGL_ALWAYS_SOFTWARE=0 to override.");
     }
+}
+
+fn load_home(
+    store: iptv_core::Store,
+    profile: i64,
+    active_profile_state: std::sync::Arc<std::sync::Mutex<Option<i64>>>,
+    artwork_cache: Option<iptv_core::artwork::ArtworkCache>,
+    settings_path: std::path::PathBuf,
+    artwork_generation_state: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    weak: slint::Weak<AppWindow>,
+) {
+    let artwork_generation = artwork_generation_state
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+        .wrapping_add(1);
+    let scope = profile_scope::Scope::capture();
+    std::thread::spawn(move || {
+        let items = tokio::runtime::Runtime::new()
+            .map_err(|error| error.to_string())
+            .and_then(|runtime| {
+                runtime.block_on(store.run(move |db| {
+                    let mut entries = db
+                        .personal_items(
+                            profile,
+                            iptv_library::PersonalView::Resume,
+                            20,
+                        )
+                        .map_err(|error| error.to_string())?;
+                    entries.extend(
+                        db.personal_items(
+                            profile,
+                            iptv_library::PersonalView::ContinueSeries,
+                            20,
+                        )
+                        .map_err(|error| error.to_string())?,
+                    );
+                    entries.sort_by_key(|item| std::cmp::Reverse(item.last_played));
+                    entries.truncate(20);
+                    Ok::<_, String>(
+                        entries
+                            .into_iter()
+                            .map(|item| {
+                                let (artwork_kind, artwork_id, raw) =
+                                    if let Some((series, _, _, _)) =
+                                        item.episode.as_ref()
+                                    {
+                                        let raw = db
+                                            .entry(profile, "series", series)
+                                            .ok()
+                                            .flatten()
+                                            .map(|entry| entry.item.raw);
+                                        ("series".to_owned(), series.clone(), raw)
+                                    } else {
+                                        (
+                                            item.entry.item.kind.clone(),
+                                            item.entry.item.id.clone(),
+                                            Some(item.entry.item.raw.clone()),
+                                        )
+                                    };
+                                (item, artwork_kind, artwork_id, raw)
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                }))
+            });
+        match items {
+            Ok(entries) => {
+                let mut artwork_jobs = Vec::new();
+                let rows = entries
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (item, artwork_kind, artwork_id, raw))| {
+                        let episode_label =
+                            item.episode.as_ref().map(|(_, _, _, number)| {
+                                number
+                                    .as_deref()
+                                    .map(|n| format!("Episode {n}"))
+                                    .unwrap_or_else(|| "Next episode".into())
+                            });
+                        let progress = if item.entry.position > 0 {
+                            format!("Resume at {} min", item.entry.position / 60)
+                        } else {
+                            "Start watching".into()
+                        };
+                        let subtitle = episode_label
+                            .map_or(progress.clone(), |label| {
+                                format!("{label} · {progress}")
+                            });
+                        if let Some(raw) = raw {
+                            artwork_jobs.push((index, raw));
+                        }
+                        (
+                            item.entry.item.id,
+                            item.entry.item.kind,
+                            item.entry.item.title,
+                            subtitle,
+                            artwork_kind,
+                            artwork_id,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let initial_rows = rows.clone();
+                let weak_for_rows = weak.clone();
+                let profile_for_rows = active_profile_state.clone();
+                let generation_for_rows = artwork_generation_state.clone();
+                let _ = scope.post(move || {
+                    if generation_for_rows
+                        .load(std::sync::atomic::Ordering::Acquire)
+                        != artwork_generation
+                        || profile_for_rows.lock().ok().and_then(|profile| *profile)
+                            != Some(profile)
+                    {
+                        return;
+                    }
+                    if let Some(window) = weak_for_rows.upgrade() {
+                        let rows = initial_rows
+                            .into_iter()
+                            .map(
+                                |(
+                                    id,
+                                    kind,
+                                    title,
+                                    subtitle,
+                                    artwork_kind,
+                                    artwork_id,
+                                )| {
+                                    HomeRow {
+                                        id: id.into(),
+                                        kind: kind.into(),
+                                        title: title.into(),
+                                        subtitle: subtitle.into(),
+                                        artwork_kind: artwork_kind.into(),
+                                        artwork_id: artwork_id.into(),
+                                        artwork: slint::Image::default(),
+                                    }
+                                },
+                            )
+                            .collect::<Vec<_>>();
+                        window.set_home_items(rows.as_slice().into());
+
+                    }
+                });
+                if !scope.is_current() { return; }
+                let (Some(cache), Some(runtime)) =
+                    (artwork_cache, tokio::runtime::Runtime::new().ok())
+                else {
+                    return;
+                };
+                let base = iptv_core::portal_settings::PortalSettings::load(
+                    &settings_path,
+                )
+                .ok()
+                .flatten()
+                .and_then(|settings| settings.config().ok())
+                .and_then(|config| {
+                    config.portal_endpoint().ok().map(|url| url.to_string())
+                });
+                let Some(base) = base else {
+                    return;
+                };
+                for (index, raw) in artwork_jobs {
+                    if !scope.is_current() { return; }
+                    if artwork_generation_state
+                        .load(std::sync::atomic::Ordering::Acquire)
+                        != artwork_generation
+                    {
+                        return;
+                    }
+                    let relative = serde_json::from_str::<serde_json::Value>(&raw)
+                        .ok()
+                        .and_then(|raw| iptv_core::artwork::artwork_url(&raw));
+                    let Some(url) = relative.and_then(|relative| {
+                        iptv_core::artwork::resolve_artwork_url(&base, &relative)
+                    }) else {
+                        continue;
+                    };
+                    let Ok(path) = runtime.block_on(cache.get(&url)) else {
+                        continue;
+                    };
+                    let Ok(pixels) = decode_artwork(&path) else {
+                        continue;
+                    };
+                    let weak = weak.clone();
+                    let profile_state = active_profile_state.clone();
+                    let generation_state = artwork_generation_state.clone();
+                    let _ = scope.post(move || {
+                        if generation_state
+                            .load(std::sync::atomic::Ordering::Acquire)
+                            != artwork_generation
+                            || profile_state.lock().ok().and_then(|p| *p)
+                                != Some(profile)
+                        {
+                            return;
+                        }
+                        if let Some(window) = weak.upgrade() {
+                            let model = window.get_home_items();
+                            if let Some(mut row) = model.row_data(index) {
+                                row.artwork = slint::Image::from_rgba8(pixels);
+                                model.set_row_data(index, row);
+                            }
+                        }
+                    });
+                }
+            }
+            Err(error) => {
+                let _ = scope.post(move || {
+                    if let Some(window) = weak.upgrade() {
+                        window.set_status(
+                            format!("Could not load Continue Watching: {error}")
+                                .into(),
+                        );
+                    }
+                });
+            }
+        }
+    });
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -491,6 +709,71 @@ fn main() -> Result<(), slint::PlatformError> {
     let active_account = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
     let active_profile = std::sync::Arc::new(std::sync::Mutex::new(None::<i64>));
     let connection_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let item_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let visible_rows = std::sync::Arc::new(std::sync::Mutex::new(Vec::<CatalogRow>::new()));
+    let search_rows = std::sync::Arc::new(std::sync::Mutex::new(Vec::<CatalogRow>::new()));
+    let catalog_filter = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let active_collection = std::sync::Arc::new(std::sync::Mutex::new(None::<i64>));
+    let reset_scope = {
+        let visible_rows = visible_rows.clone();
+        let search_rows = search_rows.clone();
+        let catalog_filter = catalog_filter.clone();
+        let active_collection = active_collection.clone();
+        let item_generation = item_generation.clone();
+        std::rc::Rc::new(move |window: &AppWindow| {
+            profile_scope::Scope::invalidate();
+            item_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            if let Ok(mut rows) = visible_rows.lock() { rows.clear(); }
+            if let Ok(mut rows) = search_rows.lock() { rows.clear(); }
+            if let Ok(mut filter) = catalog_filter.lock() { filter.clear(); }
+            if let Ok(mut collection) = active_collection.lock() { *collection = None; }
+            window.set_active_screen("Home".into());
+            window.set_live_categories([].as_slice().into());
+            set_catalog_rows(window, Vec::new());
+            set_search_rows(window, &[]);
+            window.set_home_items([].as_slice().into());
+            window.set_personal_items([].as_slice().into());
+            window.set_collections([].as_slice().into());
+            window.set_collection_title("".into());
+            window.set_collection_name("".into());
+            window.set_series_episodes([].as_slice().into());
+            window.set_series_seasons([].as_slice().into());
+            window.set_series_id("".into());
+            window.set_series_title("".into());
+            window.set_selected_season("All".into());
+            window.set_selected_season_title("All seasons".into());
+            window.set_next_episode_id("".into());
+            window.set_profiles([].as_slice().into());
+            window.set_profile_name("".into());
+            window.set_transfers([].as_slice().into());
+            window.set_selected_channel_id("".into());
+            window.set_epg_state("Select a channel to load its guide.".into());
+            window.set_epg_current_title("".into());
+            window.set_epg_next_title("".into());
+            window.set_epg_progress_label("".into());
+            window.set_epg_progress(0.0);
+            window.set_epg_progress_step(0.0);
+            window.set_epg_programs([].as_slice().into());
+            window.set_details_open(false);
+            window.set_details_id("".into());
+            window.set_details_kind("".into());
+            window.set_details_title("".into());
+            window.set_details_text("".into());
+            window.set_track_selector_open(false);
+            window.set_delete_profile_confirm_open(false);
+            window.set_remove_transfer_confirm_open(false);
+            window.set_search_query("".into());
+            window.set_search_filter("All".into());
+            window.set_search_coverage("Search the cached catalog.".into());
+            window.set_catalog_filter("".into());
+            window.set_catalog_sort_index(0);
+            window.set_catalog_scroll_y(0.0);
+            window.set_autoplay_next(false);
+            window.set_artwork_preview(slint::Image::default());
+            window.set_artwork_preview_title("".into());
+        })
+    };
+
     let player = if let Some(store) = store.clone() {
         Some(std::rc::Rc::new(
             player::PlayerHandle::install(
@@ -522,6 +805,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let mark_id = id.clone();
         let current_profile = restart_profile.clone();
         let weak = restart_window.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|error| error.to_string())
@@ -531,7 +815,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .map_err(|error| error.to_string())
                     }))
                 });
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if current_profile.lock().ok().and_then(|value| *value) != Some(profile) {
                     return;
                 }
@@ -546,337 +830,44 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         });
     });
-    let account_for_events = active_account.clone();
-    let profile_for_events = active_profile.clone();
-    let connection_for_events = connection_ready.clone();
-    let portal_for_categories = portal.clone();
-    let store_for_home = store.clone();
-    let artwork_cache_for_home = artwork_cache.clone();
-    let artwork_settings_for_home = portal_path.clone();
     let home_artwork_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let home_artwork_generation_events = home_artwork_generation.clone();
     let epg_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let epg_generation_events = epg_generation.clone();
+    let connection_for_events = connection_ready.clone();
     let transfers_for_events = transfers.clone();
     std::thread::spawn(move || {
         while let Some(event) = events_rx.blocking_recv() {
-            let connected = match &event {
-                iptv_core::Event::Connected {
-                    account,
-                    endpoint,
-                    profile,
-                } => Some((
-                    account.clone(),
-                    *profile,
-                    format!("Connected to {endpoint}"),
-                )),
-                _ => None,
-            };
-            if matches!(&event, iptv_core::Event::ConnectFailed(_)) {
-                connection_for_events.store(false, std::sync::atomic::Ordering::Release);
-                if let Some(transfers) = &transfers_for_events {
-                    transfers.disconnected();
-                }
-            }
-            let text = match event {
-                iptv_core::Event::Connected { endpoint, .. } => format!("Connected to {endpoint}"),
-                iptv_core::Event::ConnectFailed(error) | iptv_core::Event::Error(error) => {
-                    format!("Connection failed: {error}")
-                }
-                iptv_core::Event::Details(details) => details,
-            };
-            let _ = slint::invoke_from_event_loop({
-                let weak = weak.clone();
-                move || {
-                    if let Some(window) = weak.upgrade() {
-                        window.set_status(text.into());
+            let (status, completed, online) = match event {
+                iptv_core::Event::Connected { account, .. } => {
+                    connection_for_events.store(true, std::sync::atomic::Ordering::Release);
+                    if let Some(transfers) = &transfers_for_events {
+                        transfers.connected(account);
                     }
+                    ("Connected to portal.".to_owned(), true, true)
+                }
+                iptv_core::Event::ConnectFailed(error) => {
+                    connection_for_events.store(false, std::sync::atomic::Ordering::Release);
+                    if let Some(transfers) = &transfers_for_events {
+                        transfers.disconnected();
+                    }
+                    (format!("Offline — cached library available: {error}"), true, false)
+                }
+                iptv_core::Event::Error(error) => (error, false, false),
+                iptv_core::Event::Details(details) => (details, false, false),
+            };
+            let scope = profile_scope::Scope::capture();
+            let weak = weak.clone();
+            scope.post(move || {
+                if let Some(window) = weak.upgrade() {
+                    if completed {
+                        window.set_connection_pending(false);
+                        window.set_connection_label(if online { "Online".into() } else { "Offline".into() });
+                        if online && matches!(window.get_active_screen().as_str(), "Live TV" | "Movies" | "TV Series" | "Categories") {
+                            window.invoke_navigate(window.get_active_screen());
+                        }
+                    }
+                    window.set_status(status.into());
                 }
             });
-            if let Some((account, profile, _)) = connected {
-                let artwork_generation = home_artwork_generation_events
-                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-                    .wrapping_add(1);
-                epg_generation_events.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                connection_for_events.store(true, std::sync::atomic::Ordering::Release);
-                let active_profile_id = profile.to_string();
-                let weak_profile = weak.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(window) = weak_profile.upgrade() {
-                        window.set_active_profile_id(active_profile_id.into());
-                        window.set_selected_channel_id("".into());
-                        window.set_epg_state("Select a channel to load its guide.".into());
-                        window.set_epg_current_title("".into());
-                        window.set_epg_next_title("".into());
-                        window.set_epg_progress(0.0);
-                        window.set_epg_progress_step(0.0);
-                        window.set_epg_programs([].as_slice().into());
-                    }
-                });
-                if let Some(transfers) = &transfers_for_events {
-                    transfers.connected(account.clone());
-                }
-                if let Ok(mut current) = account_for_events.lock() {
-                    *current = Some(account.clone());
-                }
-                if let Ok(mut current) = profile_for_events.lock() {
-                    *current = Some(profile);
-                }
-                if let Some(store) = store_for_home.clone() {
-                    let artwork_cache = artwork_cache_for_home.clone();
-                    let settings_path = artwork_settings_for_home.clone();
-                    let artwork_generation_state = home_artwork_generation_events.clone();
-                    let active_profile_state = profile_for_events.clone();
-                    let weak = weak.clone();
-                    std::thread::spawn(move || {
-                        let items = tokio::runtime::Runtime::new()
-                            .map_err(|error| error.to_string())
-                            .and_then(|runtime| {
-                                runtime.block_on(store.run(move |db| {
-                                    let mut entries = db
-                                        .personal_items(
-                                            profile,
-                                            iptv_library::PersonalView::Resume,
-                                            20,
-                                        )
-                                        .map_err(|error| error.to_string())?;
-                                    entries.extend(
-                                        db.personal_items(
-                                            profile,
-                                            iptv_library::PersonalView::ContinueSeries,
-                                            20,
-                                        )
-                                        .map_err(|error| error.to_string())?,
-                                    );
-                                    entries.sort_by_key(|item| std::cmp::Reverse(item.last_played));
-                                    entries.truncate(20);
-                                    Ok::<_, String>(
-                                        entries
-                                            .into_iter()
-                                            .map(|item| {
-                                                let (artwork_kind, artwork_id, raw) =
-                                                    if let Some((series, _, _, _)) =
-                                                        item.episode.as_ref()
-                                                    {
-                                                        let raw = db
-                                                            .entry(profile, "series", series)
-                                                            .ok()
-                                                            .flatten()
-                                                            .map(|entry| entry.item.raw);
-                                                        ("series".to_owned(), series.clone(), raw)
-                                                    } else {
-                                                        (
-                                                            item.entry.item.kind.clone(),
-                                                            item.entry.item.id.clone(),
-                                                            Some(item.entry.item.raw.clone()),
-                                                        )
-                                                    };
-                                                (item, artwork_kind, artwork_id, raw)
-                                            })
-                                            .collect::<Vec<_>>(),
-                                    )
-                                }))
-                            });
-                        match items {
-                            Ok(entries) => {
-                                let mut artwork_jobs = Vec::new();
-                                let rows = entries
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(index, (item, artwork_kind, artwork_id, raw))| {
-                                        let episode_label =
-                                            item.episode.as_ref().map(|(_, _, _, number)| {
-                                                number
-                                                    .as_deref()
-                                                    .map(|n| format!("Episode {n}"))
-                                                    .unwrap_or_else(|| "Next episode".into())
-                                            });
-                                        let progress = if item.entry.position > 0 {
-                                            format!("Resume at {} min", item.entry.position / 60)
-                                        } else {
-                                            "Start watching".into()
-                                        };
-                                        let subtitle = episode_label
-                                            .map_or(progress.clone(), |label| {
-                                                format!("{label} · {progress}")
-                                            });
-                                        if let Some(raw) = raw {
-                                            artwork_jobs.push((index, raw));
-                                        }
-                                        (
-                                            item.entry.item.id,
-                                            item.entry.item.kind,
-                                            item.entry.item.title,
-                                            subtitle,
-                                            artwork_kind,
-                                            artwork_id,
-                                        )
-                                    })
-                                    .collect::<Vec<_>>();
-                                let initial_rows = rows.clone();
-                                let weak_for_rows = weak.clone();
-                                let profile_for_rows = active_profile_state.clone();
-                                let generation_for_rows = artwork_generation_state.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if generation_for_rows
-                                        .load(std::sync::atomic::Ordering::Acquire)
-                                        != artwork_generation
-                                        || profile_for_rows.lock().ok().and_then(|profile| *profile)
-                                            != Some(profile)
-                                    {
-                                        return;
-                                    }
-                                    if let Some(window) = weak_for_rows.upgrade() {
-                                        let rows = initial_rows
-                                            .into_iter()
-                                            .map(
-                                                |(
-                                                    id,
-                                                    kind,
-                                                    title,
-                                                    subtitle,
-                                                    artwork_kind,
-                                                    artwork_id,
-                                                )| {
-                                                    HomeRow {
-                                                        id: id.into(),
-                                                        kind: kind.into(),
-                                                        title: title.into(),
-                                                        subtitle: subtitle.into(),
-                                                        artwork_kind: artwork_kind.into(),
-                                                        artwork_id: artwork_id.into(),
-                                                        artwork: slint::Image::default(),
-                                                    }
-                                                },
-                                            )
-                                            .collect::<Vec<_>>();
-                                        window.set_home_items(rows.as_slice().into());
-                                        window.set_active_screen("Home".into());
-                                    }
-                                });
-                                let (Some(cache), Some(runtime)) =
-                                    (artwork_cache, tokio::runtime::Runtime::new().ok())
-                                else {
-                                    return;
-                                };
-                                let base = iptv_core::portal_settings::PortalSettings::load(
-                                    &settings_path,
-                                )
-                                .ok()
-                                .flatten()
-                                .and_then(|settings| settings.config().ok())
-                                .and_then(|config| {
-                                    config.portal_endpoint().ok().map(|url| url.to_string())
-                                });
-                                let Some(base) = base else {
-                                    return;
-                                };
-                                for (index, raw) in artwork_jobs {
-                                    if artwork_generation_state
-                                        .load(std::sync::atomic::Ordering::Acquire)
-                                        != artwork_generation
-                                    {
-                                        return;
-                                    }
-                                    let relative = serde_json::from_str::<serde_json::Value>(&raw)
-                                        .ok()
-                                        .and_then(|raw| iptv_core::artwork::artwork_url(&raw));
-                                    let Some(url) = relative.and_then(|relative| {
-                                        iptv_core::artwork::resolve_artwork_url(&base, &relative)
-                                    }) else {
-                                        continue;
-                                    };
-                                    let Ok(path) = runtime.block_on(cache.get(&url)) else {
-                                        continue;
-                                    };
-                                    let Ok(pixels) = decode_artwork(&path) else {
-                                        continue;
-                                    };
-                                    let weak = weak.clone();
-                                    let profile_state = active_profile_state.clone();
-                                    let generation_state = artwork_generation_state.clone();
-                                    let _ = slint::invoke_from_event_loop(move || {
-                                        if generation_state
-                                            .load(std::sync::atomic::Ordering::Acquire)
-                                            != artwork_generation
-                                            || profile_state.lock().ok().and_then(|p| *p)
-                                                != Some(profile)
-                                        {
-                                            return;
-                                        }
-                                        if let Some(window) = weak.upgrade() {
-                                            let model = window.get_home_items();
-                                            if let Some(mut row) = model.row_data(index) {
-                                                row.artwork = slint::Image::from_rgba8(pixels);
-                                                model.set_row_data(index, row);
-                                            }
-                                        }
-                                    });
-                                }
-                            }
-                            Err(error) => {
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(window) = weak.upgrade() {
-                                        window.set_status(
-                                            format!("Could not load Continue Watching: {error}")
-                                                .into(),
-                                        );
-                                    }
-                                });
-                            }
-                        }
-                    });
-                }
-                let (reply, result) = tokio::sync::oneshot::channel();
-                if portal_for_categories
-                    .send(iptv_core::Command::Categories(
-                        account,
-                        iptv_providers::stalker::Kind::Live,
-                        reply,
-                    ))
-                    .is_ok()
-                {
-                    let weak = weak.clone();
-                    std::thread::spawn(move || {
-                        let response = tokio::runtime::Runtime::new()
-                            .map_err(|error| error.to_string())
-                            .and_then(|runtime| {
-                                runtime
-                                    .block_on(result)
-                                    .map_err(|_| "Category request was cancelled".to_owned())
-                            })
-                            .and_then(|response| response);
-                        match response {
-                            Ok(categories) => {
-                                let rows = categories
-                                    .into_iter()
-                                    .map(|(id, title)| CategoryItem {
-                                        id: id.into(),
-                                        title: title.into(),
-                                        hidden: false,
-                                    })
-                                    .collect::<Vec<_>>();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(window) = weak.upgrade() {
-                                        window.set_live_categories(rows.as_slice().into());
-                                        window.set_status("Live TV categories loaded.".into());
-                                    }
-                                });
-                            }
-                            Err(error) => {
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(window) = weak.upgrade() {
-                                        window.set_status(
-                                            format!("Could not load Live TV categories: {error}")
-                                                .into(),
-                                        );
-                                    }
-                                });
-                            }
-                        }
-                    });
-                }
-            }
         }
     });
     let weak = window.as_weak();
@@ -889,6 +880,9 @@ fn main() -> Result<(), slint::PlatformError> {
         std::sync::Arc::new(std::sync::Mutex::new(iptv_providers::stalker::Kind::Live));
     let selected_catalog_category = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let nav_kind = selected_kind.clone();
+    let nav_artwork = artwork_cache.clone();
+    let nav_settings = portal_path.clone();
+    let nav_home_generation = home_artwork_generation.clone();
     window.on_navigate(move |page| {
         if page == "Settings" {
             if let (Some(profile), Some(store)) = (
@@ -897,11 +891,12 @@ fn main() -> Result<(), slint::PlatformError> {
             ) {
                 let profile_state = nav_profile.clone();
                 let weak = weak.clone();
+                let scope = profile_scope::Scope::capture();
                 std::thread::spawn(move || {
                     let result = tokio::runtime::Runtime::new().map_err(|error| error.to_string()).and_then(|runtime| {
                         runtime.block_on(store.run(move |db| db.preference(profile, "autoplay").map(|value| value.as_deref() == Some("true")).map_err(|error| error.to_string())))
                     });
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if profile_state.lock().ok().and_then(|value| *value) != Some(profile) { return; }
                         if let Some(window) = weak.upgrade() {
                             match result {
@@ -914,50 +909,16 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
         if page == "Home" {
+            if let Some(window) = weak.upgrade() {
+                window.set_active_screen("Home".into());
+            }
             let Some(profile) = nav_profile.lock().ok().and_then(|value| *value) else {
-                if let Some(window) = weak.upgrade() {
-                    window.set_status("Configure or connect to a portal to load Continue Watching.".into());
-                }
                 return;
             };
-            let Some(store) = nav_store.clone() else { return; };
-            let profile_state = nav_profile.clone();
-            let weak = weak.clone();
-            std::thread::spawn(move || {
-                let result = tokio::runtime::Runtime::new().map_err(|error| error.to_string()).and_then(|runtime| {
-                    runtime.block_on(store.run(move |db| {
-                        let mut entries = db.personal_items(profile, iptv_library::PersonalView::Resume, 20).map_err(|error| error.to_string())?;
-                        entries.extend(db.personal_items(profile, iptv_library::PersonalView::ContinueSeries, 20).map_err(|error| error.to_string())?);
-                        entries.sort_by_key(|item| std::cmp::Reverse(item.last_played));
-                        entries.truncate(20);
-                        Ok::<_, String>(entries.into_iter().map(|item| {
-                            let episode = item.episode.as_ref();
-                            let episode_label = episode.map(|(_, _, _, number)| number.as_deref().map(|n| format!("Episode {n}")).unwrap_or_else(|| "Next episode".into()));
-                            let progress = if item.entry.position > 0 { format!("Resume at {} min", item.entry.position / 60) } else { "Start watching".into() };
-                            let subtitle = episode_label.map_or(progress.clone(), |label| format!("{label} · {progress}"));
-                            let (artwork_kind, artwork_id) = episode.map(|(series, _, _, _)| ("series".to_owned(), series.clone())).unwrap_or((item.entry.item.kind.clone(), item.entry.item.id.clone()));
-                            (item.entry.item.id, item.entry.item.kind, item.entry.item.title, subtitle, artwork_kind, artwork_id)
-                        }).collect::<Vec<_>>())
-                    }))
-                });
-                let _ = slint::invoke_from_event_loop(move || {
-                    if profile_state.lock().ok().and_then(|value| *value) != Some(profile) { return; }
-                    if let Some(window) = weak.upgrade() {
-                        match result {
-                            Ok(rows) => {
-                                let rows = rows.into_iter().map(|(id, kind, title, subtitle, artwork_kind, artwork_id)| HomeRow {
-                                    id: id.into(), kind: kind.into(), title: title.into(), subtitle: subtitle.into(),
-                                    artwork_kind: artwork_kind.into(), artwork_id: artwork_id.into(), artwork: slint::Image::default(),
-                                }).collect::<Vec<_>>();
-                                window.set_home_items(rows.as_slice().into());
-                                window.set_active_screen("Home".into());
-                                window.set_status("Showing cached Continue Watching.".into());
-                            }
-                            Err(error) => window.set_status(format!("Could not load Continue Watching: {error}").into()),
-                        }
-                    }
-                });
-            });
+            if let Some(store) = nav_store.clone() {
+                load_home(store, profile, nav_profile.clone(), nav_artwork.clone(),
+                    nav_settings.clone(), nav_home_generation.clone(), weak.clone());
+            }
             return;
         }
         if page == "Profiles" {
@@ -971,6 +932,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
             let weak = weak.clone();
+            let scope = profile_scope::Scope::capture();
             std::thread::spawn(move || {
                 let result = tokio::runtime::Runtime::new()
                     .map_err(|e| e.to_string())
@@ -988,7 +950,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 title: profile.name.into(),
                             })
                             .collect::<Vec<_>>();
-                        let _ = slint::invoke_from_event_loop(move || {
+                        let _ = scope.post(move || {
                             if let Some(window) = weak.upgrade() {
                                 window.set_profiles(rows.as_slice().into());
                                 window.set_active_screen("Profiles".into());
@@ -997,7 +959,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         });
                     }
                     Err(error) => {
-                        let _ = slint::invoke_from_event_loop(move || {
+                        let _ = scope.post(move || {
                             if let Some(window) = weak.upgrade() {
                                 window
                                     .set_status(format!("Could not load profiles: {error}").into());
@@ -1020,6 +982,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
             let weak = weak.clone();
+            let scope = profile_scope::Scope::capture();
             std::thread::spawn(move || {
                 let result = tokio::runtime::Runtime::new()
                     .map_err(|error| error.to_string())
@@ -1037,7 +1000,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 title: collection.name.into(),
                             })
                             .collect::<Vec<_>>();
-                        let _ = slint::invoke_from_event_loop(move || {
+                        let _ = scope.post(move || {
                             if let Some(window) = weak.upgrade() {
                                 window.set_collections(rows.as_slice().into());
                                 window.set_active_screen("Collections".into());
@@ -1046,7 +1009,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         });
                     }
                     Err(error) => {
-                        let _ = slint::invoke_from_event_loop(move || {
+                        let _ = scope.post(move || {
                             if let Some(window) = weak.upgrade() {
                                 window.set_status(
                                     format!("Could not load collections: {error}").into(),
@@ -1071,6 +1034,7 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             let history = page == "Watch History";
             let weak = weak.clone();
+            let scope = profile_scope::Scope::capture();
             std::thread::spawn(move || {
                 let result = tokio::runtime::Runtime::new()
                     .map_err(|error| error.to_string())
@@ -1113,7 +1077,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 watched: item.entry.watched,
                             })
                             .collect::<Vec<_>>();
-                        let _ = slint::invoke_from_event_loop(move || {
+                        let _ = scope.post(move || {
                             if let Some(window) = weak.upgrade() {
                                 window.set_personal_items(media_rows(&rows).as_slice().into());
                                 window.set_active_screen(if history {
@@ -1126,7 +1090,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         });
                     }
                     Err(error) => {
-                        let _ = slint::invoke_from_event_loop(move || {
+                        let _ = scope.post(move || {
                             if let Some(window) = weak.upgrade() {
                                 window.set_status(
                                     format!("Could not load profile library: {error}").into(),
@@ -1156,6 +1120,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         let cached_kind = iptv_core::kind_name(kind).to_owned();
                         let weak = weak.clone();
                         let target_page = page.clone();
+                        let scope = profile_scope::Scope::capture();
                         std::thread::spawn(move || {
                             let result = tokio::runtime::Runtime::new()
                                 .map_err(|error| error.to_string())
@@ -1174,7 +1139,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                         hidden: category.hidden,
                                     })
                                     .collect::<Vec<_>>();
-                                let _ = slint::invoke_from_event_loop(move || {
+                                let _ = scope.post(move || {
                                     if let Some(window) = weak.upgrade() {
                                         window.set_live_categories(rows.as_slice().into());
                                         window.set_active_screen(target_page);
@@ -1203,6 +1168,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     let is_category_management = page == "Categories";
                     let page_for_cache = page.clone();
                     let page_for_result = page.clone();
+                    let scope = profile_scope::Scope::capture();
                     std::thread::spawn(move || {
                         let result = tokio::runtime::Runtime::new()
                             .map_err(|error| error.to_string())
@@ -1226,7 +1192,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                         .collect::<Vec<_>>();
                                     let weak = weak.clone();
                                     let page = page_for_cache.clone();
-                                    let _ = slint::invoke_from_event_loop(move || {
+                                    let _ = scope.post(move || {
                                         if let Some(window) = weak.upgrade() {
                                             if window.get_active_screen() == page {
                                                 window.set_live_categories(cached.as_slice().into());
@@ -1290,7 +1256,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                         })
                                         .collect::<Vec<_>>()
                                 };
-                                let _ = slint::invoke_from_event_loop(move || {
+                                let _ = scope.post(move || {
                                     if let Some(window) = weak.upgrade() {
                                         if window.get_active_screen() == page_for_result {
                                             window.set_live_categories(rows.as_slice().into());
@@ -1303,7 +1269,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 });
                             }
                             Err(error) => {
-                                let _ = slint::invoke_from_event_loop(move || {
+                                let _ = scope.post(move || {
                                     if let Some(window) = weak.upgrade() {
                                         if window.get_active_screen() == page_for_result {
                                             window.set_status(
@@ -1329,6 +1295,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     let profile_state = nav_profile.clone();
                     let page_state = page.clone();
                     let weak = weak.clone();
+                    let scope = profile_scope::Scope::capture();
                     std::thread::spawn(move || {
                         let result = tokio::runtime::Runtime::new()
                             .map_err(|error| error.to_string())
@@ -1337,7 +1304,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                     .map(saved_catalog_sort)
                                     .map_err(|error| error.to_string())
                             })));
-                        let _ = slint::invoke_from_event_loop(move || {
+                        let _ = scope.post(move || {
                             if profile_state.lock().ok().and_then(|value| *value) != Some(profile) { return; }
                             if let Some(window) = weak.upgrade() {
                                 if window.get_active_screen() == page_state {
@@ -1362,6 +1329,7 @@ fn main() -> Result<(), slint::PlatformError> {
         };
         let profile_state = autoplay_profile.clone();
         let weak = autoplay_window.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|error| error.to_string())
@@ -1375,7 +1343,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         .map_err(|error| error.to_string())
                     }))
                 });
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if profile_state.lock().ok().and_then(|value| *value) != Some(profile) {
                     return;
                 }
@@ -1413,6 +1381,7 @@ fn main() -> Result<(), slint::PlatformError> {
             .lock()
             .map(|value| value.clone())
             .unwrap_or_default();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|error| error.to_string())
@@ -1422,7 +1391,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .map_err(|error| error.to_string())
                     }))
                 });
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if profile_state.lock().ok().and_then(|value| *value) != Some(profile) {
                     return;
                 }
@@ -1457,6 +1426,7 @@ fn main() -> Result<(), slint::PlatformError> {
         };
         let name = name.to_string();
         let weak = collection_window.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|error| error.to_string())
@@ -1468,7 +1438,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 });
             match result {
                 Ok(_) => {
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_collection_name("".into());
                             window.invoke_navigate("Collections".into());
@@ -1477,7 +1447,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
                 Err(error) => {
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window
                                 .set_status(format!("Could not create collection: {error}").into());
@@ -1490,7 +1460,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let open_store = store.clone();
     let open_profile = active_profile.clone();
     let open_window = window.as_weak();
-    let active_collection = std::sync::Arc::new(std::sync::Mutex::new(None::<i64>));
+
     let active_collection_for_open = active_collection.clone();
     window.on_open_collection(move |id| {
         let profile = open_profile.lock().ok().and_then(|value| *value);
@@ -1503,6 +1473,7 @@ fn main() -> Result<(), slint::PlatformError> {
             return;
         };
         let weak = open_window.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|error| error.to_string())
@@ -1524,7 +1495,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             watched: item.entry.watched,
                         })
                         .collect::<Vec<_>>();
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_personal_items(media_rows(&rows).as_slice().into());
                             window.set_collection_title(id.to_string().into());
@@ -1534,7 +1505,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
                 Err(error) => {
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_status(format!("Could not open collection: {error}").into());
                         }
@@ -1560,6 +1531,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let kind = kind.to_string();
         let id = id.to_string();
         let weak = remove_window.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|e| e.to_string())
@@ -1578,7 +1550,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 });
             match result {
                 Ok(rows) => {
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_personal_items(media_rows(&rows).as_slice().into());
                             window.set_status("Item removed from collection.".into());
@@ -1586,7 +1558,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
                 Err(error) => {
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_status(
                                 format!("Could not remove collection item: {error}").into(),
@@ -1614,6 +1586,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let kind = kind.to_string();
         let id = id.to_string();
         let weak = move_window.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|e| e.to_string())
@@ -1632,7 +1605,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 });
             match result {
                 Ok(rows) => {
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_personal_items(media_rows(&rows).as_slice().into());
                             window.set_status("Collection order updated.".into());
@@ -1640,7 +1613,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
                 Err(error) => {
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_status(
                                 format!("Could not reorder collection item: {error}").into(),
@@ -1671,6 +1644,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let kind = kind.to_string();
         let id = id.to_string();
         let weak = add_window.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|e| e.to_string())
@@ -1680,7 +1654,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .map_err(|e| e.to_string())
                     }))
                 });
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if let Some(window) = weak.upgrade() {
                     window.set_status(match result {
                         Ok(()) => "Added item to collection.".into(),
@@ -1693,6 +1667,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let settings_path = portal_path.clone();
     let editor = window.as_weak();
     window.on_configure_portal(move || {
+        if editor.upgrade().is_some_and(|window| window.get_connection_pending() || window.get_profile_busy()) { return; }
         let settings = match iptv_core::portal_settings::PortalSettings::load(&settings_path) {
             Ok(Some(settings)) => settings,
             Ok(None) => iptv_core::portal_settings::PortalSettings::default(),
@@ -1721,6 +1696,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let save_window = window.as_weak();
     window.on_save_portal(
         move |endpoint, mac, profile, serial, device_id, device_id2| {
+            if save_window.upgrade().is_some_and(|window| window.get_connection_pending() || window.get_profile_busy()) { return; }
             let mut settings = match iptv_core::portal_settings::PortalSettings::load(&save_path) {
                 Ok(Some(settings)) => settings,
                 Ok(None) => iptv_core::portal_settings::PortalSettings::default(),
@@ -1739,12 +1715,17 @@ fn main() -> Result<(), slint::PlatformError> {
             settings.serial = serial.to_string();
             settings.device_id = device_id.to_string();
             settings.device_id2 = device_id2.to_string();
+            if let Err(error) = settings.config().map_err(|error| error.to_string()).and_then(|config| config.portal_endpoint().map_err(|error| error.to_string())) {
+                if let Some(window) = save_window.upgrade() {
+                    window.set_status(format!("Invalid portal settings: {error}").into());
+                }
+                return;
+            }
             match settings.save(&save_path) {
                 Ok(()) => {
                     if let Some(window) = save_window.upgrade() {
                         window.set_portal_editor_open(false);
-                        window.set_status("Portal settings saved securely.".into());
-                    }
+                        window.invoke_connect_portal();
                 }
                 Err(error) => {
                     if let Some(window) = save_window.upgrade() {
@@ -1759,6 +1740,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let create_profile_account = active_account.clone();
     let create_profile_window = window.as_weak();
     window.on_create_profile(move |name| {
+        if create_profile_window.upgrade().is_none_or(|window| window.get_connection_pending() || window.get_profile_busy()) { return; }
         if name.trim().is_empty() {
             if let Some(window) = create_profile_window.upgrade() {
                 window.set_status("Profile name cannot be empty.".into());
@@ -1777,6 +1759,8 @@ fn main() -> Result<(), slint::PlatformError> {
         };
         let name = name.to_string();
         let weak = create_profile_window.clone();
+        if let Some(window) = create_profile_window.upgrade() { window.set_profile_busy(true); }
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|e| e.to_string())
@@ -1787,8 +1771,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 });
             match result {
                 Ok(_) => {
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = weak.upgrade() {
+                        window.set_profile_busy(false);
                             window.set_profile_name("".into());
                             window.invoke_navigate("Profiles".into());
                             window.set_status("Profile created.".into());
@@ -1796,8 +1781,9 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
                 Err(error) => {
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = weak.upgrade() {
+                        window.set_profile_busy(false);
                             window.set_status(format!("Could not create profile: {error}").into());
                         }
                     });
@@ -1806,84 +1792,48 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     });
     let switch_path = portal_path.clone();
-    let switch_portal = portal.clone();
     let switch_window = window.as_weak();
     let player_for_switch = player.clone();
     let switch_account_state = active_account.clone();
     let switch_profile_state = active_profile.clone();
-    let switch_connection_state = connection_ready.clone();
+    let reset_for_switch = reset_scope.clone();
     window.on_switch_profile(move |id, name| {
-        if let Some(player) = &player_for_switch {
-            player.stop();
-        }
-        let Ok(profile) = id.parse::<i64>() else {
-            return;
-        };
-        let mut settings = match iptv_core::portal_settings::PortalSettings::load(&switch_path) {
-            Ok(Some(settings)) => settings,
-            Ok(None) => {
-                if let Some(window) = switch_window.upgrade() {
-                    window.set_status("Portal settings are missing.".into());
-                }
-                return;
-            }
-            Err(error) => {
-                if let Some(window) = switch_window.upgrade() {
-                    window.set_status(format!("Could not load portal settings: {error}").into());
-                }
-                return;
-            }
-        };
-        let config = match settings.config() {
-            Ok(config) => config,
-            Err(error) => {
-                if let Some(window) = switch_window.upgrade() {
-                    window.set_status(format!("Invalid portal settings: {error}").into());
-                }
-                return;
-            }
-        };
-        let account = match config.portal_endpoint() {
-            Ok(endpoint) => iptv_library::portal_account_key(endpoint.as_str(), &config.mac),
-            Err(error) => {
-                if let Some(window) = switch_window.upgrade() {
-                    window.set_status(format!("Invalid portal endpoint: {error}").into());
-                }
-                return;
-            }
-        };
-        settings.profile = name.to_string();
-        if let Err(error) = settings.save(&switch_path) {
-            if let Some(window) = switch_window.upgrade() {
-                window.set_status(format!("Could not save selected profile: {error}").into());
-            }
+        let Some(window) = switch_window.upgrade() else { return; };
+        if window.get_connection_pending() || window.get_profile_busy() { return; }
+        let Ok(profile) = id.parse::<i64>() else { return; };
+        if switch_profile_state.lock().ok().and_then(|value| *value) == Some(profile) {
+            window.invoke_navigate("Home".into());
             return;
         }
-        match switch_portal.send(iptv_core::Command::Connect {
-            config,
-            account: account.clone(),
-            profile,
-        }) {
-            Ok(()) => {
-                if let Ok(mut current) = switch_account_state.lock() {
-                    *current = Some(account);
-                }
-                if let Ok(mut current) = switch_profile_state.lock() {
-                    *current = Some(profile);
-                }
-                switch_connection_state.store(false, std::sync::atomic::Ordering::Release);
-                if let Some(window) = switch_window.upgrade() {
-                    window.set_active_profile_name(name);
-                    window.set_active_profile_id(profile.to_string().into());
-                    window.set_status("Switching profile…".into());
-                }
-            }
-            Err(_) => {
-                if let Some(window) = switch_window.upgrade() {
-                    window.set_status("Portal worker is unavailable.".into());
-                }
-            }
+        // Only accept a row from the currently displayed account's profile list.
+        if !window.get_profiles().iter().any(|row| row.id == id && row.title == name) {
+            return;
         }
+        let result = (|| {
+            let mut settings = iptv_core::portal_settings::PortalSettings::load(&switch_path)?
+                .ok_or("Portal settings are missing.")?;
+            let config = settings.config().map_err(|error| error.to_string())?;
+            let endpoint = config.portal_endpoint().map_err(|error| error.to_string())?;
+            let account = iptv_library::portal_account_key(endpoint.as_str(), &config.mac);
+            if switch_account_state.lock().ok().and_then(|value| value.clone()) != Some(account) {
+                return Err("Connect to the saved portal before switching profiles.".into());
+            }
+            settings.profile = name.to_string();
+            settings.save(&switch_path)
+        })();
+        if let Err(error) = result {
+            window.set_status(format!("Could not switch profile: {error}").into());
+            return;
+        }
+        if let Some(player) = &player_for_switch { player.stop(); }
+        reset_for_switch(&window);
+        if let Ok(mut current) = switch_profile_state.lock() { *current = Some(profile); }
+        window.set_active_profile_name(name);
+        window.set_active_profile_id(profile.to_string().into());
+        window.set_status("Profile switched.".into());
+        // The portal connection belongs to the account, not the local profile.
+        // Keep it (or the offline state) and reload the new profile immediately.
+        window.invoke_navigate("Home".into());
     });
     let rename_store = store.clone();
     let rename_account = active_account.clone();
@@ -1891,6 +1841,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let rename_path = portal_path.clone();
     let rename_window = window.as_weak();
     window.on_rename_profile(move |id, name| {
+        if rename_window.upgrade().is_none_or(|window| window.get_connection_pending() || window.get_profile_busy()) { return; }
         let Some(account) = rename_account.lock().ok().and_then(|value| value.clone()) else {
             return;
         };
@@ -1909,6 +1860,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let persisted_name = name.clone();
         let path = rename_path.clone();
         let weak = rename_window.clone();
+        if let Some(window) = rename_window.upgrade() { window.set_profile_busy(true); }
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let renamed = tokio::runtime::Runtime::new()
                 .map_err(|e| e.to_string())
@@ -1930,8 +1883,9 @@ fn main() -> Result<(), slint::PlatformError> {
             } else {
                 renamed
             };
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if let Some(window) = weak.upgrade() {
+                        window.set_profile_busy(false);
                     match result {
                         Ok(()) => {
                             if persist_active {
@@ -1961,6 +1915,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let delete_active = active_profile.clone();
     let delete_window = window.as_weak();
     window.on_delete_profile(move |id| {
+        if delete_window.upgrade().is_none_or(|window| window.get_connection_pending() || window.get_profile_busy()) { return; }
         let Some(account) = delete_account.lock().ok().and_then(|value| value.clone()) else {
             return;
         };
@@ -1972,6 +1927,8 @@ fn main() -> Result<(), slint::PlatformError> {
             return;
         };
         let weak = delete_window.clone();
+        if let Some(window) = delete_window.upgrade() { window.set_profile_busy(true); }
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|e| e.to_string())
@@ -1981,8 +1938,9 @@ fn main() -> Result<(), slint::PlatformError> {
                             .map_err(|e| e.to_string())
                     }))
                 });
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if let Some(window) = weak.upgrade() {
+                        window.set_profile_busy(false);
                     match result {
                         Ok(()) => {
                             window.invoke_navigate("Profiles".into());
@@ -2004,101 +1962,88 @@ fn main() -> Result<(), slint::PlatformError> {
     let account_for_connect = active_account.clone();
     let profile_for_connect = active_profile.clone();
     let connection_for_connect = connection_ready.clone();
+    let transfers_for_connect = transfers.clone();
+    let reset_for_connect = reset_scope.clone();
     window.on_connect_portal(move || {
-        connection_for_connect.store(false, std::sync::atomic::Ordering::Release);
-        if let Some(player) = &player_for_connect {
-            player.stop();
-        }
+        let Some(window) = status.upgrade() else { return; };
+        if window.get_connection_pending() || window.get_profile_busy() { return; }
         let result = (|| {
             let settings = iptv_core::portal_settings::PortalSettings::load(&path)?
                 .ok_or("Portal settings are not configured")?;
             let config = settings.config().map_err(|error| error.to_string())?;
-            let endpoint = config
-                .portal_endpoint()
-                .map_err(|error| error.to_string())?;
+            let endpoint = config.portal_endpoint().map_err(|error| error.to_string())?;
             let account = iptv_library::portal_account_key(endpoint.as_str(), &config.mac);
             let profile_name = if settings.profile.trim().is_empty() {
-                "Default"
+                "Default".to_owned()
             } else {
-                settings.profile.trim()
+                settings.profile.trim().to_owned()
             };
+            let account_label = endpoint.host_str().unwrap_or("Portal").to_owned();
             let store = store_for_connect.clone().ok_or("Library unavailable")?;
-            Ok::<_, String>((config, account, profile_name.to_owned(), store))
+            Ok::<_, String>((config, account, account_label, profile_name, store))
         })();
-        match result {
-            Ok((config, account, profile_name, store)) => {
-                if let Some(window) = status.upgrade() {
-                    window.set_status("Connecting to saved portal…".into());
-                }
-                let portal = portal_for_connect.clone();
-                let weak = status.clone();
-                let account_state = account_for_connect.clone();
-                let profile_state = profile_for_connect.clone();
-                std::thread::spawn(move || {
-                    let account_for_profile = account.clone();
-                    let runtime = tokio::runtime::Runtime::new();
-                    let result = runtime
-                        .map_err(|error| error.to_string())
-                        .and_then(|runtime| {
-                            runtime.block_on(
-                                store
-                                    .run(move |db| db.profile(&account_for_profile, &profile_name)),
-                            )
-                        });
-                    let message = match result {
-                        Ok(profile) => {
-                            if let Ok(mut current) = account_state.lock() {
-                                *current = Some(account.clone());
-                            }
-                            if let Ok(mut current) = profile_state.lock() {
-                                *current = Some(profile);
-                            }
-                            let profile_id = profile.to_string();
-                            let _ = slint::invoke_from_event_loop({
-                                let weak = weak.clone();
-                                move || {
-                                    if let Some(window) = weak.upgrade() {
-                                        window.set_active_profile_id(profile_id.into());
-                                    }
-                                }
-                            });
-                            portal
-                                .send(iptv_core::Command::Connect {
-                                    config,
-                                    account,
-                                    profile,
-                                })
-                                .map_err(|_| "Portal worker is unavailable".to_owned())
+        let (config, account, account_label, profile_name, store) = match result {
+            Ok(result) => result,
+            Err(error) => { window.set_status(error.into()); return; }
+        };
+        if let Some(player) = &player_for_connect { player.stop(); }
+        connection_for_connect.store(false, std::sync::atomic::Ordering::Release);
+        if let Some(transfers) = &transfers_for_connect { transfers.disconnected(); }
+        reset_for_connect(&window);
+        if let Ok(mut current) = account_for_connect.lock() { *current = None; }
+        if let Ok(mut current) = profile_for_connect.lock() { *current = None; }
+        window.set_active_profile_id("".into());
+        window.set_active_profile_name(profile_name.clone().into());
+        window.set_account_label(account_label.into());
+        window.set_connection_pending(true);
+        window.set_connection_label("Connecting…".into());
+        window.set_status("Opening cached profile…".into());
+        let portal = portal_for_connect.clone();
+        let weak = status.clone();
+        let account_state = account_for_connect.clone();
+        let profile_state = profile_for_connect.clone();
+        let scope = profile_scope::Scope::capture();
+        std::thread::spawn(move || {
+            let account_for_profile = account.clone();
+            let result = tokio::runtime::Runtime::new()
+                .map_err(|error| error.to_string())
+                .and_then(|runtime| runtime.block_on(
+                    store.run(move |db| db.profile(&account_for_profile, &profile_name))
+                ));
+            scope.post(move || {
+                let Some(window) = weak.upgrade() else { return; };
+                match result {
+                    Ok(profile) => {
+                        if let Ok(mut current) = account_state.lock() { *current = Some(account.clone()); }
+                        if let Ok(mut current) = profile_state.lock() { *current = Some(profile); }
+                        window.set_active_profile_id(profile.to_string().into());
+                        if window.get_active_screen() == "Home" { window.invoke_navigate("Home".into()); }
+                        if portal.send(iptv_core::Command::Connect { config, account, profile }).is_err() {
+                            window.set_connection_pending(false);
+                            window.set_connection_label("Offline".into());
+                            window.set_status("Portal worker is unavailable; cached library available.".into());
                         }
-                        Err(error) => Err(error),
-                    };
-                    if let Err(error) = message {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(window) = weak.upgrade() {
-                                window.set_status(error.into());
-                            }
-                        });
                     }
-                });
-            }
-            Err(error) => {
-                if let Some(window) = status.upgrade() {
-                    window.set_status(error.into());
+                    Err(error) => {
+                        window.set_connection_pending(false);
+                        window.set_connection_label("Offline".into());
+                        window.set_status(error.into());
+                    }
                 }
-            }
-        }
+            });
+        });
     });
     let portal_for_items = portal.clone();
     let account_for_items = active_account.clone();
     let profile_for_items = active_profile.clone();
     let kind_for_items = selected_kind.clone();
     let connection_for_items = connection_ready.clone();
-    let item_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+
     let items_window = window.as_weak();
     let item_store = store.clone();
-    let visible_rows = std::sync::Arc::new(std::sync::Mutex::new(Vec::<CatalogRow>::new()));
-    let search_rows = std::sync::Arc::new(std::sync::Mutex::new(Vec::<CatalogRow>::new()));
-    let catalog_filter = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+
+
+
     let catalog_filter_for_load = catalog_filter.clone();
     let catalog_filter_for_mutations = catalog_filter.clone();
     let filter_catalog_state = catalog_filter.clone();
@@ -2178,6 +2123,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let generation_state = request_generation.clone();
         let seen = request_seen.clone();
         let lru = request_lru.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let display_id = id.clone();
             let display_kind = kind.clone();
@@ -2233,7 +2179,7 @@ fn main() -> Result<(), slint::PlatformError> {
             {
                 return;
             }
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if profile_state.lock().ok().and_then(|value| *value) != Some(profile)
                     || generation_state.load(std::sync::atomic::Ordering::Acquire) != generation
                     || account_state
@@ -2328,6 +2274,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let portal = series_portal.clone();
         let weak = open_series_window.clone();
         let sync_series_id = series_id.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|error| error.to_string())
@@ -2399,7 +2346,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         Ok::<_, String>((rows, next_id, seasons, sync_warning))
                     })
                 });
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if generation_state.load(std::sync::atomic::Ordering::Acquire) != generation
                     || profile_state.lock().ok().and_then(|profile| *profile) != Some(profile)
                 {
@@ -2481,6 +2428,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let series_id = series_id.to_string();
         let weak = mark_series_window.clone();
         let profile_state = mark_series_profile.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|error| error.to_string())
@@ -2490,7 +2438,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .map_err(|error| error.to_string())
                     }))
                 });
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if let Some(window) = weak.upgrade() {
                     if profile_state.lock().ok().and_then(|profile| *profile) != Some(profile) {
                         return;
@@ -2535,6 +2483,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let profile_state = mark_scope_profile.clone();
         let account_state = mark_scope_account.clone();
         let weak = mark_scope_window.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let profile_state_for_ui = profile_state.clone();
             let account_state_for_ui = account_state.clone();
@@ -2597,7 +2546,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 .await
                         })
                     });
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if profile_state_for_ui.lock().ok().and_then(|value| *value) != Some(profile)
                     || account_state_for_ui
                         .lock()
@@ -2714,6 +2663,7 @@ fn main() -> Result<(), slint::PlatformError> {
             window.set_details_text("Loading available metadata…".into());
             window.invoke_preview_media(kind.clone().into(), id.clone().into());
         }
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|error| error.to_string())
@@ -2739,7 +2689,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .map_err(|_| "Metadata request was cancelled".to_owned())?
                     })
                 });
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if generation_state.load(std::sync::atomic::Ordering::Acquire) != generation
                     || profile_state.lock().ok().and_then(|value| *value) != Some(profile)
                     || account_state.lock().ok().and_then(|value| value.clone()) != account
@@ -2814,6 +2764,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let portal = portal_for_items.clone();
         let visible_rows = visible_rows_for_load.clone();
         let filter_for_request = catalog_filter_for_load.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|error| error.to_string())
@@ -2846,7 +2797,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         return Ok(());
                     }
                     if let Ok(mut visible) = visible_rows.lock() {
-                        *visible = cached_rows.clone();
+                        if scope.is_current() { *visible = cached_rows.clone(); }
                     }
                     let cached_weak = weak.clone();
                     let cached_status = if online {
@@ -2856,7 +2807,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     };
                     let cached_display = cached_rows.clone();
                     let display_filter = filter_for_request.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = cached_weak.upgrade() {
                             let filter = display_filter.lock().map(|filter| filter.clone()).unwrap_or_default();
                             let displayed = filter_media_rows(&cached_display, &filter);
@@ -2864,6 +2815,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             window.set_status(cached_status.into());
                         }
                     });
+                    if !online || !scope.is_current() { return Ok(()); }
                     if everything || favorites_only {
                         let sync_store = store.clone();
                         let sync_portal = portal.clone();
@@ -2881,7 +2833,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 let weak = progress_window.clone();
                                 let still_current = progress_generation.load(std::sync::atomic::Ordering::Acquire) == generation;
                                 if still_current {
-                                    let _ = slint::invoke_from_event_loop(move || {
+                                    let _ = scope.post(move || {
                                         if let Some(window) = weak.upgrade() {
                                             window.set_status(format!("Syncing categories: {}/{} ({} failed)…", progress.processed, progress.total, progress.failed).into());
                                         }
@@ -2912,12 +2864,12 @@ fn main() -> Result<(), slint::PlatformError> {
                             return Ok(());
                         }
                         if let Ok(mut visible) = visible_rows.lock() {
-                            *visible = rows.clone();
+                            if scope.is_current() { *visible = rows.clone(); }
                         }
                         let refreshed_weak = weak.clone();
                         let refreshed_status = if favorites_only { "Favorites refreshed." } else { "Everything refreshed." };
                         let display_filter = filter_for_request.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
+                        let _ = scope.post(move || {
                             if let Some(window) = refreshed_weak.upgrade() {
                                 let filter = display_filter.lock().map(|filter| filter.clone()).unwrap_or_default();
                                 let displayed = filter_media_rows(&rows, &filter);
@@ -2982,11 +2934,11 @@ fn main() -> Result<(), slint::PlatformError> {
                         return Ok(());
                     }
                     if let Ok(mut visible) = visible_rows.lock() {
-                        *visible = rows.clone();
+                        if scope.is_current() { *visible = rows.clone(); }
                     }
                     let refreshed_weak = weak.clone();
                     let display_filter = filter_for_request.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = refreshed_weak.upgrade() {
                             let filter = display_filter.lock().map(|filter| filter.clone()).unwrap_or_default();
                             let displayed = filter_media_rows(&rows, &filter);
@@ -2998,7 +2950,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }));
             if let Err(error) = result {
                 if current_generation.load(std::sync::atomic::Ordering::Acquire) == generation {
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_status(format!("Could not refresh category; cached titles remain available: {error}").into());
                         }
@@ -3029,6 +2981,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let display_filter = favorite_filter.clone();
         let weak = action_window.clone();
         let profile_state = action_profile.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|error| error.to_string())
@@ -3044,6 +2997,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let favorite = result.ok();
             if let Some(favorite) = favorite {
                 if let Ok(mut rows) = favorite_rows.lock() {
+                    if !scope.is_current() { return; }
                     if let Some(row) = rows
                         .iter_mut()
                         .find(|row| row.id == row_id && row.kind == row_kind)
@@ -3052,6 +3006,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
                 if let Ok(mut rows) = favorite_search_rows.lock() {
+                    if !scope.is_current() { return; }
                     if let Some(row) = rows
                         .iter_mut()
                         .find(|row| row.id == row_id && row.kind == row_kind)
@@ -3071,7 +3026,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let episode_id = row_id.clone();
             let episode_kind = row_kind.clone();
             let display_filter = display_filter.clone();
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if let Some(window) = weak.upgrade() {
                     let filter = display_filter
                         .lock()
@@ -3125,6 +3080,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let display_filter = watched_filter.clone();
         let weak = watched_window.clone();
         let profile_state = watched_profile.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|error| error.to_string())
@@ -3139,6 +3095,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             if result.is_ok() {
                 if let Ok(mut rows) = watched_rows.lock() {
+                    if !scope.is_current() { return; }
                     if let Some(row) = rows
                         .iter_mut()
                         .find(|row| row.id == row_id && row.kind == row_kind)
@@ -3147,6 +3104,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
                 if let Ok(mut rows) = watched_search_rows.lock() {
+                    if !scope.is_current() { return; }
                     if let Some(row) = rows
                         .iter_mut()
                         .find(|row| row.id == row_id && row.kind == row_kind)
@@ -3166,7 +3124,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let episode_id = row_id.clone();
             let episode_kind = row_kind.clone();
             let display_filter = display_filter.clone();
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if let Some(window) = weak.upgrade() {
                     let filter = display_filter
                         .lock()
@@ -3226,6 +3184,7 @@ fn main() -> Result<(), slint::PlatformError> {
         };
         let category = category_id.to_string();
         let weak = category_toggle_window.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|error| error.to_string())
@@ -3235,7 +3194,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .map_err(|error| error.to_string())
                     }))
                 });
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if let Some(window) = weak.upgrade() {
                     match result {
                         Ok(()) => {
@@ -3285,6 +3244,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let profile_state = search_profile.clone();
         let weak = search_window.clone();
         let search_rows_for_load = search_rows_for_load.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|error| error.to_string())
@@ -3332,11 +3292,11 @@ fn main() -> Result<(), slint::PlatformError> {
                     let coverage_label =
                         search_coverage_label(total_categories, complete_categories);
                     if let Ok(mut current) = search_rows_for_load.lock() {
-                        *current = rows.clone();
+                        if scope.is_current() { *current = rows.clone(); }
                     }
                     let latest_generation = current_generation.clone();
                     let latest_profile = profile_state.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if latest_generation.load(std::sync::atomic::Ordering::Acquire)
                             == generation
                             && latest_profile.lock().ok().and_then(|value| *value) == Some(profile)
@@ -3359,7 +3319,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                     let failed_generation = current_generation.clone();
                     let failed_profile = profile_state.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if failed_generation.load(std::sync::atomic::Ordering::Acquire)
                             == generation
                             && failed_profile.lock().ok().and_then(|value| *value) == Some(profile)
@@ -3397,6 +3357,7 @@ fn main() -> Result<(), slint::PlatformError> {
             window.set_artwork_preview(slint::Image::default());
             window.set_artwork_preview_title("Loading artwork…".into());
         }
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|error| error.to_string())
@@ -3434,7 +3395,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         Ok::<_, String>((entry.item.title, pixels))
                     })
                 });
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if current_generation.load(std::sync::atomic::Ordering::Acquire) != generation {
                     return;
                 }
@@ -3481,6 +3442,7 @@ fn main() -> Result<(), slint::PlatformError> {
             return;
         };
         let weak = transfer_window.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|e| e.to_string())
@@ -3488,7 +3450,7 @@ fn main() -> Result<(), slint::PlatformError> {
             match result {
                 Ok(items) => {
                     let rows = transfer_rows(items);
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_transfers(rows.as_slice().into());
                             window.set_active_screen("Downloads/Recordings".into());
@@ -3497,7 +3459,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
                 Err(error) => {
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_status(format!("Could not load transfers: {error}").into());
                         }
@@ -3571,6 +3533,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let id = id.to_string();
         let title = title.to_string();
         let weak = enqueue_window.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|e| e.to_string())
@@ -3648,7 +3611,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .await
                     })
                 });
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = scope.post(move || {
                 if let Some(window) = weak.upgrade() {
                     window.set_status(match result {
                         Ok(_) => "Added to transfer queue.".into(),
@@ -3678,6 +3641,7 @@ fn main() -> Result<(), slint::PlatformError> {
         };
         let action = action.to_string();
         let weak = action_window.clone();
+        let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
             let result = tokio::runtime::Runtime::new()
                 .map_err(|e| e.to_string())
@@ -3695,7 +3659,7 @@ fn main() -> Result<(), slint::PlatformError> {
             match result {
                 Ok(items) => {
                     let rows = transfer_rows(items);
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_transfers(rows.as_slice().into());
                             window.set_status("Transfer queue updated.".into());
@@ -3703,7 +3667,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
                 Err(error) => {
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_status(format!("Transfer action failed: {error}").into());
                         }

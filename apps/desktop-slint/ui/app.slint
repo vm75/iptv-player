@@ -224,6 +224,10 @@ export component AppWindow inherits Window {
     in-out property <string> profile-name: "";
     in-out property <string> active-profile-name: "Default";
     in-out property <string> active-profile-id: "";
+    in-out property <string> account-label: "No portal";
+    in-out property <string> connection-label: "Offline";
+    in-out property <bool> connection-pending: false;
+    in-out property <bool> profile-busy: false;
     in-out property <bool> delete-profile-confirm-open: false;
     in-out property <string> delete-profile-id: "";
     in-out property <bool> remove-transfer-confirm-open: false;
@@ -316,7 +320,7 @@ export component AppWindow inherits Window {
         HorizontalLayout {
         spacing: 0px;
         Rectangle {
-            width: 216px;
+            width: root.width < 1000px ? 184px : 216px;
             background: #17171c;
             VerticalLayout {
                 padding-top: 18px;
@@ -325,7 +329,9 @@ export component AppWindow inherits Window {
                 padding-right: 14px;
                 spacing: 7px;
                 Text { text: "STALKER"; color: #92919b; font-size: 11px; }
-                Button { text: root.active-profile-name + "  ▾"; horizontal-stretch: 1; clicked => { root.navigate("Profiles"); } }
+                Button { text: root.active-profile-name + "  ▾"; horizontal-stretch: 1; clicked => { if !root.connection-pending { root.navigate("Profiles"); } } }
+                Text { text: root.account-label; color: #aaa8b3; font-size: 12px; overflow: elide; }
+                Text { text: root.connection-label; color: #aaa8b3; font-size: 11px; }
                 ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
@@ -354,7 +360,7 @@ export component AppWindow inherits Window {
                 Text { text: root.active-screen; color: #f0eff4; font-size: 26px; vertical-alignment: center; }
                 Rectangle { horizontal-stretch: 1; }
                 Button { text: "Portal settings"; clicked => { root.configure-portal(); } }
-                Button { text: "Connect"; primary: true; clicked => { root.connect-portal(); } }
+                Button { text: root.connection-pending ? "Connecting…" : "Connect"; primary: true; enabled: !root.connection-pending && !root.profile-busy; clicked => { root.connect-portal(); } }
             }
             if root.active-screen == "Downloads/Recordings": Button { text: "Refresh queue"; clicked => { root.load-transfers(); } }
             Text { text: root.status; color: #aaa8b3; }
@@ -402,7 +408,7 @@ export component AppWindow inherits Window {
             }
             if root.active-screen == "Profiles": HorizontalLayout {
                 LineEdit { text <=> root.profile-name; accepted => { root.create-profile(root.profile-name); } }
-                Button { text: "Create profile"; clicked => { root.create-profile(root.profile-name); } }
+                Button { text: "Create profile"; enabled: !root.connection-pending && !root.profile-busy; clicked => { root.create-profile(root.profile-name); } }
             }
             if root.active-screen == "Settings": HorizontalLayout {
                 Text { text: "Automatically play the next episode"; color: #d7d5de; vertical-alignment: center; }
@@ -547,9 +553,9 @@ export component AppWindow inherits Window {
                     }
                     if root.active-screen == "Profiles": ListView {
                         for profile in root.profiles: HorizontalLayout {
-                            Button { text: profile.title; clicked => { root.switch-profile(profile.id, profile.title); } }
-                            Button { text: "Rename"; clicked => { root.rename-profile(profile.id, root.profile-name); } }
-                            if profile.id != root.active-profile-id: Button { text: "Delete"; clicked => { root.confirm-delete-profile(profile.id); } }
+                            Button { text: profile.title + (profile.id == root.active-profile-id ? " (active)" : ""); enabled: !root.connection-pending && !root.profile-busy; clicked => { root.switch-profile(profile.id, profile.title); } }
+                            Button { text: "Rename"; enabled: !root.connection-pending && !root.profile-busy; clicked => { root.rename-profile(profile.id, root.profile-name); } }
+                            if profile.id != root.active-profile-id: Button { text: "Delete"; enabled: !root.connection-pending && !root.profile-busy; clicked => { root.confirm-delete-profile(profile.id); } }
                         }
                     }
                     if root.active-screen == "Downloads/Recordings": ListView {

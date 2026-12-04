@@ -63,6 +63,15 @@ The current Slint package passes its build check and focused tests. The last ful
 
 The user confirmed that `LIBGL_ALWAYS_SOFTWARE=1 cargo run --locked -p iptv-desktop-slint` launches under WSLg. Startup now applies that default automatically when it detects WSL; the responsive dialog and shell polish compile, but have not been visually verified in this environment.
 
+## M7.1 implementation increment — local validation pending
+
+- Account/profile transitions clear the visible models and cached frontend rows and invalidate outstanding UI result generations.
+- Same-account profile switching preserves the existing portal connection or offline state, persists the selected name and reloads Continue Watching immediately.
+- Startup resolves the saved local profile and requests its cached Home before portal authentication completes. Home uses one artwork-aware loader for online and offline navigation.
+- Connection requests are serialized in the UI, and saved portal changes initiate an account transition. The sidebar identifies the portal host and connectivity state.
+- Offline Everything/Favorites does not attempt remote synchronization.
+- Added a generation regression test. Build, tests, approved mockup image inspection, display testing and live portal verification were not possible in the editing environment; do not count this increment as M7.1 acceptance. GTK is unchanged.
+
 ## Outstanding acceptance work
 
 - Run backend and workspace checks after future implementation changes.
