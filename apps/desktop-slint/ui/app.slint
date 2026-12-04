@@ -20,7 +20,9 @@ component SidebarLink inherits Rectangle {
     border-radius: 6px;
     background: selected ? #34283f : (hit.has-hover ? #232329 : transparent);
     Text {
-        x: 12px;
+        x: 10px;
+        width: parent.width - 14px;
+        overflow: elide;
         text: root.text;
         color: root.selected ? #e6c9ff : #c7c5ce;
         font-size: 14px;
@@ -36,6 +38,76 @@ component SidebarLink inherits Rectangle {
     }
     hit := TouchArea {
         clicked => { root.clicked(); }
+    }
+}
+
+component Sidebar inherits Rectangle {
+    in property <string> active-screen;
+    in property <string> active-profile-name;
+    in property <string> active-profile-id;
+    in property <string> account-label;
+    in property <string> connection-label;
+    in property <bool> busy;
+    in property <[ProfileRow]> profiles;
+    in-out property <bool> collapsed: false;
+    in-out property <bool> selector-open: false;
+    callback navigate(string);
+    callback configure-portal();
+    callback load-profiles();
+    callback switch-profile(string, string);
+    background: #17171c;
+    VerticalLayout {
+        padding-top: 12px;
+        padding-bottom: 12px;
+        padding-left: root.collapsed ? 6px : 14px;
+        padding-right: root.collapsed ? 6px : 14px;
+        spacing: 7px;
+        HorizontalLayout {
+            if !root.collapsed: Text { text: "STALKER"; color: #92919b; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
+            Button { text: root.collapsed ? "Expand" : "Collapse"; clicked => { root.collapsed = !root.collapsed; } }
+        }
+        Button {
+            text: root.collapsed ? "Profiles ▾" : root.active-profile-name + " ▾";
+            horizontal-stretch: 1;
+            enabled: !root.busy;
+            clicked => {
+                root.selector-open = !root.selector-open;
+                if root.selector-open { root.load-profiles(); }
+            }
+        }
+        if root.collapsed: Text { text: root.active-profile-name; color: #d7d5de; font-size: 12px; overflow: elide; }
+        if !root.collapsed: Text { text: root.account-label; color: #aaa8b3; font-size: 12px; overflow: elide; }
+        Text { text: root.connection-label; color: #aaa8b3; font-size: 11px; overflow: elide; }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 7px;
+                if root.selector-open: VerticalLayout {
+                    spacing: 4px;
+                    Text { text: "SWITCH PROFILE"; color: #aaa8b3; font-size: 10px; overflow: elide; }
+                    for profile in root.profiles: Button {
+                        text: profile.title + (profile.id == root.active-profile-id ? " ✓" : "");
+                        enabled: !root.busy;
+                        clicked => { root.switch-profile(profile.id, profile.title); }
+                    }
+                    Button { text: root.collapsed ? "Manage" : "Manage profiles"; clicked => { root.selector-open = false; root.navigate("Profiles"); } }
+                    Rectangle { height: 1px; background: #303038; }
+                }
+                Text { text: "LIBRARY"; color: #777680; font-size: 10px; }
+                Rectangle { height: 1px; background: #303038; }
+                for page in ["Home", "Live TV", "Movies", "TV Series", "Search", "Favorites", "Watch History", "Collections", "Downloads/Recordings"]: SidebarLink {
+                    text: root.collapsed ? (page == "Watch History" ? "History" : page == "Downloads/Recordings" ? "Transfers" : page == "TV Series" ? "Series" : page == "Collections" ? "Lists" : page == "Favorites" ? "Favs" : page) : page;
+                    horizontal-stretch: 1;
+                    selected: root.active-screen == page;
+                    clicked => { root.selector-open = false; root.navigate(page); }
+                }
+                Rectangle { height: 1px; background: #303038; }
+                Text { text: "MANAGE"; color: #777680; font-size: 10px; }
+                SidebarLink { text: "Categories"; horizontal-stretch: 1; selected: root.active-screen == "Categories"; clicked => { root.selector-open = false; root.navigate("Categories"); } }
+                SidebarLink { text: "Portals"; horizontal-stretch: 1; clicked => { root.selector-open = false; root.configure-portal(); } }
+                SidebarLink { text: "Settings"; horizontal-stretch: 1; selected: root.active-screen == "Settings"; clicked => { root.selector-open = false; root.navigate("Settings"); } }
+            }
+        }
     }
 }
 
@@ -228,6 +300,8 @@ export component AppWindow inherits Window {
     in-out property <string> connection-label: "Offline";
     in-out property <bool> connection-pending: false;
     in-out property <bool> profile-busy: false;
+    in-out property <bool> sidebar-collapsed: false;
+    in-out property <bool> profile-selector-open: false;
     in-out property <bool> delete-profile-confirm-open: false;
     in-out property <string> delete-profile-id: "";
     in-out property <bool> remove-transfer-confirm-open: false;
@@ -294,6 +368,7 @@ export component AppWindow inherits Window {
     callback load-transfers();
     callback transfer-action(string, string);
     callback confirm-remove-transfer(string);
+    callback load-profiles();
     callback create-profile(string);
     callback switch-profile(string, string);
     callback rename-profile(string, string);
@@ -305,12 +380,13 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         capture-key-pressed(event) => {
-            if event.text == Key.Escape && (root.track-selector-open || root.portal-editor-open || root.details-open || root.remove-transfer-confirm-open || root.delete-profile-confirm-open || root.fullscreen-active) {
+            if event.text == Key.Escape && (root.track-selector-open || root.portal-editor-open || root.details-open || root.remove-transfer-confirm-open || root.delete-profile-confirm-open || root.profile-selector-open || root.fullscreen-active) {
                 if root.track-selector-open { root.track-selector-open = false; }
                 else if root.portal-editor-open { root.portal-editor-open = false; }
                 else if root.details-open { root.close-details(); }
                 else if root.remove-transfer-confirm-open { root.remove-transfer-confirm-open = false; }
                 else if root.delete-profile-confirm-open { root.delete-profile-confirm-open = false; }
+                else if root.profile-selector-open { root.profile-selector-open = false; }
                 else if root.fullscreen-active { root.toggle-fullscreen(); }
                 accept
             } else {
@@ -319,43 +395,25 @@ export component AppWindow inherits Window {
         }
         HorizontalLayout {
         spacing: 0px;
-        Rectangle {
-            width: root.width < 1000px ? 184px : 216px;
-            background: #17171c;
-            VerticalLayout {
-                padding-top: 18px;
-                padding-bottom: 14px;
-                padding-left: 14px;
-                padding-right: 14px;
-                spacing: 7px;
-                Text { text: "STALKER"; color: #92919b; font-size: 11px; }
-                Button { text: root.active-profile-name + "  ▾"; horizontal-stretch: 1; clicked => { if !root.connection-pending { root.navigate("Profiles"); } } }
-                Text { text: root.account-label; color: #aaa8b3; font-size: 12px; overflow: elide; }
-                Text { text: root.connection-label; color: #aaa8b3; font-size: 11px; }
-                ScrollView {
-                    vertical-stretch: 1;
-                    VerticalLayout {
-                        spacing: 7px;
-                        Text { text: "LIBRARY"; color: #777680; font-size: 10px; }
-                        Rectangle { height: 1px; background: #303038; }
-                        for page in ["Home", "Live TV", "Movies", "TV Series", "Search", "Favorites", "Watch History", "Collections", "Downloads/Recordings"]: SidebarLink {
-                            text: page;
-                            horizontal-stretch: 1;
-                            selected: root.active-screen == page;
-                            clicked => { root.navigate(page); }
-                        }
-                    }
-                }
-                Rectangle { height: 1px; background: #303038; }
-                Text { text: "MANAGE"; color: #777680; font-size: 10px; }
-                SidebarLink { text: "Categories"; horizontal-stretch: 1; selected: root.active-screen == "Categories"; clicked => { root.navigate("Categories"); } }
-                SidebarLink { text: "Portals"; horizontal-stretch: 1; clicked => { root.configure-portal(); } }
-                SidebarLink { text: "Settings"; horizontal-stretch: 1; selected: root.active-screen == "Settings"; clicked => { root.navigate("Settings"); } }
-            }
+        Sidebar {
+            width: root.sidebar-collapsed ? 112px : (root.width < 1000px ? 184px : 216px);
+            active-screen: root.active-screen;
+            active-profile-name: root.active-profile-name;
+            active-profile-id: root.active-profile-id;
+            account-label: root.account-label;
+            connection-label: root.connection-label;
+            busy: root.connection-pending || root.profile-busy;
+            profiles: root.profiles;
+            collapsed <=> root.sidebar-collapsed;
+            selector-open <=> root.profile-selector-open;
+            navigate(page) => { root.navigate(page); }
+            configure-portal => { root.configure-portal(); }
+            load-profiles => { root.load-profiles(); }
+            switch-profile(id, name) => { root.switch-profile(id, name); }
         }
         VerticalLayout {
-            padding: 24px;
-            spacing: 16px;
+            padding: root.width < 1000px ? 12px : 24px;
+            spacing: root.width < 1000px ? 10px : 16px;
             HorizontalLayout {
                 Text { text: root.active-screen; color: #f0eff4; font-size: 26px; vertical-alignment: center; }
                 Rectangle { horizontal-stretch: 1; }

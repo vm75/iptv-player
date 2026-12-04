@@ -70,7 +70,8 @@ The user confirmed that `LIBGL_ALWAYS_SOFTWARE=1 cargo run --locked -p iptv-desk
 - Startup resolves the saved local profile and requests its cached Home before portal authentication completes. Home uses one artwork-aware loader for online and offline navigation.
 - Connection requests are serialized in the UI, and saved portal changes initiate an account transition. The sidebar identifies the portal host and connectivity state.
 - Offline Everything/Favorites does not attempt remote synchronization.
-- Added a generation regression test. Build, tests, approved mockup image inspection, display testing and live portal verification were not possible in the editing environment; do not count this increment as M7.1 acceptance. GTK is unchanged.
+- Added a reusable sidebar with inline profile switching, a compact mode, persisted collapse preference, and a single scrollable navigation area including management links. Profile CRUD is serialized against profile/account switching. The collapsed state is saved on normal exit in a Slint-only layout file.
+- Added generation and layout preference regression tests. Build, tests, approved mockup image inspection, display testing and live portal verification were not possible in the editing environment; do not count this increment as M7.1 acceptance. GTK is unchanged.
 
 ## Outstanding acceptance work
 

@@ -3,6 +3,7 @@ use gst::prelude::*;
 use slint::Model;
 slint::include_modules!();
 mod player;
+mod layout_preferences;
 mod profile_scope;
 mod video_surface;
 
@@ -190,7 +191,7 @@ fn queue_series_download(
                         .map_err(|_| "Series download request was cancelled".to_owned())?
                 })
             });
-        let _ = scope.post(move || {
+        scope.post(move || {
             if let Some(window) = window.upgrade() {
                 window.set_status(match result {
                     Ok(count) => {
@@ -357,7 +358,7 @@ fn request_epg(
                     ))
                 })
             });
-        let _ = scope.post(move || {
+        scope.post(move || {
             if generation.load(std::sync::atomic::Ordering::Acquire) != request
                 || active_account.lock().ok().and_then(|value| value.clone()) != Some(account)
             {
@@ -509,7 +510,7 @@ fn load_home(
                 let weak_for_rows = weak.clone();
                 let profile_for_rows = active_profile_state.clone();
                 let generation_for_rows = artwork_generation_state.clone();
-                let _ = scope.post(move || {
+                scope.post(move || {
                     if generation_for_rows
                         .load(std::sync::atomic::Ordering::Acquire)
                         != artwork_generation
@@ -589,7 +590,7 @@ fn load_home(
                     let weak = weak.clone();
                     let profile_state = active_profile_state.clone();
                     let generation_state = artwork_generation_state.clone();
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if generation_state
                             .load(std::sync::atomic::Ordering::Acquire)
                             != artwork_generation
@@ -609,7 +610,7 @@ fn load_home(
                 }
             }
             Err(error) => {
-                let _ = scope.post(move || {
+                scope.post(move || {
                     if let Some(window) = weak.upgrade() {
                         window.set_status(
                             format!("Could not load Continue Watching: {error}")
@@ -652,6 +653,7 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
     let portal_path = data_dir.join("portal.json");
+    let layout_path = data_dir.join("slint-layout.json");
     let artwork_cache =
         iptv_core::artwork::ArtworkCache::new(data_dir.join("artwork"), 256 * 1024 * 1024).ok();
     let mut startup_error = String::new();
@@ -681,6 +683,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let worker_store = store.clone();
     std::thread::spawn(move || iptv_core::worker_with_store(worker_store, commands, events_tx));
     let window = AppWindow::new()?;
+    window.set_sidebar_collapsed(layout_preferences::load(&layout_path));
     let playbin = gst::ElementFactory::make("playbin")
         .build()
         .expect("GStreamer playbin is unavailable")
@@ -714,12 +717,17 @@ fn main() -> Result<(), slint::PlatformError> {
     let search_rows = std::sync::Arc::new(std::sync::Mutex::new(Vec::<CatalogRow>::new()));
     let catalog_filter = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let active_collection = std::sync::Arc::new(std::sync::Mutex::new(None::<i64>));
+    let selected_kind =
+        std::sync::Arc::new(std::sync::Mutex::new(iptv_providers::stalker::Kind::Live));
+    let selected_catalog_category = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let reset_scope = {
         let visible_rows = visible_rows.clone();
         let search_rows = search_rows.clone();
         let catalog_filter = catalog_filter.clone();
         let active_collection = active_collection.clone();
         let item_generation = item_generation.clone();
+        let selected_kind = selected_kind.clone();
+        let selected_catalog_category = selected_catalog_category.clone();
         std::rc::Rc::new(move |window: &AppWindow| {
             profile_scope::Scope::invalidate();
             item_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -727,7 +735,10 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Ok(mut rows) = search_rows.lock() { rows.clear(); }
             if let Ok(mut filter) = catalog_filter.lock() { filter.clear(); }
             if let Ok(mut collection) = active_collection.lock() { *collection = None; }
+            if let Ok(mut kind) = selected_kind.lock() { *kind = iptv_providers::stalker::Kind::Live; }
+            if let Ok(mut category) = selected_catalog_category.lock() { category.clear(); }
             window.set_active_screen("Home".into());
+            window.set_profile_selector_open(false);
             window.set_live_categories([].as_slice().into());
             set_catalog_rows(window, Vec::new());
             set_search_rows(window, &[]);
@@ -815,7 +826,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .map_err(|error| error.to_string())
                     }))
                 });
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if current_profile.lock().ok().and_then(|value| *value) != Some(profile) {
                     return;
                 }
@@ -870,15 +881,48 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         }
     });
+    let profile_list_account = active_account.clone();
+    let profile_list_store = store.clone();
+    let profile_list_window = window.as_weak();
+    window.on_load_profiles(move || {
+        let Some(account) = profile_list_account.lock().ok().and_then(|value| value.clone()) else {
+            if let Some(window) = profile_list_window.upgrade() {
+                window.set_status("Configure a portal to manage its profiles.".into());
+            }
+            return;
+        };
+        let Some(store) = profile_list_store.clone() else { return; };
+        let weak = profile_list_window.clone();
+        let scope = profile_scope::Scope::capture();
+        std::thread::spawn(move || {
+            let result = tokio::runtime::Runtime::new()
+                .map_err(|error| error.to_string())
+                .and_then(|runtime| runtime.block_on(
+                    store.run(move |db| db.profiles(&account).map_err(|error| error.to_string()))
+                ));
+            scope.post(move || {
+                if let Some(window) = weak.upgrade() {
+                    match result {
+                        Ok(profiles) => {
+                            let rows = profiles.into_iter().map(|profile| ProfileRow {
+                                id: profile.id.to_string().into(),
+                                title: profile.name.into(),
+                            }).collect::<Vec<_>>();
+                            window.set_profiles(rows.as_slice().into());
+                        }
+                        Err(error) => window.set_status(format!("Could not load profiles: {error}").into()),
+                    }
+                }
+            });
+        });
+    });
     let weak = window.as_weak();
     let nav_portal = portal.clone();
     let nav_account = active_account.clone();
     let nav_profile = active_profile.clone();
     let nav_store = store.clone();
     let nav_connected = connection_ready.clone();
-    let selected_kind =
-        std::sync::Arc::new(std::sync::Mutex::new(iptv_providers::stalker::Kind::Live));
-    let selected_catalog_category = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+
     let nav_kind = selected_kind.clone();
     let nav_artwork = artwork_cache.clone();
     let nav_settings = portal_path.clone();
@@ -896,7 +940,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     let result = tokio::runtime::Runtime::new().map_err(|error| error.to_string()).and_then(|runtime| {
                         runtime.block_on(store.run(move |db| db.preference(profile, "autoplay").map(|value| value.as_deref() == Some("true")).map_err(|error| error.to_string())))
                     });
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if profile_state.lock().ok().and_then(|value| *value) != Some(profile) { return; }
                         if let Some(window) = weak.upgrade() {
                             match result {
@@ -922,52 +966,10 @@ fn main() -> Result<(), slint::PlatformError> {
             return;
         }
         if page == "Profiles" {
-            let Some(account) = nav_account.lock().ok().and_then(|value| value.clone()) else {
-                if let Some(window) = weak.upgrade() {
-                    window.set_status("Connect to a portal to manage its profiles.".into());
-                }
-                return;
-            };
-            let Some(store) = nav_store.clone() else {
-                return;
-            };
-            let weak = weak.clone();
-            let scope = profile_scope::Scope::capture();
-            std::thread::spawn(move || {
-                let result = tokio::runtime::Runtime::new()
-                    .map_err(|e| e.to_string())
-                    .and_then(|runtime| {
-                        runtime.block_on(
-                            store.run(move |db| db.profiles(&account).map_err(|e| e.to_string())),
-                        )
-                    });
-                match result {
-                    Ok(profiles) => {
-                        let rows = profiles
-                            .into_iter()
-                            .map(|profile| ProfileRow {
-                                id: profile.id.to_string().into(),
-                                title: profile.name.into(),
-                            })
-                            .collect::<Vec<_>>();
-                        let _ = scope.post(move || {
-                            if let Some(window) = weak.upgrade() {
-                                window.set_profiles(rows.as_slice().into());
-                                window.set_active_screen("Profiles".into());
-                                window.set_status("Profiles loaded.".into());
-                            }
-                        });
-                    }
-                    Err(error) => {
-                        let _ = scope.post(move || {
-                            if let Some(window) = weak.upgrade() {
-                                window
-                                    .set_status(format!("Could not load profiles: {error}").into());
-                            }
-                        });
-                    }
-                }
-            });
+            if let Some(window) = weak.upgrade() {
+                window.set_active_screen("Profiles".into());
+                window.invoke_load_profiles();
+            }
             return;
         }
         if page == "Collections" {
@@ -1000,7 +1002,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 title: collection.name.into(),
                             })
                             .collect::<Vec<_>>();
-                        let _ = scope.post(move || {
+                        scope.post(move || {
                             if let Some(window) = weak.upgrade() {
                                 window.set_collections(rows.as_slice().into());
                                 window.set_active_screen("Collections".into());
@@ -1009,7 +1011,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         });
                     }
                     Err(error) => {
-                        let _ = scope.post(move || {
+                        scope.post(move || {
                             if let Some(window) = weak.upgrade() {
                                 window.set_status(
                                     format!("Could not load collections: {error}").into(),
@@ -1077,7 +1079,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 watched: item.entry.watched,
                             })
                             .collect::<Vec<_>>();
-                        let _ = scope.post(move || {
+                        scope.post(move || {
                             if let Some(window) = weak.upgrade() {
                                 window.set_personal_items(media_rows(&rows).as_slice().into());
                                 window.set_active_screen(if history {
@@ -1090,7 +1092,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         });
                     }
                     Err(error) => {
-                        let _ = scope.post(move || {
+                        scope.post(move || {
                             if let Some(window) = weak.upgrade() {
                                 window.set_status(
                                     format!("Could not load profile library: {error}").into(),
@@ -1139,7 +1141,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                         hidden: category.hidden,
                                     })
                                     .collect::<Vec<_>>();
-                                let _ = scope.post(move || {
+                                scope.post(move || {
                                     if let Some(window) = weak.upgrade() {
                                         window.set_live_categories(rows.as_slice().into());
                                         window.set_active_screen(target_page);
@@ -1192,7 +1194,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                         .collect::<Vec<_>>();
                                     let weak = weak.clone();
                                     let page = page_for_cache.clone();
-                                    let _ = scope.post(move || {
+                                    scope.post(move || {
                                         if let Some(window) = weak.upgrade() {
                                             if window.get_active_screen() == page {
                                                 window.set_live_categories(cached.as_slice().into());
@@ -1256,7 +1258,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                         })
                                         .collect::<Vec<_>>()
                                 };
-                                let _ = scope.post(move || {
+                                scope.post(move || {
                                     if let Some(window) = weak.upgrade() {
                                         if window.get_active_screen() == page_for_result {
                                             window.set_live_categories(rows.as_slice().into());
@@ -1269,7 +1271,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 });
                             }
                             Err(error) => {
-                                let _ = scope.post(move || {
+                                scope.post(move || {
                                     if let Some(window) = weak.upgrade() {
                                         if window.get_active_screen() == page_for_result {
                                             window.set_status(
@@ -1304,7 +1306,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                     .map(saved_catalog_sort)
                                     .map_err(|error| error.to_string())
                             })));
-                        let _ = scope.post(move || {
+                        scope.post(move || {
                             if profile_state.lock().ok().and_then(|value| *value) != Some(profile) { return; }
                             if let Some(window) = weak.upgrade() {
                                 if window.get_active_screen() == page_state {
@@ -1343,7 +1345,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         .map_err(|error| error.to_string())
                     }))
                 });
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if profile_state.lock().ok().and_then(|value| *value) != Some(profile) {
                     return;
                 }
@@ -1391,7 +1393,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .map_err(|error| error.to_string())
                     }))
                 });
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if profile_state.lock().ok().and_then(|value| *value) != Some(profile) {
                     return;
                 }
@@ -1424,7 +1426,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let Some(store) = collection_store.clone() else {
             return;
         };
-        let name = name.to_string();
+        let name = name.trim().to_owned();
         let weak = collection_window.clone();
         let scope = profile_scope::Scope::capture();
         std::thread::spawn(move || {
@@ -1438,7 +1440,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 });
             match result {
                 Ok(_) => {
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_collection_name("".into());
                             window.invoke_navigate("Collections".into());
@@ -1447,7 +1449,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
                 Err(error) => {
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window
                                 .set_status(format!("Could not create collection: {error}").into());
@@ -1495,7 +1497,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             watched: item.entry.watched,
                         })
                         .collect::<Vec<_>>();
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_personal_items(media_rows(&rows).as_slice().into());
                             window.set_collection_title(id.to_string().into());
@@ -1505,7 +1507,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
                 Err(error) => {
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_status(format!("Could not open collection: {error}").into());
                         }
@@ -1550,7 +1552,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 });
             match result {
                 Ok(rows) => {
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_personal_items(media_rows(&rows).as_slice().into());
                             window.set_status("Item removed from collection.".into());
@@ -1558,7 +1560,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
                 Err(error) => {
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_status(
                                 format!("Could not remove collection item: {error}").into(),
@@ -1605,7 +1607,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 });
             match result {
                 Ok(rows) => {
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_personal_items(media_rows(&rows).as_slice().into());
                             window.set_status("Collection order updated.".into());
@@ -1613,7 +1615,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
                 Err(error) => {
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_status(
                                 format!("Could not reorder collection item: {error}").into(),
@@ -1654,7 +1656,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .map_err(|e| e.to_string())
                     }))
                 });
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if let Some(window) = weak.upgrade() {
                     window.set_status(match result {
                         Ok(()) => "Added item to collection.".into(),
@@ -1758,7 +1760,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let Some(store) = create_profile_store.clone() else {
             return;
         };
-        let name = name.to_string();
+        let name = name.trim().to_owned();
         let weak = create_profile_window.clone();
         if let Some(window) = create_profile_window.upgrade() { window.set_profile_busy(true); }
         let scope = profile_scope::Scope::capture();
@@ -1772,7 +1774,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 });
             match result {
                 Ok(_) => {
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                         window.set_profile_busy(false);
                             window.set_profile_name("".into());
@@ -1782,7 +1784,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
                 Err(error) => {
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                         window.set_profile_busy(false);
                             window.set_status(format!("Could not create profile: {error}").into());
@@ -1803,6 +1805,7 @@ fn main() -> Result<(), slint::PlatformError> {
         if window.get_connection_pending() || window.get_profile_busy() { return; }
         let Ok(profile) = id.parse::<i64>() else { return; };
         if switch_profile_state.lock().ok().and_then(|value| *value) == Some(profile) {
+            window.set_profile_selector_open(false);
             window.invoke_navigate("Home".into());
             return;
         }
@@ -1857,7 +1860,7 @@ fn main() -> Result<(), slint::PlatformError> {
             return;
         };
         let persist_active = rename_active.lock().ok().and_then(|value| *value) == Some(id);
-        let name = name.to_string();
+        let name = name.trim().to_owned();
         let persisted_name = name.clone();
         let path = rename_path.clone();
         let weak = rename_window.clone();
@@ -1884,7 +1887,7 @@ fn main() -> Result<(), slint::PlatformError> {
             } else {
                 renamed
             };
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if let Some(window) = weak.upgrade() {
                         window.set_profile_busy(false);
                     match result {
@@ -1939,7 +1942,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .map_err(|e| e.to_string())
                     }))
                 });
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if let Some(window) = weak.upgrade() {
                         window.set_profile_busy(false);
                     match result {
@@ -2018,7 +2021,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         if let Ok(mut current) = account_state.lock() { *current = Some(account.clone()); }
                         if let Ok(mut current) = profile_state.lock() { *current = Some(profile); }
                         window.set_active_profile_id(profile.to_string().into());
-                        if window.get_active_screen() == "Home" { window.invoke_navigate("Home".into()); }
+                        window.invoke_navigate(window.get_active_screen());
                         if portal.send(iptv_core::Command::Connect { config, account, profile }).is_err() {
                             window.set_connection_pending(false);
                             window.set_connection_label("Offline".into());
@@ -2180,7 +2183,7 @@ fn main() -> Result<(), slint::PlatformError> {
             {
                 return;
             }
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if profile_state.lock().ok().and_then(|value| *value) != Some(profile)
                     || generation_state.load(std::sync::atomic::Ordering::Acquire) != generation
                     || account_state
@@ -2347,7 +2350,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         Ok::<_, String>((rows, next_id, seasons, sync_warning))
                     })
                 });
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if generation_state.load(std::sync::atomic::Ordering::Acquire) != generation
                     || profile_state.lock().ok().and_then(|profile| *profile) != Some(profile)
                 {
@@ -2439,7 +2442,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .map_err(|error| error.to_string())
                     }))
                 });
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if let Some(window) = weak.upgrade() {
                     if profile_state.lock().ok().and_then(|profile| *profile) != Some(profile) {
                         return;
@@ -2547,7 +2550,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 .await
                         })
                     });
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if profile_state_for_ui.lock().ok().and_then(|value| *value) != Some(profile)
                     || account_state_for_ui
                         .lock()
@@ -2690,7 +2693,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .map_err(|_| "Metadata request was cancelled".to_owned())?
                     })
                 });
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if generation_state.load(std::sync::atomic::Ordering::Acquire) != generation
                     || profile_state.lock().ok().and_then(|value| *value) != Some(profile)
                     || account_state.lock().ok().and_then(|value| value.clone()) != account
@@ -2808,7 +2811,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     };
                     let cached_display = cached_rows.clone();
                     let display_filter = filter_for_request.clone();
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = cached_weak.upgrade() {
                             let filter = display_filter.lock().map(|filter| filter.clone()).unwrap_or_default();
                             let displayed = filter_media_rows(&cached_display, &filter);
@@ -2834,7 +2837,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 let weak = progress_window.clone();
                                 let still_current = progress_generation.load(std::sync::atomic::Ordering::Acquire) == generation;
                                 if still_current {
-                                    let _ = scope.post(move || {
+                                    scope.post(move || {
                                         if let Some(window) = weak.upgrade() {
                                             window.set_status(format!("Syncing categories: {}/{} ({} failed)…", progress.processed, progress.total, progress.failed).into());
                                         }
@@ -2870,7 +2873,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         let refreshed_weak = weak.clone();
                         let refreshed_status = if favorites_only { "Favorites refreshed." } else { "Everything refreshed." };
                         let display_filter = filter_for_request.clone();
-                        let _ = scope.post(move || {
+                        scope.post(move || {
                             if let Some(window) = refreshed_weak.upgrade() {
                                 let filter = display_filter.lock().map(|filter| filter.clone()).unwrap_or_default();
                                 let displayed = filter_media_rows(&rows, &filter);
@@ -2939,7 +2942,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                     let refreshed_weak = weak.clone();
                     let display_filter = filter_for_request.clone();
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = refreshed_weak.upgrade() {
                             let filter = display_filter.lock().map(|filter| filter.clone()).unwrap_or_default();
                             let displayed = filter_media_rows(&rows, &filter);
@@ -2951,7 +2954,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }));
             if let Err(error) = result {
                 if current_generation.load(std::sync::atomic::Ordering::Acquire) == generation {
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_status(format!("Could not refresh category; cached titles remain available: {error}").into());
                         }
@@ -3027,7 +3030,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let episode_id = row_id.clone();
             let episode_kind = row_kind.clone();
             let display_filter = display_filter.clone();
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if let Some(window) = weak.upgrade() {
                     let filter = display_filter
                         .lock()
@@ -3125,7 +3128,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let episode_id = row_id.clone();
             let episode_kind = row_kind.clone();
             let display_filter = display_filter.clone();
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if let Some(window) = weak.upgrade() {
                     let filter = display_filter
                         .lock()
@@ -3195,7 +3198,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .map_err(|error| error.to_string())
                     }))
                 });
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if let Some(window) = weak.upgrade() {
                     match result {
                         Ok(()) => {
@@ -3297,7 +3300,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                     let latest_generation = current_generation.clone();
                     let latest_profile = profile_state.clone();
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if latest_generation.load(std::sync::atomic::Ordering::Acquire)
                             == generation
                             && latest_profile.lock().ok().and_then(|value| *value) == Some(profile)
@@ -3320,7 +3323,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                     let failed_generation = current_generation.clone();
                     let failed_profile = profile_state.clone();
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if failed_generation.load(std::sync::atomic::Ordering::Acquire)
                             == generation
                             && failed_profile.lock().ok().and_then(|value| *value) == Some(profile)
@@ -3396,7 +3399,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         Ok::<_, String>((entry.item.title, pixels))
                     })
                 });
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if current_generation.load(std::sync::atomic::Ordering::Acquire) != generation {
                     return;
                 }
@@ -3451,7 +3454,7 @@ fn main() -> Result<(), slint::PlatformError> {
             match result {
                 Ok(items) => {
                     let rows = transfer_rows(items);
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_transfers(rows.as_slice().into());
                             window.set_active_screen("Downloads/Recordings".into());
@@ -3460,7 +3463,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
                 Err(error) => {
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_status(format!("Could not load transfers: {error}").into());
                         }
@@ -3612,7 +3615,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             .await
                     })
                 });
-            let _ = scope.post(move || {
+            scope.post(move || {
                 if let Some(window) = weak.upgrade() {
                     window.set_status(match result {
                         Ok(_) => "Added to transfer queue.".into(),
@@ -3660,7 +3663,7 @@ fn main() -> Result<(), slint::PlatformError> {
             match result {
                 Ok(items) => {
                     let rows = transfer_rows(items);
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_transfers(rows.as_slice().into());
                             window.set_status("Transfer queue updated.".into());
@@ -3668,7 +3671,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
                 Err(error) => {
-                    let _ = scope.post(move || {
+                    scope.post(move || {
                         if let Some(window) = weak.upgrade() {
                             window.set_status(format!("Transfer action failed: {error}").into());
                         }
@@ -3717,6 +3720,10 @@ fn main() -> Result<(), slint::PlatformError> {
         );
     }
     let run_result = window.run();
+    if let Err(error) = layout_preferences::save(&layout_path, window.get_sidebar_collapsed()) {
+        eprintln!("Could not save Slint layout preferences: {error}");
+    }
+    profile_scope::Scope::invalidate();
     auto_connect_timer.stop();
     epg_progress_timer.stop();
     if let Some(player) = &player {

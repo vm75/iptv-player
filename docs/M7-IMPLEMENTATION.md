@@ -5,6 +5,20 @@ Target: Linux desktop first (including native Wayland and X11). Android TV and t
 
 This plan supersedes the former M7 mockup / M8 framework-spike / M9 desktop sequence. Implement directly in the production workspace, not a standalone mockup or throwaway demo. M1–M6 are reported implemented; preserve their behavior and rerun the existing verification suite. Existing documentation does not record all earlier manual sign-offs, so do not retroactively change verification evidence.
 
+## Consolidated delivery milestones
+
+The five delivery milestones below group the detailed engineering phases in section 6. The detailed acceptance requirements remain unchanged.
+
+| Delivery milestone | Scope |
+| --- | --- |
+| M7.1 | UI foundation, profile and account transitions, cached startup and shell layout |
+| M7.2 | Catalog, discovery and watch management |
+| M7.3 | Playback and player integration |
+| M7.4 | Management, settings and UI polish |
+| M7.5 | Comprehensive verification and user acceptance |
+
+The original twelve phase numbers in section 6 refer to engineering phases, not the consolidated delivery milestones. GTK remains available through M7.5 acceptance.
+
 ## 1. Repository baseline and decisions
 
 Inspected main branch: workspace members are `crates/iptv-providers`, `crates/iptv-library`, `crates/iptv-core`, and `apps/desktop` (package `iptv-desktop`). Default members already exclude the GTK desktop. Keep these names unless a concrete dependency boundary requires a new crate.
