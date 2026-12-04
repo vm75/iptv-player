@@ -878,20 +878,45 @@ pub async fn sync_catalog(
     profile: i64,
     kind: Kind,
     force: bool,
+    progress: impl FnMut(SyncProgress),
+) -> Result<SyncReport, String> {
+    sync_catalog_while(store, portal, account, profile, kind, force, || true, progress).await
+}
+
+/// Refresh the same account's visible categories until the caller changes scope.
+/// Already committed categories remain available. An in-flight provider request
+/// may finish, but no additional requests are issued after cancellation is seen.
+pub async fn sync_catalog_while(
+    store: &Store,
+    portal: &PortalSender,
+    account: &str,
+    profile: i64,
+    kind: Kind,
+    force: bool,
+    mut keep_going: impl FnMut() -> bool,
     mut progress: impl FnMut(SyncProgress),
 ) -> Result<SyncReport, String> {
+    if !keep_going() {
+        return Err("Catalog synchronization cancelled".into());
+    }
     let ids = store
         .run(move |db| db.visible_categories(profile, kind_name(kind)))
         .await?;
     let total = ids.len();
     let mut failed = 0;
     for (index, id) in ids.into_iter().enumerate() {
+        if !keep_going() {
+            return Err("Catalog synchronization cancelled".into());
+        }
         let (a, c) = (account.to_owned(), id.clone());
         if force
             || !store
                 .run(move |db| db.category_synced(&a, kind_name(kind), &c))
                 .await?
         {
+            if !keep_going() {
+                return Err("Catalog synchronization cancelled".into());
+            }
             let (reply, response) = oneshot::channel();
             portal
                 .send(Command::CategoryItems {
@@ -902,7 +927,11 @@ pub async fn sync_catalog(
                     reply,
                 })
                 .map_err(|_| "Portal worker unavailable")?;
-            match response.await.map_err(|_| "Portal worker unavailable")? {
+            let result = response.await.map_err(|_| "Portal worker unavailable")?;
+            if !keep_going() {
+                return Err("Catalog synchronization cancelled".into());
+            }
+            match result {
                 Ok(items) => {
                     let a = account.to_owned();
                     store
@@ -931,6 +960,40 @@ pub async fn sync_catalog(
 #[cfg(test)]
 mod sync_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelled_sync_does_not_request_the_next_category() {
+        let store = Store::new(iptv_library::Library::memory().unwrap());
+        let profile = store.run(|db| {
+            let profile = db.profile("account", "profile").map_err(|e| e.to_string())?;
+            db.category("account", "live", "first", "First").map_err(|e| e.to_string())?;
+            db.category("account", "live", "second", "Second").map_err(|e| e.to_string())?;
+            Ok::<_, String>(profile)
+        }).await.unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mock = tokio::spawn(async move {
+            match rx.recv().await.unwrap() {
+                Command::CategoryItems { account, reply, .. } => {
+                    assert_eq!(account, "account");
+                    assert!(reply.send(Ok(Vec::new())).is_ok());
+                }
+                _ => panic!("unexpected command"),
+            }
+            rx
+        });
+        let keep_going = std::cell::Cell::new(true);
+        let result = sync_catalog_while(
+            &store, &tx, "account", profile, Kind::Live, true,
+            || keep_going.get(),
+            |_| keep_going.set(false),
+        ).await;
+        assert!(matches!(result, Err(ref error) if error == "Catalog synchronization cancelled"));
+        let mut rx = mock.await.unwrap();
+        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+        let (total, complete) = store.run(move |db| db.catalog_coverage(profile, "live"))
+            .await.unwrap();
+        assert_eq!((total, complete), (2, 1));
+    }
     #[tokio::test]
     async fn sync_skips_exclusions_and_preserves_failed_refresh() {
         let store = Store::new(iptv_library::Library::memory().unwrap());

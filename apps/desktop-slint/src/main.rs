@@ -928,6 +928,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let nav_settings = portal_path.clone();
     let nav_home_generation = home_artwork_generation.clone();
     window.on_navigate(move |page| {
+        if let Some(window) = weak.upgrade() {
+            window.set_active_screen(page.clone());
+        }
         if page == "Settings" {
             if let (Some(profile), Some(store)) = (
                 nav_profile.lock().ok().and_then(|value| *value),
@@ -953,9 +956,6 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
         if page == "Home" {
-            if let Some(window) = weak.upgrade() {
-                window.set_active_screen("Home".into());
-            }
             let Some(profile) = nav_profile.lock().ok().and_then(|value| *value) else {
                 return;
             };
@@ -967,7 +967,6 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         if page == "Profiles" {
             if let Some(window) = weak.upgrade() {
-                window.set_active_screen("Profiles".into());
                 window.invoke_load_profiles();
             }
             return;
@@ -1004,9 +1003,10 @@ fn main() -> Result<(), slint::PlatformError> {
                             .collect::<Vec<_>>();
                         scope.post(move || {
                             if let Some(window) = weak.upgrade() {
-                                window.set_collections(rows.as_slice().into());
-                                window.set_active_screen("Collections".into());
-                                window.set_status("Collections loaded.".into());
+                                if window.get_active_screen() == "Collections" {
+                                    window.set_collections(rows.as_slice().into());
+                                    window.set_status("Collections loaded.".into());
+                                }
                             }
                         });
                     }
@@ -1081,13 +1081,11 @@ fn main() -> Result<(), slint::PlatformError> {
                             .collect::<Vec<_>>();
                         scope.post(move || {
                             if let Some(window) = weak.upgrade() {
-                                window.set_personal_items(media_rows(&rows).as_slice().into());
-                                window.set_active_screen(if history {
-                                    "Watch History".into()
-                                } else {
-                                    "Favorites".into()
-                                });
-                                window.set_status("Profile library loaded.".into());
+                                let expected = if history { "Watch History" } else { "Favorites" };
+                                if window.get_active_screen() == expected {
+                                    window.set_personal_items(media_rows(&rows).as_slice().into());
+                                    window.set_status("Profile library loaded.".into());
+                                }
                             }
                         });
                     }
@@ -1143,8 +1141,8 @@ fn main() -> Result<(), slint::PlatformError> {
                                     .collect::<Vec<_>>();
                                 scope.post(move || {
                                     if let Some(window) = weak.upgrade() {
+                                        if window.get_active_screen() != target_page { return; }
                                         window.set_live_categories(rows.as_slice().into());
-                                        window.set_active_screen(target_page);
                                         window.set_status(if rows.is_empty() {
                                             "No cached categories. Connect to refresh the catalog."
                                                 .into()
@@ -2826,13 +2824,15 @@ fn main() -> Result<(), slint::PlatformError> {
                         let sync_account = account.clone();
                         let progress_window = weak.clone();
                         let progress_generation = current_generation.clone();
-                        iptv_core::sync_catalog(
+                        let cancellation_generation = current_generation.clone();
+                        iptv_core::sync_catalog_while(
                             &sync_store,
                             &sync_portal,
                             &sync_account,
                             profile,
                             kind,
                             false,
+                            move || scope.is_current() && cancellation_generation.load(std::sync::atomic::Ordering::Acquire) == generation,
                             move |progress| {
                                 let weak = progress_window.clone();
                                 let still_current = progress_generation.load(std::sync::atomic::Ordering::Acquire) == generation;

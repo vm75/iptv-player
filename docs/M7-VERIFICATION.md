@@ -69,7 +69,8 @@ The user confirmed that `LIBGL_ALWAYS_SOFTWARE=1 cargo run --locked -p iptv-desk
 - Same-account profile switching preserves the existing portal connection or offline state, persists the selected name and reloads Continue Watching immediately.
 - Startup resolves the saved local profile and requests its cached Home before portal authentication completes. Home uses one artwork-aware loader for online and offline navigation.
 - Connection requests are serialized in the UI, and saved portal changes initiate an account transition. The sidebar identifies the portal host and connectivity state.
-- Offline Everything/Favorites does not attempt remote synchronization.
+- Offline Everything/Favorites does not attempt remote synchronization. Online synchronization checks scope and category generation before issuing further requests, and a shared core test covers cancellation after one committed category. An already in-flight provider request may finish.
+- Navigation no longer lets delayed collections, favorites/history or offline category results force a previous screen back into view.
 - Added a reusable sidebar with inline profile switching, a compact mode, persisted collapse preference, and a single scrollable navigation area including management links. Profile CRUD is serialized against profile/account switching. The collapsed state is saved on normal exit in a Slint-only layout file.
 - Added generation and layout preference regression tests. Build, tests, approved mockup image inspection, display testing and live portal verification were not possible in the editing environment; do not count this increment as M7.1 acceptance. GTK is unchanged.
 
