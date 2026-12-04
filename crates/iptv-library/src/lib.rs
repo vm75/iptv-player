@@ -1,5 +1,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::{collections::HashSet, path::Path};
+mod services;
+pub use services::*;
 pub struct Library { db: Connection }
 #[derive(Clone,Debug)]
 pub struct Item { pub id:String,pub kind:String,pub parent:Option<String>,pub title:String,pub raw:String,pub added:Option<i64> }
@@ -18,6 +20,7 @@ impl Library {
     pub fn memory()->Result<Self>{Self::init(Connection::open_in_memory()?)}
     fn init(db:Connection)->Result<Self>{
         db.execute_batch(include_str!("../schema.sql"))?;
+        services::migrate(&db)?;
         Ok(Self{db})
     }
     pub fn profile(&self,account:&str,name:&str)->Result<i64>{
