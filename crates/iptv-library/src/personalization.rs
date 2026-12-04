@@ -137,13 +137,35 @@ impl Library {
         })?;rows.collect()
     }
     pub fn next_episode(&self,profile:i64,series:&str)->Result<Option<PersonalItem>>{
-        let visible:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 AND (m.kind='series' OR (m.kind='movie' AND CASE WHEN json_valid(m.raw) THEN CAST(json_extract(m.raw,'$.is_series') AS TEXT)='1' ELSE 0 END)) AND (m.id=?2 OR CASE WHEN json_valid(m.raw) THEN CAST(json_extract(m.raw,'$.movie_id') AS TEXT)=?2 ELSE 0 END) AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)))",params![profile,series],|r|r.get(0))?;
-        if !visible{return Ok(None);}
+        if !self.series_visible(profile,series)?{return Ok(None);}
         let status=self.series_status(profile,series)?;
         let Some(e)=status.next_unwatched() else{return Ok(None);};
-        let number=self.db.query_row("SELECT n.number FROM profiles p JOIN series_nodes n ON n.account=p.account WHERE p.id=?1 AND n.series=?2 AND n.season=?3 AND n.id=?4",params![profile,series,e.episode.season,e.episode.id],|r|r.get::<_,Option<String>>(0)).optional()?.flatten();
-        Ok(Some(PersonalItem{entry:Entry{item:Item{id:e.episode.watch_id.clone(),kind:"episode".into(),parent:Some(series.into()),title:e.episode.title.clone(),raw:"{}".into(),added:None},favorite:e.favorite,watched:false,position:e.position},episode:Some((series.into(),e.episode.season.clone(),e.episode.id.clone(),number)),last_played:0}))
+        self.episode_item(profile,series,e).map(Some)
     }
+    fn series_visible(&self,profile:i64,series:&str)->Result<bool>{
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 AND (m.kind='series' OR (m.kind='movie' AND CASE WHEN json_valid(m.raw) THEN CAST(json_extract(m.raw,'$.is_series') AS TEXT)='1' ELSE 0 END)) AND (m.id=?2 OR CASE WHEN json_valid(m.raw) THEN CAST(json_extract(m.raw,'$.movie_id') AS TEXT)=?2 ELSE 0 END) AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)))",params![profile,series],|r|r.get(0))
+
+    }
+    fn episode_item(&self,profile:i64,series:&str,e:&EpisodeState)->Result<PersonalItem>{
+        let number=self.db.query_row("SELECT n.number FROM profiles p JOIN series_nodes n ON n.account=p.account WHERE p.id=?1 AND n.series=?2 AND n.season=?3 AND n.id=?4",params![profile,series,e.episode.season,e.episode.id],|r|r.get::<_,Option<String>>(0)).optional()?.flatten();
+        Ok(PersonalItem{entry:Entry{item:Item{id:e.episode.watch_id.clone(),kind:"episode".into(),parent:Some(series.into()),title:e.episode.title.clone(),raw:"{}".into(),added:None},favorite:e.favorite,watched:e.watched,position:e.position},episode:Some((series.into(),e.episode.season.clone(),e.episode.id.clone(),number)),last_played:0})
+    }
+    pub fn adjacent_media(&self,profile:i64,kind:&str,id:&str,series:Option<&str>,direction:i32)->Result<Option<PersonalItem>>{
+        if !matches!(direction,-1|1){return Err(rusqlite::Error::InvalidQuery);}
+        if kind=="live"{
+            let entries=self.query(profile,"live",None,"",Sort::Provider,u32::MAX,0)?;
+            let Some(index)=entries.iter().position(|e|e.item.id==id)else{return Ok(None);};
+            let target=if direction<0{index.checked_sub(1)}else{index.checked_add(1)};
+            return Ok(target.and_then(|i|entries.get(i)).cloned().map(|entry|PersonalItem{entry,episode:None,last_played:0}));
+        }
+        let Some(series)=series.filter(|_|kind=="episode")else{return Ok(None);};
+        if !self.series_visible(profile,series)?{return Ok(None);}
+        let status=self.series_status(profile,series)?;
+        let Some(index)=status.episodes.iter().position(|e|e.episode.watch_id==id)else{return Ok(None);};
+        let target=if direction<0{index.checked_sub(1)}else{index.checked_add(1)};
+        target.and_then(|i|status.episodes.get(i)).map(|e|self.episode_item(profile,series,e)).transpose()
+    }
+
 }
 
 #[cfg(test)]
