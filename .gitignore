@@ -1,0 +1,43 @@
+# Virtual environment (uv creates .venv automatically)
+.venv/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Distribution / build artefacts
+dist/
+build/
+*.egg-info/
+*.egg
+
+# uv lock file is usually committed, but ignore the cache
+.uv/
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# App config (user-specific, not project-level)
+~/.config/stalker-tui/
+
+# Logs
+*.log
+logs/
+
+# Pytest / coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+downloads/
+capture/
+analysis/
