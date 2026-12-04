@@ -10,7 +10,7 @@ use catalog::Catalog;
 use gtk::{glib, prelude::*};
 use iptv_library::Library;
 use iptv_providers::stalker::field;
-use iptv_core::{Command, Event, PortalSender, kind_name, worker};
+use iptv_core::{Command, Event, PortalSender, kind_name, worker_with_store};
 use player::{Player, Selection};
 use portal_settings::PortalSettings;
 use serde_json::Value;
@@ -52,7 +52,8 @@ fn build(app: &gtk::Application) {
     }
     let (portal, commands) = mpsc::unbounded_channel();
     let (event_sender, mut events) = mpsc::unbounded_channel();
-    std::thread::spawn(move || worker(commands, event_sender));
+    let worker_store=store.clone();
+    std::thread::spawn(move || worker_with_store(Some(worker_store), commands, event_sender));
 
     let window = gtk::ApplicationWindow::builder()
         .application(app)

@@ -41,6 +41,7 @@ pub enum Command {
     SeriesEntries(String, Option<String>, Reply<Vec<SeriesEntry>>),
     Play(Selection, Reply<Playback>),
     Details(Entry),
+    SyncSeries(String, Reply<usize>),
     Finish(Playback, Option<u64>),
 }
 
@@ -59,10 +60,15 @@ pub fn kind_name(kind: Kind) -> &'static str {
     }
 }
 
-pub fn worker(mut commands: mpsc::UnboundedReceiver<Command>, events: mpsc::UnboundedSender<Event>) {
+pub fn worker(commands: mpsc::UnboundedReceiver<Command>, events: mpsc::UnboundedSender<Event>) {
+    worker_with_store(None, commands, events);
+}
+
+pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedReceiver<Command>, events: mpsc::UnboundedSender<Event>) {
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     rt.block_on(async move {
         let mut portal = None;
+        let mut active_account: Option<String> = None;
         while let Some(command) = commands.recv().await {
             let event = match command {
                 Command::Connect {
@@ -79,6 +85,7 @@ pub fn worker(mut commands: mpsc::UnboundedReceiver<Command>, events: mpsc::Unbo
                     match connection {
                         Ok(connected) => {
                             portal = Some(connected);
+                            active_account = Some(account.clone());
                             Event::Connected { account, profile }
                         }
                         Err(error) => Event::ConnectFailed(error.to_string()),
@@ -118,14 +125,52 @@ pub fn worker(mut commands: mpsc::UnboundedReceiver<Command>, events: mpsc::Unbo
                 }
                 Command::SeriesEntries(movie, season, reply) => {
                     respond(reply, async {
-                        portal
-                            .as_mut()
-                            .ok_or("Connect first")?
-                            .series_entries(&movie, season.as_deref())
-                            .await
-                            .map_err(|error| error.to_string())
+                        let portal = portal.as_mut().ok_or("Connect first")?;
+                        let account = active_account.clone().ok_or("Connect first")?;
+                        match portal.series_entries(&movie, season.as_deref()).await {
+                            Ok(entries) => {
+                                if let Some(store) = &store {
+                                    let nodes: Vec<_> = entries.iter().map(|e| iptv_library::SeriesNode { id:e.id.clone(), title:e.title.clone(), number:e.number.clone() }).collect();
+                                    store.run(move |db| db.cache_series_nodes(&account,&movie,season.as_deref(),&nodes)).await?;
+                                }
+                                Ok(entries)
+                            }
+                            Err(error) => {
+                                if let Some(store) = &store {
+                                    if let Some(nodes) = store.run(move |db| db.cached_series_nodes(&account,&movie,season.as_deref())).await? {
+                                        return Ok(nodes.into_iter().map(|n| SeriesEntry {id:n.id,title:n.title,number:n.number}).collect());
+                                    }
+                                }
+                                Err(error.to_string())
+                            }
+                        }
                     })
                     .await;
+                    continue;
+                }
+                Command::SyncSeries(movie, reply) => {
+                    respond(reply, async {
+                        let portal=portal.as_mut().ok_or("Connect first")?;
+                        let account=active_account.clone().ok_or("Connect first")?;
+                        let store=store.as_ref().ok_or("Library unavailable")?;
+                        let seasons=portal.series_entries(&movie,None).await.map_err(|e|e.to_string())?;
+                        let mut records=Vec::new();
+                        let season_nodes:Vec<_>=seasons.iter().map(|s|iptv_library::SeriesNode{id:s.id.clone(),title:s.title.clone(),number:s.number.clone()}).collect();
+                        let (a,m)=(account.clone(),movie.clone());
+                        store.run(move |db|db.cache_series_nodes(&a,&m,None,&season_nodes)).await?;
+                        for (si,season) in seasons.iter().enumerate() {
+                            let entries=portal.series_entries(&movie,Some(&season.id)).await.map_err(|e|e.to_string())?;
+                            let nodes:Vec<_>=entries.iter().map(|e|iptv_library::SeriesNode{id:e.id.clone(),title:e.title.clone(),number:e.number.clone()}).collect();
+                            for (ei,e) in entries.into_iter().enumerate() {
+                                records.push(iptv_library::EpisodeRecord{watch_id:serde_json::json!([movie,season.id,e.id]).to_string(),season:season.id.clone(),id:e.id,title:e.title,season_order:si as i64,episode_order:ei as i64});
+                            }
+                            let (a,m,id)=(account.clone(),movie.clone(),season.id.clone());
+                            store.run(move |db|db.cache_series_nodes(&a,&m,Some(&id),&nodes)).await?;
+                        }
+                        let count=records.len();
+                        store.run(move |db|db.merge_series(&account,&movie,&records,true)).await?;
+                        Ok(count)
+                    }).await;
                     continue;
                 }
                 Command::Play(selection, reply) => {
@@ -142,7 +187,7 @@ pub fn worker(mut commands: mpsc::UnboundedReceiver<Command>, events: mpsc::Unbo
                     finish_playback(portal.as_mut(), &link, position).await;
                     continue;
                 }
-                Command::Details(entry) => details(portal.as_mut(), entry)
+                Command::Details(entry) => details(portal.as_mut(), store.as_ref(), active_account.as_deref(), entry)
                     .await
                     .map_or_else(Event::Error, Event::Details),
             };
@@ -251,7 +296,7 @@ async fn finish_playback(portal: Option<&mut Stalker>, link: &Playback, position
     }
 }
 
-async fn details(portal: Option<&mut Stalker>, entry: Entry) -> Result<String, String> {
+async fn details(portal: Option<&mut Stalker>, store: Option<&Store>, account: Option<&str>, entry: Entry) -> Result<String, String> {
     let raw: Value = serde_json::from_str(&entry.item.raw).map_err(|_| "Invalid item")?;
     let data = if entry.item.kind == "movie" {
         portal
@@ -262,6 +307,10 @@ async fn details(portal: Option<&mut Stalker>, entry: Entry) -> Result<String, S
     } else {
         raw
     };
+    if let (Some(store),Some(account))=(store,account) {
+        let (a,k,id,payload)=(account.to_owned(),entry.item.kind.clone(),entry.item.id.clone(),data.to_string());
+        store.run(move |db|db.cache_metadata(&a,&k,&id,&payload)).await?;
+    }
     Ok([
         "name",
         "title",
