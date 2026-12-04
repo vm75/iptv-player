@@ -19,6 +19,18 @@ impl Library {
         if name.trim().is_empty(){return Err(rusqlite::Error::InvalidQuery);}
         if self.db.execute("UPDATE profiles SET name=?3 WHERE account=?1 AND id=?2",params![account,id,name.trim()])?!=1{return Err(rusqlite::Error::InvalidQuery);}Ok(())
     }
+    /// Delete only the specified inactive profile, not its shared catalog.
+    pub fn delete_profile(&mut self,account:&str,id:i64,active:i64)->Result<()>{
+        if id==active{return Err(rusqlite::Error::InvalidQuery);}
+        let tx=self.db.transaction()?;
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM profiles WHERE account=?1 AND id=?2)",params![account,id],|r|r.get::<_,bool>(0))?{return Err(rusqlite::Error::InvalidQuery);}
+        tx.execute("DELETE FROM collection_items WHERE collection IN(SELECT id FROM collections WHERE profile=?1)",[id])?;
+        for table in ["collections","watch_sessions","watch","favorites","exclusions","profile_preferences"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE profile=?1"),[id])?;
+        }
+        tx.execute("DELETE FROM profiles WHERE id=?1",[id])?;
+        tx.commit()
+    }
     pub fn preference(&self,profile:i64,key:&str)->Result<Option<String>> {
         self.db.query_row("SELECT value FROM profile_preferences WHERE profile=?1 AND key=?2",params![profile,key],|r|r.get(0)).optional()
     }
@@ -37,9 +49,9 @@ impl Library {
         let Some((profile,kind,id))=row else{return Ok(());};
         let (position,duration,played)=(position.max(0),duration.max(0),played.max(0));
         tx.execute("UPDATE watch_sessions SET position=?2,duration=?3,played=MAX(played,?4),finished=MAX(finished,?5),ended=CASE WHEN ?6 THEN unixepoch() ELSE NULL END WHERE id=?1",params![session,position,duration,played,finished,end])?;
-        if kind!="live" && (played>=30 || finished) {
+        if kind!="live" && (played>0 || finished) {
             let watched=finished || (duration>0 && position as f64/duration as f64>=0.9);
-            tx.execute("INSERT INTO watch VALUES(?1,?2,?3,?4,?5,?6,unixepoch()) ON CONFLICT(profile,kind,id) DO UPDATE SET position=excluded.position,duration=excluded.duration,watched=MAX(watch.watched,excluded.watched),last_played=excluded.last_played",params![profile,kind,id,position,duration,watched])?;
+            tx.execute("INSERT INTO watch VALUES(?1,?2,?3,?4,?5,?6,CASE WHEN ?7 THEN unixepoch() ELSE NULL END) ON CONFLICT(profile,kind,id) DO UPDATE SET position=excluded.position,duration=CASE WHEN excluded.duration>0 THEN excluded.duration ELSE watch.duration END,watched=MAX(watch.watched,excluded.watched),last_played=COALESCE(excluded.last_played,watch.last_played)",params![profile,kind,id,position,duration,watched,played>=30||finished])?;
         }
         tx.commit()
     }
@@ -89,11 +101,12 @@ impl Library {
           items AS (
             SELECT account,kind,id,parent,title,raw,added,NULL AS series,NULL AS season,NULL AS episode,NULL AS number FROM visible
             UNION ALL
-            SELECT DISTINCT e.account,'episode',i.watch_id,e.series,v.title||' · '||e.title,'{}',NULL,e.series,e.season,e.id,n.number
+            SELECT e.account,'episode',i.watch_id,e.series,MIN(v.title)||' · '||e.title,'{}',NULL,e.series,e.season,e.id,n.number
             FROM visible v JOIN series_episodes e ON e.account=v.account AND (e.series=v.id OR e.series=CASE WHEN json_valid(v.raw) THEN CAST(json_extract(v.raw,'$.movie_id') AS TEXT) END)
             JOIN episode_identity i ON i.account=e.account AND i.series=e.series AND i.season=e.season AND i.id=e.id
             LEFT JOIN series_nodes n ON n.account=e.account AND n.series=e.series AND n.season=e.season AND n.id=e.id
-            WHERE v.kind='series'),
+            WHERE v.kind='series' OR (v.kind='movie' AND CASE WHEN json_valid(v.raw) THEN CAST(json_extract(v.raw,'$.is_series') AS TEXT)='1' ELSE 0 END)
+            GROUP BY e.account,e.series,e.season,e.id,i.watch_id,e.title,n.number),
           recent AS (SELECT kind,media_id,MAX(started) AS last FROM watch_sessions WHERE profile=?1 AND (played>=30 OR finished=1) GROUP BY kind,media_id)
           SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0),m.series,m.season,m.episode,m.number,COALESCE(r.last,w.last_played,0)
           FROM items m LEFT JOIN watch w ON w.profile=?1 AND w.kind=m.kind AND w.id=m.id
@@ -106,7 +119,7 @@ impl Library {
             PersonalView::Favorites=>("f.id IS NOT NULL","m.title COLLATE NOCASE",0),
             PersonalView::PortalFavorites=>("m.kind='live' AND EXISTS(SELECT 1 FROM portal_favorites pf WHERE pf.account=m.account AND pf.id=m.id)","m.title COLLATE NOCASE",0),
             PersonalView::Collection(c)=>("EXISTS(SELECT 1 FROM collection_items ci JOIN collections co ON co.id=ci.collection WHERE co.profile=?1 AND co.id=?3 AND ci.kind=m.kind AND ci.id=m.id)","(SELECT rank FROM collection_items WHERE collection=?3 AND kind=m.kind AND id=m.id)",c),
-            PersonalView::ContinueSeries=>("m.kind='series' AND EXISTS(SELECT 1 FROM episode_identity i JOIN watch ew ON ew.profile=?1 AND ew.kind='episode' AND ew.id=i.watch_id WHERE i.account=m.account AND (i.series=m.id OR i.series=CASE WHEN json_valid(m.raw) THEN CAST(json_extract(m.raw,'$.movie_id') AS TEXT) END) AND ew.last_played IS NOT NULL)","m.title COLLATE NOCASE",0),
+            PersonalView::ContinueSeries=>("m.kind='series' AND EXISTS(SELECT 1 FROM episode_identity i JOIN watch ew ON ew.profile=?1 AND ew.kind='episode' AND ew.id=i.watch_id WHERE i.account=m.account AND (i.series=m.id OR i.series=CASE WHEN json_valid(m.raw) THEN CAST(json_extract(m.raw,'$.movie_id') AS TEXT) END) AND (ew.last_played IS NOT NULL OR ew.position>0 OR ew.watched=1)) AND (NOT EXISTS(SELECT 1 FROM series_coverage sc WHERE sc.account=m.account AND sc.series=COALESCE(CASE WHEN json_valid(m.raw) THEN NULLIF(CAST(json_extract(m.raw,'$.movie_id') AS TEXT),'0') END,m.id) AND sc.complete=1) OR EXISTS(SELECT 1 FROM episode_identity i LEFT JOIN watch ew ON ew.profile=?1 AND ew.kind='episode' AND ew.id=i.watch_id WHERE i.account=m.account AND i.series=COALESCE(CASE WHEN json_valid(m.raw) THEN NULLIF(CAST(json_extract(m.raw,'$.movie_id') AS TEXT),'0') END,m.id) AND COALESCE(ew.watched,0)=0))","m.title COLLATE NOCASE",0),
         };
         let sql=format!("{source} WHERE {condition} AND ?3>=0 ORDER BY {order},m.kind,m.id LIMIT ?2");
         let mut s=self.db.prepare(&sql)?;
@@ -117,8 +130,10 @@ impl Library {
         })?;rows.collect()
     }
     pub fn next_episode(&self,profile:i64,series:&str)->Result<Option<PersonalItem>>{
+        let visible:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 AND (m.kind='series' OR (m.kind='movie' AND CASE WHEN json_valid(m.raw) THEN CAST(json_extract(m.raw,'$.is_series') AS TEXT)='1' ELSE 0 END)) AND (m.id=?2 OR CASE WHEN json_valid(m.raw) THEN CAST(json_extract(m.raw,'$.movie_id') AS TEXT)=?2 ELSE 0 END) AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)))",params![profile,series],|r|r.get(0))?;
+        if !visible{return Ok(None);}
         let status=self.series_status(profile,series)?;
-        let Some(e)=status.episodes.iter().find(|e|!e.watched && e.position>0).or_else(||status.next_unwatched()) else{return Ok(None);};
+        let Some(e)=status.next_unwatched() else{return Ok(None);};
         let number=self.db.query_row("SELECT n.number FROM profiles p JOIN series_nodes n ON n.account=p.account WHERE p.id=?1 AND n.series=?2 AND n.season=?3 AND n.id=?4",params![profile,series,e.episode.season,e.episode.id],|r|r.get::<_,Option<String>>(0)).optional()?.flatten();
         Ok(Some(PersonalItem{entry:Entry{item:Item{id:e.episode.watch_id.clone(),kind:"episode".into(),parent:Some(series.into()),title:e.episode.title.clone(),raw:"{}".into(),added:None},favorite:false,watched:false,position:e.position},episode:Some((series.into(),e.episode.season.clone(),e.episode.id.clone(),number)),last_played:0}))
     }
