@@ -19,7 +19,7 @@ impl Library {
     pub fn open(path:impl AsRef<Path>)->Result<Self>{Self::init(Connection::open(path)?)}
     pub fn memory()->Result<Self>{Self::init(Connection::open_in_memory()?)}
     fn init(db:Connection)->Result<Self>{
-        db.execute_batch(include_str!("../schema.sql"))?;
+        db.execute_batch("PRAGMA foreign_keys=ON;")?;
         services::migrate(&db)?;
         Ok(Self{db})
     }

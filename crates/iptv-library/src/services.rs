@@ -5,6 +5,7 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
     if version > 1 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
+        tx.execute_batch(include_str!("../schema.sql"))?;
         tx.execute_batch("
             CREATE TABLE IF NOT EXISTS series_episodes(
                 account TEXT NOT NULL, series TEXT NOT NULL, season TEXT NOT NULL,
@@ -150,5 +151,28 @@ mod tests {
         let db=Library::memory().unwrap();
         let p=db.profile("portal","A").unwrap();
         assert!(!db.series_status(p,"missing").unwrap().caught_up());
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    #[test]
+    fn legacy_database_preserves_watch_and_is_idempotent() {
+        let db=Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../schema.sql")).unwrap();
+        db.execute("INSERT INTO profiles VALUES(1,'account','Default')",[]).unwrap();
+        db.execute("INSERT INTO watch VALUES(1,'movie','1',120,600,0,1)",[]).unwrap();
+        migrate(&db).unwrap();
+        migrate(&db).unwrap();
+        let lib=Library { db };
+        assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    }
+    #[test]
+    fn future_database_is_rejected() {
+        let db=Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA user_version=999").unwrap();
+        assert!(migrate(&db).is_err());
     }
 }
