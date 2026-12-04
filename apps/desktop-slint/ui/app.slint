@@ -5,7 +5,7 @@ import { Button, NavItem } from "controls.slint";
 export struct CategoryItem { id: string, title: string, hidden: bool }
 export struct CollectionItem { id: string, title: string }
 export struct MediaRow { id: string, kind: string, title: string, favorite: bool, watched: bool, artwork: image }
-export struct CatalogGridRow { first: MediaRow, second: MediaRow, third: MediaRow, second-visible: bool, third-visible: bool }
+export struct CatalogGridRow { items: [MediaRow] }
 export struct HomeRow { id: string, kind: string, title: string, subtitle: string, progress: float, progress-known: bool, artwork-kind: string, artwork-id: string, artwork: image }
 export struct EpisodeRow { id: string, season-id: string, season: string, title: string, subtitle: string, watched: bool, favorite: bool }
 export struct SeasonRow { id: string, title: string }
@@ -141,9 +141,10 @@ component ContinueCard inherits Rectangle {
     in property <HomeRow> item;
     callback resume();
     callback inspect();
+    callback mark-watched();
     border-radius: Theme.radius;
     clip: true;
-    private property <length> art-height: max(0px, root.height - 58px);
+    private property <length> art-height: max(0px, root.height - 90px);
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: root.art-height;
         background: Theme.raised; border-radius: Theme.radius; clip: true;
@@ -192,18 +193,23 @@ component ContinueCard inherits Rectangle {
         x: 0px; y: root.art-height + 10px; width: parent.width; height: 48px;
         clicked => { root.inspect(); }
     }
+    if root.item.kind == "movie": Button {
+        x: 0px; y: root.art-height + 58px; width: parent.width;
+        text: "Mark watched"; clicked => { root.mark-watched(); }
+    }
 }
 
 component ContinueWatching inherits Rectangle {
     in property <[HomeRow]> items;
     callback resume(string, string);
     callback inspect(string, string);
+    callback mark-watched(string);
     min-width: 0px; min-height: 0px; vertical-stretch: 1;
     clip: true;
     private property <length> grid-width: max(1px, root.width - 12px);
     private property <int> columns: root.grid-width >= 1180px ? 6 : (root.grid-width >= 850px ? 5 : (root.grid-width >= 680px ? 4 : (root.grid-width >= 490px ? 3 : (root.grid-width >= 300px ? 2 : 1))));
     private property <length> card-width: min(220px, max(1px, (root.grid-width - (root.columns - 1) * Theme.gap) / root.columns));
-    private property <length> card-height: root.card-width * 1.5 + 58px;
+    private property <length> card-height: root.card-width * 1.5 + 90px;
     private property <length> grid-height: Math.ceil(root.items.length * 1.0 / root.columns) * (root.card-height + Theme.gap);
     if root.items.length == 0: Text {
         x: 0px; y: 12px; width: parent.width; height: 22px;
@@ -223,6 +229,7 @@ component ContinueWatching inherits Rectangle {
                 item: item;
                 resume => { root.resume(item.kind, item.id); }
                 inspect => { root.inspect(item.artwork-kind, item.artwork-id); }
+                mark-watched => { root.mark-watched(item.id); }
             }
         }
     }
@@ -250,81 +257,73 @@ component MediaTitle inherits Rectangle {
     hit := TouchArea { clicked => { root.clicked(); } }
 }
 
+// A poster is the navigation target; secondary actions live in details.
 component CatalogPoster inherits Rectangle {
     in property <MediaRow> item;
-    in property <bool> collection-open: false;
     callback request-artwork(string, string);
     callback action(string, string, string, string, bool);
-    preferred-width: 180px;
     min-width: 0px;
-    height: 254px;
+    height: self.width * 1.5 + 44px;
     clip: true;
-    border-radius: 8px;
-    background: Theme.raised;
-    border-color: Theme.border;
-    border-width: 1px;
     init => { if root.item.id != "" { root.request-artwork(root.item.kind, root.item.id); } }
-    VerticalLayout {
-        padding: 6px;
-        spacing: 4px;
-        Rectangle {
-            horizontal-stretch: 1;
-            height: 142px;
-            background: Theme.hover;
-            border-radius: 5px;
-            Image { source: root.item.artwork; image-fit: contain; width: parent.width; height: parent.height; }
-            TouchArea { clicked => { root.action("open", root.item.kind, root.item.id, root.item.title, false); } }
+    accessible-role: button;
+    accessible-label: "Open " + root.item.title;
+    accessible-action-default => { root.action("open", root.item.kind, root.item.id, root.item.title, false); }
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.action("open", root.item.kind, root.item.id, root.item.title, false);
+                accept
+            } else { reject }
         }
-        Text {
-            text: root.item.title + (root.item.watched ? "  ✓" : "");
-            color: Theme.text;
-            font-size: 13px;
-            height: 34px;
-            wrap: word-wrap;
-            overflow: elide;
+    }
+    Rectangle {
+        width: parent.width; height: parent.width * 1.5;
+        background: Theme.surface; border-radius: Theme.radius;
+        border-width: 1px; border-color: keys.has-focus || hit.has-hover ? Theme.accent : Theme.border;
+        clip: true;
+        Image { source: root.item.artwork; image-fit: contain; width: parent.width; height: parent.height; }
+        if root.item.artwork.width == 0: Image {
+            source: @image-url("icons/movies.svg"); width: 32px; height: 32px;
         }
-        HorizontalLayout {
-            spacing: 4px;
-            Button { text: root.item.kind == "series" ? "Episodes" : "Details"; clicked => { root.action("open", root.item.kind, root.item.id, root.item.title, false); } }
-            Button { text: root.item.favorite ? "★" : "☆"; clicked => { root.action("favorite", root.item.kind, root.item.id, root.item.title, false); } }
-            if root.item.kind == "movie": Button { text: "Play"; clicked => { root.action("play", root.item.kind, root.item.id, root.item.title, false); } }
+        hit := TouchArea { clicked => { keys.focus(); root.action("open", root.item.kind, root.item.id, root.item.title, false); } }
+        Button {
+            x: parent.width - 34px; y: 5px; width: 29px;
+            text: root.item.favorite ? "♥" : "♡";
+            primary: root.item.favorite;
+            clicked => { root.action("favorite", root.item.kind, root.item.id, root.item.title, false); }
         }
-        HorizontalLayout {
-            spacing: 4px;
-            if root.item.kind == "movie": Button { text: root.item.watched ? "Unwatch" : "Watched"; clicked => { root.action("watched", root.item.kind, root.item.id, root.item.title, !root.item.watched); } }
-            if root.item.kind == "movie": Button { text: "Download"; clicked => { root.action("download", root.item.kind, root.item.id, root.item.title, false); } }
-            if root.collection-open: Button { text: "Add"; clicked => { root.action("collect", root.item.kind, root.item.id, root.item.title, false); } }
+        if root.item.watched: Rectangle {
+            x: 5px; y: 5px; width: 25px; height: 25px; border-radius: 5px;
+            background: Theme.surface;
+            Text { text: "✓"; color: Theme.online; horizontal-alignment: center; vertical-alignment: center; }
         }
+    }
+    Text {
+        x: 0px; y: parent.width * 1.5 + 5px; width: parent.width; height: 35px;
+        text: root.item.title; color: Theme.text; font-size: Theme.body-size;
+        font-weight: 600; wrap: word-wrap; overflow: elide;
+    }
+    TouchArea {
+        x: 0px; y: parent.width * 1.5; width: parent.width; height: 44px;
+        clicked => { keys.focus(); root.action("open", root.item.kind, root.item.id, root.item.title, false); }
     }
 }
 
-component CatalogGridRowView inherits HorizontalLayout {
+// Keep row virtualization, even for the Everything category.
+component CatalogGridRowView inherits Rectangle {
     in property <CatalogGridRow> group-model;
-    in property <bool> collection-open: false;
+    in property <int> columns: 3;
     callback request-artwork(string, string);
     callback action(string, string, string, string, bool);
-    spacing: 8px;
+    private property <length> card-width: min(200px, max(1px, (root.width - 12px - (root.columns - 1) * Theme.gap) / root.columns));
     min-width: 0px;
-    CatalogPoster {
-        item: root.group-model.first;
-        collection-open: root.collection-open;
-        horizontal-stretch: 1;
-        request-artwork(kind, id) => { root.request-artwork(kind, id); }
-        action(action, kind, id, title, value) => { root.action(action, kind, id, title, value); }
-    }
-    CatalogPoster {
-        visible: root.group-model.second-visible;
-        item: root.group-model.second;
-        collection-open: root.collection-open;
-        horizontal-stretch: 1;
-        request-artwork(kind, id) => { root.request-artwork(kind, id); }
-        action(action, kind, id, title, value) => { root.action(action, kind, id, title, value); }
-    }
-    CatalogPoster {
-        visible: root.group-model.third-visible;
-        item: root.group-model.third;
-        collection-open: root.collection-open;
-        horizontal-stretch: 1;
+    height: root.card-width * 1.5 + 44px + Theme.gap;
+    for item[index] in root.group-model.items: CatalogPoster {
+        x: index * (root.card-width + Theme.gap); y: 0px;
+        width: root.card-width;
+        item: item;
         request-artwork(kind, id) => { root.request-artwork(kind, id); }
         action(action, kind, id, title, value) => { root.action(action, kind, id, title, value); }
     }
@@ -349,7 +348,7 @@ component SearchResultRow inherits HorizontalLayout {
     if root.result.kind == "series": Button { text: "Episodes"; clicked => { root.open(root.result.kind, root.result.id, root.result.title); } }
     if root.result.kind != "series": Button { text: "Play"; clicked => { root.play(root.result.kind, root.result.id, root.result.title); } }
     Button { text: root.result.favorite ? "★" : "☆"; clicked => { root.favorite(root.result.kind, root.result.id); } }
-    if root.result.kind != "live": Button { text: root.result.watched ? "Watched" : "Mark watched"; clicked => { root.watched(root.result.kind, root.result.id, !root.result.watched); } }
+    if root.result.kind == "series" || root.result.kind == "episode": Button { text: root.result.watched ? "Watched" : "Mark watched"; clicked => { root.watched(root.result.kind, root.result.id, !root.result.watched); } }
     if root.result.kind == "live" || root.result.kind == "movie": Button { text: root.result.kind == "live" ? "Record" : "Download"; clicked => { root.transfer("download", root.result.kind, root.result.id, root.result.title); } }
     if root.collection-open: Button { text: "Add to collection"; clicked => { root.collect(root.result.kind, root.result.id); } }
 }
@@ -365,7 +364,10 @@ export component AppWindow inherits Window {
     private property <bool> narrow-window: root.width < 900px;
     private property <bool> compact-live: root.width - root.shell-sidebar-width < 960px;
     private property <bool> live-session-visible: root.playback-kind == "live" && root.selected-channel-id != "";
-    private property <bool> compact-posters: root.width - root.shell-sidebar-width < 750px;
+    out property <int> catalog-columns: max(1, min(8, Math.floor((root.width - root.shell-sidebar-width - (root.narrow-window ? 130px : 174px) - (root.narrow-window ? 40px : 60px)) / 145px)));
+    in-out property <bool> catalog-list-mode: false;
+    callback reflow-catalog();
+    changed catalog-columns => { root.reflow-catalog(); }
     private property <bool> narrow-sidebar-open: false;
     private property <bool> effective-compact-sidebar: root.narrow-window ? !root.narrow-sidebar-open : root.sidebar-collapsed;
     private property <length> shell-sidebar-width: root.effective-compact-sidebar ? 60px : (root.narrow-window ? 168px : 204px);
@@ -529,7 +531,7 @@ export component AppWindow inherits Window {
                                             root.toggle-favorite(kind, id);
                                         } else if action == "watched" {
                                             if kind == "series" { root.mark-series-watched(id, value); }
-                                            else { root.toggle-watched(kind, id, value); }
+                                            else if kind == "episode" { root.toggle-watched(kind, id, value); }
                                         } else if action == "download" {
                                             root.enqueue-transfer(kind, id, title);
                                         } else if action == "collect" {
@@ -602,7 +604,7 @@ export component AppWindow inherits Window {
                 Text { text: root.active-screen == "Home" ? "Continue Watching" : root.active-screen; color: Theme.text; font-size: root.narrow-window ? 20px : Theme.heading-size; font-weight: 700; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                 if root.active-screen == "Live TV" || root.active-screen == "Movies" || root.active-screen == "TV Series": LineEdit {
                     width: root.narrow-window ? 155px : 240px;
-                    placeholder-text: root.active-screen == "Live TV" ? "Filter channels..." : "Filter titles...";
+                    placeholder-text: root.active-screen == "Live TV" ? "Filter channels..." : (root.active-screen == "Movies" ? "Filter movies..." : "Filter series...");
                     text <=> root.catalog-filter;
                     edited(text) => { root.catalog-scroll-y = 0px; root.filter-catalog(text); }
                 }
@@ -611,7 +613,7 @@ export component AppWindow inherits Window {
             }
             if root.active-screen == "Downloads/Recordings": Button { text: "Refresh queue"; clicked => { root.load-transfers(); } }
             if root.active-screen != "Home" || root.connection-label != "Online": Text { height: 16px; text: root.status; color: Theme.muted; font-size: Theme.small-size; overflow: elide; }
-            if root.artwork-preview.width > 0: Rectangle {
+            if root.artwork-preview.width > 0 && !root.details-open && root.active-screen != "Movies" && root.active-screen != "TV Series": Rectangle {
                 height: 148px;
                 background: Theme.surface;
                 border-color: Theme.border;
@@ -661,6 +663,8 @@ export component AppWindow inherits Window {
                     clicked => { root.save-catalog-sort(Math.mod(root.catalog-sort-index + 1, 5)); }
                 }
                 Rectangle { horizontal-stretch: 1; }
+                if root.active-screen == "Movies" || root.active-screen == "TV Series": Button { text: "Grid"; primary: !root.catalog-list-mode; clicked => { root.catalog-list-mode = false; root.catalog-scroll-y = 0px; } }
+                if root.active-screen == "Movies" || root.active-screen == "TV Series": Button { text: "List"; primary: root.catalog-list-mode; clicked => { root.catalog-list-mode = true; root.catalog-scroll-y = 0px; } }
                 if root.active-screen == "Live TV" && root.compact-live: Button {
                     text: root.live-player-expanded ? "Browse channels" : "Player / Guide";
                     clicked => { root.live-player-expanded = !root.live-player-expanded; }
@@ -671,6 +675,7 @@ export component AppWindow inherits Window {
                 items: root.home-items;
                 resume(kind, id) => { root.play-media(kind, id); }
                 inspect(kind, id) => { root.preview-media(kind, id); }
+                mark-watched(id) => { root.toggle-watched("movie", id, true); }
             }
             if root.active-screen != "Home": Rectangle {
                 min-height: 0px;
@@ -795,7 +800,7 @@ export component AppWindow inherits Window {
                             if item.kind == "series": Button { text: "Episodes"; clicked => { root.open-series(item.id, item.title); } }
                             if item.kind != "series": Button { text: "Play"; clicked => { root.play-media(item.kind, item.id); } }
                             Button { text: item.favorite ? "★" : "☆"; clicked => { root.toggle-favorite(item.kind, item.id); } }
-                            if item.kind != "live": Button { text: item.watched ? "Watched" : "Mark watched"; clicked => { root.toggle-watched(item.kind, item.id, !item.watched); } }
+                            if item.kind == "series" || item.kind == "episode": Button { text: item.watched ? "Watched" : "Mark watched"; clicked => { root.toggle-watched(item.kind, item.id, !item.watched); } }
                             if root.active-screen == "Collection": HorizontalLayout {
                                 Button { text: "↑"; clicked => { root.move-collection-item(item.kind, item.id, true); } }
                                 Button { text: "↓"; clicked => { root.move-collection-item(item.kind, item.id, false); } }
@@ -884,7 +889,7 @@ export component AppWindow inherits Window {
                                     if root.live-items.length == 0: Text { height: 18px; text: "Choose a category"; color: Theme.muted; font-size: Theme.small-size; overflow: elide; }
                                 }
                             }
-                            if (root.active-screen == "Movies" || root.active-screen == "TV Series") && !root.compact-posters: ListView {
+                            if (root.active-screen == "Movies" || root.active-screen == "TV Series") && !root.catalog-list-mode: ListView {
                                 min-width: 0px;
                                 min-height: 0px;
                                 horizontal-stretch: 1;
@@ -892,20 +897,19 @@ export component AppWindow inherits Window {
                                 content-y <=> root.catalog-scroll-y;
                                 for group in root.catalog-grid: CatalogGridRowView {
                                     group-model: group;
-                                    collection-open: root.collection-title != "";
+                                    columns: root.catalog-columns;
                                     request-artwork(kind, id) => { root.request-catalog-artwork(kind, id); }
                                     action(action, kind, id, title, value) => { root.catalog-action(action, kind, id, title, value); }
                                 }
                             }
-                            if (root.active-screen == "Movies" || root.active-screen == "TV Series") && root.compact-posters: ListView {
+                            if (root.active-screen == "Movies" || root.active-screen == "TV Series") && root.catalog-list-mode: ListView {
                                 min-width: 0px; min-height: 0px;
                                 horizontal-stretch: 1; vertical-stretch: 1;
                                 content-y <=> root.catalog-scroll-y;
-                                for item in root.live-items: CatalogPoster {
-                                    item: item;
-                                    collection-open: root.collection-title != "";
-                                    request-artwork(kind, id) => { root.request-catalog-artwork(kind, id); }
-                                    action(action, kind, id, title, value) => { root.catalog-action(action, kind, id, title, value); }
+                                for item in root.live-items: HorizontalLayout {
+                                    height: 50px; spacing: 8px;
+                                    MediaTitle { text: item.title + (item.watched ? "  ✓" : ""); clicked => { root.catalog-action("open", item.kind, item.id, item.title, false); } }
+                                    Button { text: item.favorite ? "♥" : "♡"; primary: item.favorite; clicked => { root.toggle-favorite(item.kind, item.id); } }
                                 }
                             }
                             if root.active-screen == "Live TV" && (!root.compact-live || root.live-player-expanded): Rectangle {
@@ -1159,7 +1163,6 @@ export component AppWindow inherits Window {
                     Button { text: "Resume / Play"; clicked => { root.details-open = false; root.play-media(root.details-kind, root.details-id); } }
                     if root.details-kind == "movie": Button { text: "Restart"; clicked => { root.details-open = false; root.restart-media(root.details-kind, root.details-id); } }
                     if root.details-kind == "movie": Button { text: "Download"; clicked => { root.enqueue-transfer(root.details-kind, root.details-id, root.details-title); } }
-                    if root.details-kind == "movie": Button { text: "Mark watched"; clicked => { root.toggle-watched(root.details-kind, root.details-id, true); } }
                     if root.details-kind == "movie" && root.collection-title != "": Button { text: "Add to " + root.collection-title; clicked => { root.add-collection-item(root.details-kind, root.details-id); } }
                     Button { text: "Favorite"; clicked => { root.toggle-favorite(root.details-kind, root.details-id); } }
                     Rectangle { horizontal-stretch: 1; }
