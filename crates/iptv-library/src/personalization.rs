@@ -117,7 +117,8 @@ impl Library {
           SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0),m.series,m.season,m.episode,m.number,COALESCE(r.last,w.last_played,0)
           FROM items m LEFT JOIN watch w ON w.profile=?1 AND w.kind=m.kind AND w.id=m.id
           LEFT JOIN favorites f ON f.profile=?1 AND f.kind=m.kind AND f.id=m.id
-          LEFT JOIN recent r ON r.kind=m.kind AND r.media_id=m.id";
+          LEFT JOIN recent r ON r.kind=m.kind AND r.media_id=m.id".replace("COALESCE(w.watched,0)",&series_watched_sql("?1"));
+        let continue_condition=format!("{SERIES_ROW} AND EXISTS(SELECT 1 FROM episode_identity i JOIN watch ew ON ew.profile=?1 AND ew.kind='episode' AND ew.id=i.watch_id WHERE i.account=m.account AND i.series={SERIES_ID} AND (ew.last_played IS NOT NULL OR ew.position>0 OR ew.watched=1)) AND NOT ({})",series_watched_sql("?1"));
         let (condition,order,collection)=match view{
             PersonalView::Recent=>("m.kind IN('movie','episode') AND (r.last IS NOT NULL OR w.last_played IS NOT NULL)","COALESCE(r.last,w.last_played,0) DESC",0),
             PersonalView::Resume=>("m.kind IN('movie','episode') AND w.position>0 AND w.watched=0","COALESCE(r.latest,w.last_played,0) DESC",0),
@@ -125,7 +126,7 @@ impl Library {
             PersonalView::Favorites=>("f.id IS NOT NULL","m.title COLLATE NOCASE",0),
             PersonalView::PortalFavorites=>("m.kind='live' AND EXISTS(SELECT 1 FROM portal_favorites pf WHERE pf.account=m.account AND pf.id=m.id)","m.title COLLATE NOCASE",0),
             PersonalView::Collection(c)=>("EXISTS(SELECT 1 FROM collection_items ci JOIN collections co ON co.id=ci.collection WHERE co.profile=?1 AND co.id=?3 AND ci.kind=m.kind AND ci.id=m.id)","(SELECT rank FROM collection_items WHERE collection=?3 AND kind=m.kind AND id=m.id)",c),
-            PersonalView::ContinueSeries=>("m.kind='series' AND EXISTS(SELECT 1 FROM episode_identity i JOIN watch ew ON ew.profile=?1 AND ew.kind='episode' AND ew.id=i.watch_id WHERE i.account=m.account AND (i.series=m.id OR i.series=CASE WHEN json_valid(m.raw) THEN CAST(json_extract(m.raw,'$.movie_id') AS TEXT) END) AND (ew.last_played IS NOT NULL OR ew.position>0 OR ew.watched=1)) AND (NOT EXISTS(SELECT 1 FROM series_coverage sc WHERE sc.account=m.account AND sc.series=COALESCE(CASE WHEN json_valid(m.raw) THEN NULLIF(CAST(json_extract(m.raw,'$.movie_id') AS TEXT),'0') END,m.id) AND sc.complete=1) OR EXISTS(SELECT 1 FROM episode_identity i LEFT JOIN watch ew ON ew.profile=?1 AND ew.kind='episode' AND ew.id=i.watch_id WHERE i.account=m.account AND i.series=COALESCE(CASE WHEN json_valid(m.raw) THEN NULLIF(CAST(json_extract(m.raw,'$.movie_id') AS TEXT),'0') END,m.id) AND COALESCE(ew.watched,0)=0))","m.title COLLATE NOCASE",0),
+            PersonalView::ContinueSeries=>(continue_condition.as_str(),"m.title COLLATE NOCASE",0),
         };
         let sql=format!("{source} WHERE {condition} AND ?3>=0 ORDER BY {order},m.kind,m.id LIMIT ?2");
         let mut s=self.db.prepare(&sql)?;
@@ -202,9 +203,13 @@ mod tests {
         assert_eq!(db.next_episode(b,"s").unwrap().unwrap().episode.unwrap().1,"1");
         db.mark_series(a,"s",None,None,true).unwrap();
         assert!(db.series_status(a,"s").unwrap().caught_up());
+        assert!(db.query(a,"series",None,"",Sort::Name,20,0).unwrap()[0].watched);
+        assert!(!db.query(b,"series",None,"",Sort::Name,20,0).unwrap()[0].watched);
+        assert!(db.search(a,"Show",20,0).unwrap()[0].watched);
         assert!(db.personal_items(a,PersonalView::ContinueSeries,20).unwrap().is_empty());
         db.cache_series_nodes("portal","s",Some("2"),&[node("1","Episode 1"),node("2","New")]).unwrap();
         assert!(!db.series_status(a,"s").unwrap().caught_up());
+        assert!(!db.query(a,"series",None,"",Sort::Name,20,0).unwrap()[0].watched);
         assert_eq!(db.next_episode(a,"s").unwrap().unwrap().episode.unwrap().2,"2");
         assert_eq!(db.personal_items(a,PersonalView::ContinueSeries,20).unwrap().len(),1);
         let id=serde_json::json!(["s","2","2"]).to_string();

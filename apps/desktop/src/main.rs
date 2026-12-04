@@ -279,6 +279,7 @@ fn build(app: &gtk::Application) {
     for (button, is_favorite) in [(&favorite, true), (&watched, false)] {
         let catalog = catalog.clone();
         let store = store.clone();
+        let portal = portal.clone();
         button.connect_clicked(move |_| {
             let Some(entry) = catalog.selected_entry() else {
                 return;
@@ -288,16 +289,26 @@ fn build(app: &gtk::Application) {
             };
             let catalog = catalog.clone();
             let store = store.clone();
+            let portal=portal.clone();
             glib::MainContext::default().spawn_local(async move {
+                let raw:Value=serde_json::from_str(&entry.item.raw).unwrap_or_default();
+                let flag=&raw["is_series"];
+                let is_series=entry.item.kind=="series" || (entry.item.kind=="movie" && (flag==true||flag==1||flag=="1"));
+                if !is_favorite && is_series {
+                    let id=field(&raw,&["movie_id"]).filter(|id|id!="0").unwrap_or_else(||entry.item.id.clone());
+                    let (reply,response)=tokio::sync::oneshot::channel();
+                    catalog.activity.set_text("Refreshing known episodes…");
+                    if portal.send(Command::SyncSeries(id,reply)).is_ok(){let _=response.await;}
+                }
                 let result = store
                     .run(move |db| {
                         if is_favorite {
                             db.favorite(profile, &entry.item.kind, &entry.item.id, !entry.favorite)
-                        } else if entry.item.kind=="series" {
+                        } else if is_series {
                             let raw:Value=serde_json::from_str(&entry.item.raw).unwrap_or_default();
                             let movie=field(&raw,&["movie_id"]).filter(|id|id!="0").unwrap_or(entry.item.id);
                             let status=db.series_status(profile,&movie)?;
-                            db.mark_series(profile,&movie,None,None,!status.caught_up()).map(|_|())
+                            db.mark_series(profile,&movie,None,None,!(!status.episodes.is_empty()&&status.episodes.iter().all(|e|e.watched))).map(|_|())
                         } else if entry.item.kind=="movie" {
                             db.mark(profile, &entry.item.kind, &entry.item.id, !entry.watched)
                         } else {Ok(())}

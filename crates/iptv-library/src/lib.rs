@@ -134,8 +134,9 @@ impl Library {
                   WHERE e.profile=p.id AND e.kind=c.kind AND e.category=c.category))",
             )
         };
+        let watched=series_watched_sql("p.id");
         let sql = format!(
-            "SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0)
+            "SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0)
              FROM {source}
              LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
              LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
@@ -146,6 +147,18 @@ impl Library {
         let rows=stmt.query_map(params![profile,kind,category,filter,limit,offset],|r|Ok(Entry{item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?}))?;
         rows.collect()
     }
+}
+
+pub(crate) const SERIES_ROW: &str = "(m.kind='series' OR (m.kind='movie' AND CASE WHEN json_valid(m.raw) THEN CAST(json_extract(m.raw,'$.is_series') AS TEXT)='1' ELSE 0 END))";
+pub(crate) const SERIES_ID: &str = "COALESCE(CASE WHEN json_valid(m.raw) THEN NULLIF(NULLIF(CAST(json_extract(m.raw,'$.movie_id') AS TEXT),'0'),'') END,m.id)";
+/// Derive the series badge from coverage and the episode-level watch state.
+pub(crate) fn series_watched_sql(profile:&str)->String{
+    format!("CASE WHEN {SERIES_ROW} THEN
+       EXISTS(SELECT 1 FROM series_coverage sc WHERE sc.account=m.account AND sc.series={SERIES_ID} AND sc.complete=1)
+       AND EXISTS(SELECT 1 FROM episode_identity i WHERE i.account=m.account AND i.series={SERIES_ID})
+       AND NOT EXISTS(SELECT 1 FROM episode_identity i LEFT JOIN watch ew ON ew.profile={profile} AND ew.kind='episode' AND ew.id=i.watch_id
+           WHERE i.account=m.account AND i.series={SERIES_ID} AND COALESCE(ew.watched,0)=0)
+       ELSE COALESCE(w.watched,0) END")
 }
 
 fn set_exclusion(db: &Connection, profile: i64, kind: &str, category: &str, hidden: bool) -> Result<()> {
