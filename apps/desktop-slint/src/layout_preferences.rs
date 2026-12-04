@@ -100,6 +100,14 @@ pub(crate) fn install(window: &AppWindow, path: &Path) -> slint::Timer {
     let path = path.to_owned();
     window.window().on_close_requested(move || {
         if let Some(window) = weak.upgrade() {
+            if window.get_profile_busy() {
+                let message = "Finish the current profile or portal change before closing.";
+                window.set_status(message.into());
+                if window.get_portal_editor_open() {
+                    window.set_portal_error(message.into());
+                }
+                return slint::CloseRequestResponse::KeepWindowShown;
+            }
             let mut layout = state.borrow_mut();
             capture(&window, &mut layout);
             if let Err(error) = save(&path, &layout) {

@@ -598,7 +598,9 @@ pub(super) fn install(window: &AppWindow, context: Context, mut events_rx: tokio
                 let endpoint = config.portal_endpoint().map_err(|error| error.to_string())?;
                 let account = iptv_library::portal_account_key(endpoint.as_str(), &config.mac);
                 let name = if settings.profile.trim().is_empty() { "Default".to_owned() } else { settings.profile.trim().to_owned() };
-                let account_label = endpoint.host_str().unwrap_or("Portal").to_owned();
+                let host = endpoint.host_str().unwrap_or("Portal");
+                let account_label = config.mac.get(12..).filter(|suffix| suffix.len() == 5)
+                    .map_or_else(|| host.to_owned(), |suffix| format!("{host} · …{suffix}"));
                 let account_for_db = account.clone();
                 let saved_profile = settings.profile_id;
                 let runtime = tokio::runtime::Runtime::new().map_err(|error| error.to_string())?;

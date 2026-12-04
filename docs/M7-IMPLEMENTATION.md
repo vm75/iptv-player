@@ -11,7 +11,7 @@ The five delivery milestones below group the detailed engineering phases in sect
 
 | Delivery milestone | Scope |
 | --- | --- |
-| M7.1 | UI foundation, profile and account transitions, cached startup and shell layout |
+| M7.1 | UI foundation, profile and account transitions, cached startup and shell layout; implementation present, local verification pending |
 | M7.2 | Catalog, discovery and watch management |
 | M7.3 | Playback and player integration |
 | M7.4 | Management, settings and UI polish |

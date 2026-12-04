@@ -31,7 +31,7 @@ This record reflects the current repository state. The Slint package is an early
 - Slint playback controls now include −10/+30 second seek, playback rate steps from 0.5× to 2×, Fit/Stretch/Fill aspect selection, and audio/subtitle track selectors with subtitle-off support. Seek and skip retain the selected rate; aspect choice is stored as a profile preference. Interactive validation is still pending.
 - Home loads profile-scoped Resume and Continue Series results from the shared watch-state service, sorts by recency, and shows cached server artwork, episode context, resume progress and a Resume action. Episode rows resolve through the shared core episode selection; the Slint player restores saved VOD/episode positions after GStreamer reports the stream ready. Artwork details remain available from a selected-title preview.
 - Favorites loads local profile favorites; Watch History combines recent VOD/episode history and the separately tracked live history.
-- Profiles lists and creates profiles scoped to the connected portal account, rejects empty names, switches by reconnecting the shared worker with the profile's stable ID, renames profiles, and confirms deletion of inactive profiles. The selected profile name is persisted in the existing portal settings and used for startup auto-connect.
+- Profiles lists, creates, renames and deletes inactive profiles within the selected portal account. Since consolidated M7.1, profile switching reuses the portal connection; the selected stable ID and compatibility name are saved for startup.
 - Collections lists the active profile's collections, opens a collection by stable ID, supports creating one, adding catalog items to the open collection, removing members, and reordering through the shared library API; creation rejects blank names and is profile-scoped.
 - Downloads/Recordings opens the existing persistent transfer manager once, scopes queue listing/actions to the connected account, enqueues movie downloads/live recordings from catalog rows and episode/series downloads from series details, supports stop/retry and confirmation before removal, and shuts the manager down before the portal worker.
 - Catalog rows carry stable IDs and profile-local favorite/watched state; the favorite and watched actions persist changes through the library and update visible indicators.
@@ -39,9 +39,9 @@ This record reflects the current repository state. The Slint package is an early
 - Added basic Live TV and movie playback from catalog, search and personal rows. Stream resolution and session acceptance use the shared core worker; the player records timed watch checkpoints and handles pause, stop, seekable VOD seeking, per-profile volume/mute, EOS and errors. Live streams cannot seek. Profile switch, reconnect and shutdown stop playback.
 - Window shutdown requests worker shutdown and flushes the library store.
 
-The current Slint package passes its build check and focused tests. The last full workspace test run predates recent Slint UI changes. The UI launch smoke check failed because this environment cannot open its configured X server. Neither video path nor playback has been run interactively or validated with a live portal session.
+The pre-consolidation Slint package passed its build check and focused tests. The recorded full workspace test run predates recent Slint UI and consolidated M7.1 changes. The UI launch smoke check failed because this environment cannot open its configured X server. Neither video path nor playback has been run interactively or validated with a live portal session.
 
-## Checks performed
+## Historical checks before consolidated M7.1
 
 | Check | Result |
 | --- | --- |
@@ -81,12 +81,36 @@ The user confirmed that `LIBGL_ALWAYS_SOFTWARE=1 cargo run --locked -p iptv-desk
 - CPU/GPU frame mailboxes reject samples from superseded profile scopes. Cached category refresh does not clear a user's already-selected items.
 - Added generation, saved-account switch/failure, cross-account stable-profile restoration, cancellation and layout preference regression tests. Build, tests, approved mockup image inspection, display testing and live portal verification were not possible in the editing environment; do not count this increment as M7.1 acceptance. GTK is unchanged.
 
+### Local M7.1 verification (required before acceptance)
+
+Run the backend and workspace checks; no new Cargo dependencies or lockfile changes are required.
+
+```sh
+cargo check --locked --workspace
+cargo test --locked --workspace
+cargo run --locked -p iptv-desktop-slint
+```
+
+Use a copied data directory or backup for destructive profile/credential tests. Never run GTK and Slint simultaneously against the same production transfer queue.
+
+- [ ] Existing `portal.json` (plain JSON or keyring marker), database, profile selection and Continue Watching load without migration or data loss.
+- [ ] Profile switching, including while authentication is pending, neither reconnects the account nor shows previous-profile artwork, cached rows, video, retry identity, history, favorites, collections or exclusions.
+- [ ] Profile creation rejects blank/duplicate names; rename retains history and active ID across restart; deletion confirms and rejects the active profile.
+- [ ] Add and switch two authorized portal accounts; edit credentials; switch back to each saved profile; remove inactive and active saved accounts with confirmation; local cache and downloads remain intact.
+- [ ] On connection failure, continue browsing cached categories, search and Home; selecting offline Everything/Favorites does not issue a sync.
+- [ ] During an online catalog sync, switch profiles and accounts; subsequent obsolete requests stop and stale completions never update the new scope.
+- [ ] Resize, maximize, collapse sidebar, close and relaunch; normal size and sidebar restore, X11 position restores when supported, Wayland placement is compositor-controlled.
+- [ ] Close during normal playback and during a pending network connection. Final watch checkpoint is committed under the original session; portal cleanup is bounded; no old profile retry selection remains.
+- [ ] Launch the existing GTK package separately with the active settings and data. GTK does not manage Slint's inactive saved-account archive.
+
+Status: consolidated M7.1 implementation is present in production code. These checks are pending local execution, not reported as passed.
+
 ## Outstanding acceptance work
 
 - Run backend and workspace checks after future implementation changes.
 - Run the application and validate startup, profile isolation, connection, category browsing, shutdown and persistence.
 - Exercise Home resume and next-episode playback against a portal account, including saved-position restoration and episode metadata resolution.
-- Complete profile/account management parity, verify saved active-profile restoration, request cancellation on profile change and category exclusion behavior across browsing/search.
+- Verify consolidated M7.1 account/profile CRUD, migration, stable active-profile restoration, cancellation on profile change and category exclusion behavior across browsing/search. See the checklist below.
 - Add episode details and visually validate the movie/series poster grid at small and large window sizes.
 - Validate the EPG cache/freshness states, progress timing and schedule presentation against an authorized portal.
 - Manually verify global search grouping, type filters and coverage indicators against complete and partially synced catalogs.

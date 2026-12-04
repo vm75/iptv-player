@@ -22,3 +22,9 @@ Security: store credentials in platform secret storage; redact device IDs, token
 - `iptv-core` defines playback controls, track selection, status and failures independently of GTK and GStreamer. The desktop implements the interface with GStreamer `playbin` and `gtk4paintablesink`.
 - The portal worker resolves stream links and releases links dropped before the desktop accepts them. The player checkpoints progress on teardown and requests a fresh link once after a recoverable stream failure. Window close gives queued portal cleanup up to five seconds to finish.
 - The shared library owns adjacent channel and episode lookup, profile playback preferences and the account-scoped short EPG cache.
+
+## M7.1 Slint application foundation
+
+- The Slint composition root owns the runtime and shared store/portal worker. `session_controller.rs` owns profile/account operations and UI event mapping, `session_view.rs` clears scoped presentation models, `profile_scope.rs` invalidates stale results, and `layout_preferences.rs` owns desktop window persistence. Core and library remain independent of Slint and GTK.
+- A saved portal account uses the existing endpoint-and-MAC account key. Inactive portal credentials use the same private-file/keyring mechanism as the selected GTK-compatible `portal.json`; the archive is not a second catalog or database. The optional stable profile ID is checked against the selected account before use. Profile names remain compatible with legacy settings.
+- Same-account switches retain the portal and account-owned catalog/download queue. Account changes disconnect the worker and reauthenticate; profile-scoped view data, playback retry identity and queued video samples are invalidated. Cached catalog and watch state are not deleted when credentials are removed.

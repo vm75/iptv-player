@@ -3270,7 +3270,12 @@ fn main() -> Result<(), slint::PlatformError> {
     let (shutdown, reply) = tokio::sync::oneshot::channel();
     if portal.send(iptv_core::Command::Shutdown(shutdown)).is_ok() {
         if let Ok(runtime) = tokio::runtime::Runtime::new() {
-            let _ = runtime.block_on(reply);
+            let cleanup = runtime.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(5), reply).await
+            });
+            if !matches!(cleanup, Ok(Ok(()))) {
+                eprintln!("Portal worker cleanup did not complete within the shutdown limit.");
+            }
         }
     }
     if let Some(store) = &store {
