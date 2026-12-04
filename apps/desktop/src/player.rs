@@ -1,6 +1,6 @@
 use crate::{Command, PortalSender, Store};
 use gst::prelude::*;
-use iptv_core::playback::{PlaybackEngine,PlaybackStatus,Track,TrackKind,validate_rate};
+use iptv_core::playback::{PlaybackEngine,PlaybackStatus,Track,TrackKind,validate_rate,Aspect,PlaybackPhase,PlaybackFailure,FailureKind,PlaybackPreferences};
 use gtk::glib;
 use iptv_providers::stalker::Playback;
 use std::{
@@ -38,6 +38,12 @@ pub struct Player {
     rate: Cell<f64>,
     autoplay: Cell<bool>,
     generation: Cell<u64>,
+    phase: RefCell<PlaybackPhase>,
+    failure: RefCell<Option<PlaybackFailure>>,
+    last: RefCell<Option<(i64,Selection)>>,
+    preferences: RefCell<PlaybackPreferences>,
+    preference_profile: Cell<Option<i64>>,
+    last_activity: Cell<Instant>,
     buffering: Cell<bool>,
     bus: RefCell<Option<gst::bus::BusWatchGuard>>,
     timer: RefCell<Option<glib::SourceId>>,
@@ -74,6 +80,12 @@ impl Player {
             rate: Cell::new(1.0),
             autoplay: Cell::new(false),
             generation: Cell::new(0),
+            phase:RefCell::new(PlaybackPhase::Idle),
+            failure:RefCell::default(),
+            last:RefCell::default(),
+            preferences:RefCell::default(),
+            preference_profile:Cell::new(None),
+            last_activity:Cell::new(Instant::now()),
             buffering: Cell::default(),
             bus: RefCell::default(),
             timer: RefCell::default(),
@@ -84,6 +96,11 @@ impl Player {
             move || {
                 if let Some(player) = weak.upgrade() {
                     player.checkpoint(false, false);
+                    if player.active.borrow().is_some() && !player.paused.get()
+                       && matches!(player.phase(),PlaybackPhase::Opening|PlaybackPhase::Buffering)
+                       && player.last_activity.get().elapsed()>Duration::from_secs(40){
+                        player.failed("Playback startup or buffering timed out.");
+                    }
                 }
                 glib::ControlFlow::Continue
             },
@@ -97,6 +114,10 @@ impl Player {
     }
 
     fn resolve(self: &Rc<Self>, profile: i64, mut selection: Selection, retried: bool) {
+        self.last.replace(Some((profile,selection.clone())));
+        self.phase.replace(PlaybackPhase::Opening);
+        self.failure.take();
+        self.last_activity.set(Instant::now());
         let title = &selection.entry.item.title;
         if retried {
             self.info.set_text(&format!("Reconnecting to {title}…"));
@@ -107,6 +128,7 @@ impl Player {
         let store = self.store.clone();
         let portal = self.portal.clone();
         let task = glib::MainContext::default().spawn_local(async move {
+            let preferences=iptv_core::playback::preferences(&store,profile).await.unwrap_or_default();
             if !selection.is_live() {
                 let id = selection.entry.item.id.clone();
                 let kind=selection.entry.item.kind.clone();
@@ -134,12 +156,10 @@ impl Player {
                 return;
             };
             player.pending.take();
+            player.apply_preferences(profile,preferences);
             match result {
                 Ok(link) => player.start(profile, selection, link, retried),
-                Err(error) => player.info.set_text(&format!(
-                    "Could not open {}: {error}",
-                    selection.entry.item.title
-                )),
+                Err(_) => player.report_failure(FailureKind::Source,"Could not resolve the stream."),
             }
         });
         self.pending.replace(Some(task));
@@ -175,7 +195,7 @@ impl Player {
         let pipeline = match self.create_pipeline() {
             Ok(pipeline) => pipeline,
             Err(error) => {
-                self.info.set_text(&error);
+                self.report_failure(FailureKind::Engine,&error);
                 let _ = self.portal.send(Command::Finish(link, None));
                 return;
             }
@@ -197,6 +217,7 @@ impl Player {
         let _=store.post(move |db| {
             if let Ok(id)=db.begin_session(profile,&kind,&id,&title){history.store(id,std::sync::atomic::Ordering::Relaxed);}
         });
+        self.last_activity.set(Instant::now());
         self.active.replace(Some(Session {
             profile,
             selection,
@@ -244,6 +265,8 @@ impl Player {
         let Some(pipeline) = self.pipeline.borrow().clone() else { return; };
         match message.view() {
             gst::MessageView::StateChanged(change) if message.src() == Some(pipeline.upcast_ref()) => {
+                if change.current()==gst::State::Playing{self.phase.replace(PlaybackPhase::Playing);self.last_activity.set(Instant::now());}
+                else if self.paused.get(){self.phase.replace(PlaybackPhase::Paused);}
                 if let Some(session)=self.active.borrow_mut().as_mut(){
                     let now=Instant::now();
                     if let Some(start)=session.playing_since.take(){session.played+=now.duration_since(start);}
@@ -256,6 +279,8 @@ impl Player {
                 }
                 let buffering = buffering.percent() < 100;
                 if self.buffering.replace(buffering) != buffering {
+                    self.last_activity.set(Instant::now());
+                    if buffering{self.phase.replace(PlaybackPhase::Buffering);}else if self.paused.get(){self.phase.replace(PlaybackPhase::Paused);}
                     self.update_state();
                 }
             }
@@ -265,6 +290,7 @@ impl Player {
                     .borrow_mut()
                     .as_mut()
                     .and_then(|session| session.resume.take());
+                self.apply_language_preferences();
                 if let Some(position) = resume {
                     let _ = pipeline
                         .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, position);
@@ -276,6 +302,7 @@ impl Player {
             gst::MessageView::Eos(_) => {
                 let next=self.active.borrow().as_ref().filter(|s|self.autoplay.get()&&s.selection.episode.is_some()).map(|s|(s.profile,s.selection.clone()));
                 self.end(true);
+                self.phase.replace(PlaybackPhase::Ended);
                 self.info.set_text("Playback finished.");
                 if let Some((profile,selection))=next{self.navigate_from(profile,selection,1);}
             }
@@ -298,26 +325,56 @@ impl Player {
     }
 
     fn failed(self: &Rc<Self>, reason: &str) {
+        self.generation.set(self.generation.get().wrapping_add(1));
         let retry = self
             .active
             .borrow()
             .as_ref()
             .filter(|session| {
-                !session.retried && session.started.elapsed() < Duration::from_secs(15)
+                !session.retried
             })
             .map(|session| (session.profile, session.selection.clone()));
         self.end(false);
         if let Some((profile, selection)) = retry {
             self.resolve(profile, selection, true);
         } else {
-            self.info.set_text(reason);
+            self.report_failure(FailureKind::Engine,reason);
         }
     }
 
     pub fn current(&self)->Option<(i64,Selection)>{
         self.active.borrow().as_ref().map(|s|(s.profile,s.selection.clone()))
     }
-    pub fn set_autoplay(&self,value:bool){self.autoplay.set(value);}
+    pub fn set_autoplay(&self,value:bool){self.autoplay.set(value);self.save_pref("autoplay",value.to_string());}
+    fn report_failure(&self,kind:FailureKind,message:&str){
+        self.phase.replace(PlaybackPhase::Failed);
+        self.failure.replace(Some(PlaybackFailure{kind,message:message.into()}));
+        self.info.set_text(message);
+    }
+    pub fn apply_preferences(&self,profile:i64,p:PlaybackPreferences){
+        self.preference_profile.set(Some(profile));
+        self.volume.set(p.volume);self.muted.set(p.muted);self.autoplay.set(p.autoplay);
+        self.picture.set_content_fit(match p.aspect{Aspect::Fit=>gtk::ContentFit::Contain,Aspect::Stretch=>gtk::ContentFit::Fill,Aspect::Fill=>gtk::ContentFit::Cover});
+        if let Some(e)=self.pipeline.borrow().as_ref(){e.set_property("volume",p.volume);e.set_property("mute",p.muted);}
+        self.preferences.replace(p);
+    }
+    fn save_pref(&self,key:&'static str,value:String){
+        if let Some(profile)=self.preference_profile.get(){let _=self.store.post(move|db|{let _=db.set_preference(profile,key,&value);});}
+    }
+    pub fn set_languages(&self,audio:String,subtitle:String){
+        self.preferences.borrow_mut().audio_language=audio.clone();
+        self.preferences.borrow_mut().subtitle_language=subtitle.clone();
+        self.save_pref("audio_language",audio);self.save_pref("subtitle_language",subtitle);
+        self.apply_language_preferences();
+    }
+    fn apply_language_preferences(&self){
+        let p=self.preferences.borrow().clone();
+        for (kind,lang) in [(TrackKind::Audio,p.audio_language),(TrackKind::Subtitle,p.subtitle_language)]{
+            if lang.is_empty(){continue;}
+            if kind==TrackKind::Subtitle&&lang=="off"{let _=self.select_track(kind,None);continue;}
+            if let Some(t)=self.tracks(kind).into_iter().find(|t|t.label.eq_ignore_ascii_case(&lang)){let _=self.select_track(kind,Some(t.index));}
+        }
+    }
     pub fn navigate(self:&Rc<Self>,direction:i32){
         if let Some((profile,selection))=self.current(){self.navigate_from(profile,selection,direction);}
     }
@@ -338,7 +395,8 @@ impl Player {
         });
     }
     pub fn retry(self:&Rc<Self>){
-        if let Some((profile,selection))=self.current(){self.play(profile,selection);}
+        let item=self.current().or_else(||self.last.borrow().clone());
+        if let Some((profile,selection))=item{self.play(profile,selection);}
     }
     fn checkpoint(&self, finished: bool, end: bool) -> Option<u64> {
         let active=self.active.borrow();
@@ -389,10 +447,19 @@ impl Player {
         }
         self.paused.set(false);
         self.end(false);
+        self.last.take();
+        self.phase.replace(PlaybackPhase::Idle);
     }
 }
 
 impl PlaybackEngine for Player {
+    fn phase(&self)->PlaybackPhase{self.phase.borrow().clone()}
+    fn failure(&self)->Option<PlaybackFailure>{self.failure.borrow().clone()}
+    fn aspect(&self,aspect:Aspect)->Result<(),String>{
+        self.picture.set_content_fit(match aspect{Aspect::Fit=>gtk::ContentFit::Contain,Aspect::Stretch=>gtk::ContentFit::Fill,Aspect::Fill=>gtk::ContentFit::Cover});
+        self.preferences.borrow_mut().aspect=aspect;
+        self.save_pref("aspect",match aspect{Aspect::Fit=>"fit",Aspect::Stretch=>"stretch",Aspect::Fill=>"fill"}.into());Ok(())
+    }
     fn status(&self)->PlaybackStatus{
         let mut status=PlaybackStatus{volume:self.volume.get(),muted:self.muted.get(),rate:self.rate.get(),buffering:self.buffering.get(),..Default::default()};
         let Some(p)=self.pipeline.borrow().clone()else{return status;};
@@ -402,7 +469,7 @@ impl PlaybackEngine for Player {
         if p.query(&mut query){status.seekable=query.result().0;}
         status.playing=p.current_state()==gst::State::Playing;
         if let Some(bin)=p.downcast_ref::<gst::Bin>(){
-            for element in bin.iterate_recurse().into_iter().flatten(){
+            for element in bin.iterate_recurse().into_iter().filter_map(Result::ok){
                 if let Some(factory)=element.factory(){
                     let klass=factory.metadata("klass").unwrap_or("");
                     if klass.contains("Decoder")&&klass.contains("Video"){status.video_codec=Some(factory.name().to_string());}
@@ -443,11 +510,13 @@ impl PlaybackEngine for Player {
     fn volume(&self,volume:f64)->Result<(),String>{
         if !volume.is_finite()||!(0.0..=1.0).contains(&volume){return Err("Volume must be 0–100%".into());}
         self.volume.set(volume);
+        self.save_pref("volume",volume.to_string());
         if let Some(p)=self.pipeline.borrow().as_ref(){p.set_property("volume",volume);}
         Ok(())
     }
     fn mute(&self,muted:bool)->Result<(),String>{
         self.muted.set(muted);
+        self.save_pref("muted",muted.to_string());
         if let Some(p)=self.pipeline.borrow().as_ref(){p.set_property("mute",muted);}
         Ok(())
     }
@@ -472,14 +541,14 @@ impl PlaybackEngine for Player {
             // playbin's text flag is bit 2. Use the flags value builder rather than casting the GType.
             let flags=p.property_value("flags");
             let class=glib::FlagsClass::with_type(flags.type_()).ok_or("Missing playback flags")?;
-            let value=class.unset(flags,4).map_err(|_|"Could not disable subtitles")?;
+            let value=class.unset(flags,4).ok_or("Could not disable subtitles")?;
             p.set_property_from_value("flags",&value);
             return Ok(());
         }else{return Err("Select an audio track".into());}
         if kind==TrackKind::Subtitle{
             let flags=p.property_value("flags");
             let class=glib::FlagsClass::with_type(flags.type_()).ok_or("Missing playback flags")?;
-            let value=class.set(flags,4).map_err(|_|"Could not enable subtitles")?;
+            let value=class.set(flags,4).ok_or("Could not enable subtitles")?;
             p.set_property_from_value("flags",&value);
         }
         Ok(())
