@@ -1,11 +1,37 @@
 name: Rust
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Test scope
+        type: choice
+        options:
+          - backend
+          - workspace
+        default: backend
+permissions:
+  contents: read
+concurrency:
+  group: rust-${{ github.ref }}-${{ inputs.scope }}
+  cancel-in-progress: true
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libgstreamer1.0-dev
-      - run: cargo test --locked --workspace
+      - name: Install desktop build dependencies
+        if: inputs.scope == 'workspace'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-4-dev libgstreamer1.0-dev
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ inputs.scope }}
+          cache-on-failure: true
+      - name: Backend tests
+        if: inputs.scope == 'backend'
+        run: cargo test --locked -p iptv-core -p iptv-library -p iptv-providers
+      - name: Full workspace tests
+        if: inputs.scope == 'workspace'
+        run: cargo test --locked --workspace
