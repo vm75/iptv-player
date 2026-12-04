@@ -114,7 +114,8 @@ fn build(app: &gtk::Application) {
     let favorite = gtk::Button::with_label("Favorite");
     let watched = gtk::Button::with_label("Watched");
     let details_button = gtk::Button::with_label("Details");
-    for button in [&play, &pause, &stop, &favorite, &watched, &details_button] {
+    let sync_series = gtk::Button::with_label("Sync episodes");
+    for button in [&play, &pause, &stop, &favorite, &watched, &details_button, &sync_series] {
         controls.append(button);
     }
     right.append(&controls);
@@ -209,6 +210,27 @@ fn build(app: &gtk::Application) {
         });
     }
 
+    {
+        let catalog=catalog.clone();
+        let portal=portal.clone();
+        sync_series.connect_clicked(move |_| {
+            let Some(entry)=catalog.selected_entry() else {return;};
+            if entry.item.kind!="series" {return;}
+            let raw:Value=serde_json::from_str(&entry.item.raw).unwrap_or_default();
+            let movie=field(&raw,&["movie_id"]).filter(|id|id!="0").unwrap_or(entry.item.id);
+            let (reply,response)=tokio::sync::oneshot::channel();
+            if portal.send(Command::SyncSeries(movie,reply)).is_err() {return;}
+            let catalog=catalog.clone();
+            glib::MainContext::default().spawn_local(async move {
+                catalog.activity.set_text("Synchronizing episodes…");
+                match response.await {
+                    Ok(Ok(n))=>catalog.activity.set_text(&format!("Synchronized {n} episodes")),
+                    Ok(Err(e))=>catalog.activity.set_text(&e),
+                    Err(_)=>catalog.activity.set_text("Episode synchronization canceled"),
+                }
+            });
+        });
+    }
     for (button, is_favorite) in [(&favorite, true), (&watched, false)] {
         let catalog = catalog.clone();
         let store = store.clone();
