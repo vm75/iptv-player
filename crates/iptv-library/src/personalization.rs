@@ -59,6 +59,12 @@ impl Library {
         let mut s=self.db.prepare("SELECT id,name FROM collections WHERE profile=?1 ORDER BY name COLLATE NOCASE,id")?;
         let rows=s.query_map([profile],|r|Ok(Named{id:r.get(0)?,name:r.get(1)?}))?;rows.collect()
     }
+    pub fn create_collection(&self,profile:i64,name:&str)->Result<i64>{
+        let name=name.trim();
+        if name.is_empty(){return Err(rusqlite::Error::InvalidQuery);}
+        self.db.execute("INSERT INTO collections(profile,name) VALUES(?1,?2)",params![profile,name])?;
+        Ok(self.db.last_insert_rowid())
+    }
     pub fn rename_collection(&self,profile:i64,id:i64,name:&str)->Result<()> {
         if name.trim().is_empty(){return Err(rusqlite::Error::InvalidQuery);}
         if self.db.execute("UPDATE collections SET name=?3 WHERE profile=?1 AND id=?2",params![profile,id,name.trim()])?!=1{return Err(rusqlite::Error::InvalidQuery);}Ok(())
@@ -285,5 +291,21 @@ mod tests {
         assert!(db.collections(a).unwrap().is_empty());
         assert_eq!(db.personal_items(a,PersonalView::Favorites,20).unwrap().len(),1);
         assert_eq!(db.personal_items(a,PersonalView::PortalFavorites,20).unwrap().len(),1);
+    }
+}
+
+#[cfg(test)]
+mod collection_crud_tests {
+    use super::*;
+    #[test]
+    fn collection_creation_is_profile_scoped_and_rejects_empty_names() {
+        let db = Library::memory().unwrap();
+        let first = db.profile("portal", "First").unwrap();
+        let second = db.profile("portal", "Second").unwrap();
+        assert!(db.create_collection(first, "  ").is_err());
+        let id = db.create_collection(first, "  Favorites  ").unwrap();
+        assert_eq!(db.collections(first).unwrap()[0].name, "Favorites");
+        assert!(db.collections(second).unwrap().is_empty());
+        assert_ne!(id, db.create_collection(second, "Favorites").unwrap());
     }
 }

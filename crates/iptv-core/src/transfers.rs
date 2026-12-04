@@ -143,7 +143,8 @@ impl Transfers {
     }
 
     pub fn disconnected(&self) {
-        self.connection.send_modify(|connected| connected.account = None);
+        self.connection
+            .send_modify(|connected| connected.account = None);
     }
 
     pub async fn shutdown(&self) {

@@ -1,14 +1,17 @@
 //! Shared application services independent of the GUI.
-mod store;
 pub mod artwork;
-pub mod playback;
 pub mod epg;
+pub mod playback;
+pub mod portal_settings;
+mod store;
 pub mod transfers;
-pub use store::Store;
 use iptv_library::{Entry, Item};
-use iptv_providers::stalker::{catalog_id, field, video_id, Config, Kind, Playback, SeriesEntry, Stalker};
+use iptv_providers::stalker::{
+    catalog_id, field, video_id, Config, Kind, Playback, SeriesEntry, Stalker,
+};
 use serde_json::Value;
 use std::future::Future;
+pub use store::Store;
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Clone)]
@@ -60,13 +63,18 @@ pub enum Command {
         reply: Reply<Vec<Item>>,
     },
     SeriesEntries(i64, String, Option<String>, Reply<Vec<SeriesEntry>>),
-    Play(i64, Selection, Reply<(PlaybackSession, oneshot::Sender<()>)>),
+    Play(
+        i64,
+        Selection,
+        Reply<(PlaybackSession, oneshot::Sender<()>)>,
+    ),
     Capture {
         account: String,
         selection: Selection,
         reply: Reply<transfers::CaptureLink>,
     },
     Details(i64, Entry),
+    DetailsReply(i64, Entry, Reply<String>),
     SyncSeries(i64, String, Reply<usize>),
     SeriesDownload {
         account: String,
@@ -92,7 +100,11 @@ pub enum Command {
 }
 
 pub enum Event {
-    Connected { account: String, profile: i64, endpoint: String },
+    Connected {
+        account: String,
+        profile: i64,
+        endpoint: String,
+    },
     ConnectFailed(String),
     Details(String),
     Error(String),
@@ -110,7 +122,11 @@ pub fn worker(commands: mpsc::UnboundedReceiver<Command>, events: mpsc::Unbounde
     worker_with_store(None, commands, events);
 }
 
-pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedReceiver<Command>, events: mpsc::UnboundedSender<Event>) {
+pub fn worker_with_store(
+    store: Option<Store>,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    events: mpsc::UnboundedSender<Event>,
+) {
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     rt.block_on(async move {
         let mut portal: Option<Stalker> = None;
@@ -152,7 +168,11 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                             let endpoint = connected.endpoint().to_string();
                             portal = Some(connected);
                             active_account = Some(account.clone());
-                            Event::Connected { account, profile, endpoint }
+                            Event::Connected {
+                                account,
+                                profile,
+                                endpoint,
+                            }
                         }
                         Err(error) => {
                             portal = None;
@@ -188,7 +208,13 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                     .await;
                     continue;
                 }
-                Command::CategoryItems { account, kind, id, refresh_live, reply } => {
+                Command::CategoryItems {
+                    account,
+                    kind,
+                    id,
+                    refresh_live,
+                    reply,
+                } => {
                     respond(reply, async {
                         if active_account.as_deref() != Some(&account) {
                             return Err("Connect to this catalog's portal first".into());
@@ -206,15 +232,30 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                     respond(reply, async {
                         let store = store.as_ref().ok_or("Library unavailable")?;
                         let account = store.run(move |db| db.profile_account(profile)).await?;
-                        let error = if let Some(portal) = portal.as_mut()
+                        let error = if let Some(portal) = portal
+                            .as_mut()
                             .filter(|_| active_account.as_deref() == Some(&account))
                         {
                             match portal.series_entries(&movie, season.as_deref()).await {
                                 Ok(entries) => {
-                                    let nodes: Vec<_> = entries.iter().map(|e| iptv_library::SeriesNode {
-                                        id: e.id.clone(), title: e.title.clone(), number: e.number.clone(),
-                                    }).collect();
-                                    store.run(move |db| db.cache_series_nodes(&account, &movie, season.as_deref(), &nodes)).await?;
+                                    let nodes: Vec<_> = entries
+                                        .iter()
+                                        .map(|e| iptv_library::SeriesNode {
+                                            id: e.id.clone(),
+                                            title: e.title.clone(),
+                                            number: e.number.clone(),
+                                        })
+                                        .collect();
+                                    store
+                                        .run(move |db| {
+                                            db.cache_series_nodes(
+                                                &account,
+                                                &movie,
+                                                season.as_deref(),
+                                                &nodes,
+                                            )
+                                        })
+                                        .await?;
                                     return Ok(entries);
                                 }
                                 Err(error) => error.to_string(),
@@ -222,8 +263,20 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                         } else {
                             "Connect first".into()
                         };
-                        if let Some(nodes) = store.run(move |db| db.cached_series_nodes(&account,&movie,season.as_deref())).await? {
-                            return Ok(nodes.into_iter().map(|n| SeriesEntry {id:n.id,title:n.title,number:n.number}).collect());
+                        if let Some(nodes) = store
+                            .run(move |db| {
+                                db.cached_series_nodes(&account, &movie, season.as_deref())
+                            })
+                            .await?
+                        {
+                            return Ok(nodes
+                                .into_iter()
+                                .map(|n| SeriesEntry {
+                                    id: n.id,
+                                    title: n.title,
+                                    number: n.number,
+                                })
+                                .collect());
                         }
                         Err(error)
                     })
@@ -232,33 +285,78 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                 }
                 Command::SyncSeries(profile, movie, reply) => {
                     respond(reply, async {
-                        let store=store.as_ref().ok_or("Library unavailable")?;
+                        let store = store.as_ref().ok_or("Library unavailable")?;
                         let account = store.run(move |db| db.profile_account(profile)).await?;
-                        let portal = portal.as_mut().filter(|_| active_account.as_deref() == Some(&account))
+                        let portal = portal
+                            .as_mut()
+                            .filter(|_| active_account.as_deref() == Some(&account))
                             .ok_or("Connect to this series' portal first")?;
-                        let (a,m)=(account.clone(),movie.clone());
-                        store.run(move|db|db.merge_series(&a,&m,&[],false)).await?;
-                        let seasons=portal.series_entries(&movie,None).await.map_err(|e|e.to_string())?;
-                        let mut records=Vec::new();
-                        let season_nodes:Vec<_>=seasons.iter().map(|s|iptv_library::SeriesNode{id:s.id.clone(),title:s.title.clone(),number:s.number.clone()}).collect();
-                        let (a,m)=(account.clone(),movie.clone());
-                        store.run(move |db|db.cache_series_nodes(&a,&m,None,&season_nodes)).await?;
-                        for (si,season) in seasons.iter().enumerate() {
-                            let entries=portal.series_entries(&movie,Some(&season.id)).await.map_err(|e|e.to_string())?;
-                            let nodes:Vec<_>=entries.iter().map(|e|iptv_library::SeriesNode{id:e.id.clone(),title:e.title.clone(),number:e.number.clone()}).collect();
-                            for (ei,e) in entries.into_iter().enumerate() {
-                                records.push(iptv_library::EpisodeRecord{watch_id:serde_json::json!([movie,season.id,e.id]).to_string(),season:season.id.clone(),id:e.id,title:e.title,season_order:si as i64,episode_order:ei as i64});
+                        let (a, m) = (account.clone(), movie.clone());
+                        store
+                            .run(move |db| db.merge_series(&a, &m, &[], false))
+                            .await?;
+                        let seasons = portal
+                            .series_entries(&movie, None)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let mut records = Vec::new();
+                        let season_nodes: Vec<_> = seasons
+                            .iter()
+                            .map(|s| iptv_library::SeriesNode {
+                                id: s.id.clone(),
+                                title: s.title.clone(),
+                                number: s.number.clone(),
+                            })
+                            .collect();
+                        let (a, m) = (account.clone(), movie.clone());
+                        store
+                            .run(move |db| db.cache_series_nodes(&a, &m, None, &season_nodes))
+                            .await?;
+                        for (si, season) in seasons.iter().enumerate() {
+                            let entries = portal
+                                .series_entries(&movie, Some(&season.id))
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            let nodes: Vec<_> = entries
+                                .iter()
+                                .map(|e| iptv_library::SeriesNode {
+                                    id: e.id.clone(),
+                                    title: e.title.clone(),
+                                    number: e.number.clone(),
+                                })
+                                .collect();
+                            for (ei, e) in entries.into_iter().enumerate() {
+                                records.push(iptv_library::EpisodeRecord {
+                                    watch_id: serde_json::json!([movie, season.id, e.id])
+                                        .to_string(),
+                                    season: season.id.clone(),
+                                    id: e.id,
+                                    title: e.title,
+                                    season_order: si as i64,
+                                    episode_order: ei as i64,
+                                });
                             }
-                            let (a,m,id)=(account.clone(),movie.clone(),season.id.clone());
-                            store.run(move |db|db.cache_series_nodes(&a,&m,Some(&id),&nodes)).await?;
+                            let (a, m, id) = (account.clone(), movie.clone(), season.id.clone());
+                            store
+                                .run(move |db| db.cache_series_nodes(&a, &m, Some(&id), &nodes))
+                                .await?;
                         }
-                        let count=records.len();
-                        store.run(move |db|db.merge_series(&account,&movie,&records,true)).await?;
+                        let count = records.len();
+                        store
+                            .run(move |db| db.merge_series(&account, &movie, &records, true))
+                            .await?;
                         Ok(count)
-                    }).await;
+                    })
+                    .await;
                     continue;
                 }
-                Command::SeriesDownload { account, movie, title, season, reply } => {
+                Command::SeriesDownload {
+                    account,
+                    movie,
+                    title,
+                    season,
+                    reply,
+                } => {
                     respond(reply, async {
                         if active_account.as_deref() != Some(&account) {
                             return Err("Connect to this series' portal first".into());
@@ -267,13 +365,19 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                         let store = store.as_ref().ok_or("Library unavailable")?;
                         let seasons = match season {
                             Some(season) => vec![season],
-                            None => portal.series_entries(&movie, None).await
-                                .map_err(|error| error.to_string())?.into_iter()
-                                .map(|season| (season.id, season.title)).collect(),
+                            None => portal
+                                .series_entries(&movie, None)
+                                .await
+                                .map_err(|error| error.to_string())?
+                                .into_iter()
+                                .map(|season| (season.id, season.title))
+                                .collect(),
                         };
                         let mut episodes = Vec::new();
                         for (season, season_title) in seasons {
-                            let entries = portal.series_entries(&movie, Some(&season)).await
+                            let entries = portal
+                                .series_entries(&movie, Some(&season))
+                                .await
                                 .map_err(|error| error.to_string())?;
                             for entry in entries {
                                 episodes.push((
@@ -290,11 +394,19 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                         if episodes.is_empty() {
                             return Err("The portal returned no episodes to download.".into());
                         }
-                        store.run(move |db| db.enqueue_episode_batch(&account, &episodes)).await
-                    }).await;
+                        store
+                            .run(move |db| db.enqueue_episode_batch(&account, &episodes))
+                            .await
+                    })
+                    .await;
                     continue;
                 }
-                Command::PortalFavorites { account, kind, toggle, reply } => {
+                Command::PortalFavorites {
+                    account,
+                    kind,
+                    toggle,
+                    reply,
+                } => {
                     if !reply.is_closed() {
                         let result = async {
                             if active_account.as_deref() != Some(&account) {
@@ -305,36 +417,72 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                             let ids = match toggle {
                                 Some(id) => portal.toggle_favorite(kind, &id).await,
                                 None => portal.favorite_ids(kind).await,
-                            }.map_err(|error| error.to_string())?;
+                            }
+                            .map_err(|error| error.to_string())?;
                             let ids: Vec<_> = ids.into_iter().collect();
                             let count = ids.len();
-                            store.run(move |db| db.replace_portal_favorites(&account, kind != Kind::Live, &ids)).await?;
+                            store
+                                .run(move |db| {
+                                    db.replace_portal_favorites(&account, kind != Kind::Live, &ids)
+                                })
+                                .await?;
                             Ok(count)
-                        }.await;
+                        }
+                        .await;
                         let _ = reply.send(result);
                     }
                     continue;
                 }
-                Command::Epg { account, channel, force, reply } => {
-                    respond(reply,async {
-                        if active_account.as_deref() != Some(&account) {
-                            return Err("Connect to this channel's portal first".into());
+                Command::Epg {
+                    account,
+                    channel,
+                    force,
+                    reply,
+                } => {
+                    respond(reply, async {
+                        let store = store.as_ref().ok_or("Library unavailable")?;
+                        let (a, c) = (account.clone(), channel.clone());
+                        let cached = store.run(move |db| db.guide(&a, &c)).await?;
+                        let now = epg::unix_now();
+                        if !force && cached.as_ref().is_some_and(|g| g.is_fresh(now)) {
+                            return Ok(cached.unwrap());
                         }
-                        let store=store.as_ref().ok_or("Library unavailable")?;
-                        let (a,c)=(account.clone(),channel.clone());
-                        let cached=store.run(move|db|db.guide(&a,&c)).await?;
-                        let now=epg::unix_now();
-                        if !force && cached.as_ref().is_some_and(|g|g.is_fresh(now)){return Ok(cached.unwrap());}
-                        let result=async {
-                            let portal=portal.as_mut().ok_or("Connect first")?;
-                            let raw=portal.short_epg(&channel).await.map_err(|_|"EPG request failed")?;
-                            let programs=epg::normalize(&raw)?;
-                            let (a,c)=(account.clone(),channel.clone());
-                            store.run(move|db|db.replace_guide(&a,&c,now,&programs)).await?;
-                            store.run(move|db|db.guide(&account,&channel)).await?.ok_or_else(||"EPG cache unavailable".to_owned())
-                        }.await;
-                        match result{Ok(g)=>Ok(g),Err(e)=>cached.map(|mut g|{g.refresh_failed=true;g}).ok_or(e)}
-                    }).await;
+                        if active_account.as_deref() != Some(&account) {
+                            return cached
+                                .map(|mut guide| {
+                                    guide.refresh_failed = true;
+                                    guide
+                                })
+                                .ok_or_else(|| "Connect to this channel's portal first".into());
+                        }
+                        let result = async {
+                            let portal = portal.as_mut().ok_or("Connect first")?;
+                            let raw = portal
+                                .short_epg(&channel)
+                                .await
+                                .map_err(|_| "EPG request failed")?;
+                            let programs = epg::normalize(&raw)?;
+                            let (a, c) = (account.clone(), channel.clone());
+                            store
+                                .run(move |db| db.replace_guide(&a, &c, now, &programs))
+                                .await?;
+                            store
+                                .run(move |db| db.guide(&account, &channel))
+                                .await?
+                                .ok_or_else(|| "EPG cache unavailable".to_owned())
+                        }
+                        .await;
+                        match result {
+                            Ok(g) => Ok(g),
+                            Err(e) => cached
+                                .map(|mut g| {
+                                    g.refresh_failed = true;
+                                    g
+                                })
+                                .ok_or(e),
+                        }
+                    })
+                    .await;
                     continue;
                 }
                 Command::Play(profile, selection, reply) => {
@@ -346,7 +494,10 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                     } else {
                         active_account.clone()
                     };
-                    let Some(owner) = portal.as_mut().filter(|_| account.is_some() && account == active_account) else {
+                    let Some(owner) = portal
+                        .as_mut()
+                        .filter(|_| account.is_some() && account == active_account)
+                    else {
                         let _ = reply.send(Err("Connect to this title's portal first".into()));
                         continue;
                     };
@@ -355,21 +506,36 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                             // Keep cleanup with the resolving portal if the caller stops
                             // after receiving the reply but before taking ownership.
                             let (accept, accepted) = oneshot::channel();
-                            let session = PlaybackSession { playback: link.clone(), portal: owner.clone() };
-                            if reply.send(Ok((session, accept))).is_err()
-                                || accepted.await.is_err()
+                            let session = PlaybackSession {
+                                playback: link.clone(),
+                                portal: owner.clone(),
+                            };
+                            if reply.send(Ok((session, accept))).is_err() || accepted.await.is_err()
                             {
                                 finish_playback(Some(owner), &link, None).await;
                             }
                         }
-                        Err(error) => { let _ = reply.send(Err(error)); }
+                        Err(error) => {
+                            let _ = reply.send(Err(error));
+                        }
                     }
                     continue;
                 }
-                Command::Capture { account, selection, reply } => {
-                    match portal.as_ref().filter(|_| active_account.as_ref() == Some(&account)) {
+                Command::Capture {
+                    account,
+                    selection,
+                    reply,
+                } => {
+                    match portal
+                        .as_ref()
+                        .filter(|_| active_account.as_ref() == Some(&account))
+                    {
                         Some(portal) => {
-                            captures.spawn(transfers::resolve_capture(portal.clone(), selection, reply));
+                            captures.spawn(transfers::resolve_capture(
+                                portal.clone(),
+                                selection,
+                                reply,
+                            ));
                         }
                         None => {
                             let _ = reply.send(Err("Connect to this item's portal first.".into()));
@@ -384,7 +550,8 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                 Command::Shutdown(reply) => {
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(4), async {
                         while captures.join_next().await.is_some() {}
-                    }).await;
+                    })
+                    .await;
                     let _ = reply.send(());
                     break;
                 }
@@ -394,9 +561,27 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                     } else {
                         active_account.clone()
                     };
-                    let owner = portal.as_mut().filter(|_| account.is_some() && account == active_account);
+                    let owner = portal
+                        .as_mut()
+                        .filter(|_| account.is_some() && account == active_account);
                     details(owner, store.as_ref(), account.as_deref(), entry)
-                        .await.map_or_else(Event::Error, Event::Details)
+                        .await
+                        .map_or_else(Event::Error, Event::Details)
+                }
+                Command::DetailsReply(profile, entry, reply) => {
+                    respond(reply, async {
+                        let account = if let Some(store) = &store {
+                            store.run(move |db| db.profile_account(profile)).await.ok()
+                        } else {
+                            active_account.clone()
+                        };
+                        let owner = portal
+                            .as_mut()
+                            .filter(|_| account.is_some() && account == active_account);
+                        details(owner, store.as_ref(), account.as_deref(), entry).await
+                    })
+                    .await;
+                    continue;
                 }
             };
             if events.send(event).is_err() {
@@ -420,17 +605,23 @@ async fn category_items(
     kind: Kind,
     category: &str,
 ) -> Result<Vec<Item>, String> {
-    let rows = portal.catalog_rows(kind, category).await.map_err(|error| error.to_string())?;
-    Ok(rows.into_iter().filter_map(|row| {
-        Some(Item {
-            id: catalog_id(&row, kind)?,
-            kind: kind_name(kind).into(),
-            parent: None,
-            title: field(&row, &["name", "title"])?,
-            raw: row.to_string(),
-            added: field(&row, &["added", "added_at"]).and_then(|value| value.parse().ok()),
+    let rows = portal
+        .catalog_rows(kind, category)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            Some(Item {
+                id: catalog_id(&row, kind)?,
+                kind: kind_name(kind).into(),
+                parent: None,
+                title: field(&row, &["name", "title"])?,
+                raw: row.to_string(),
+                added: field(&row, &["added", "added_at"]).and_then(|value| value.parse().ok()),
+            })
         })
-    }).collect())
+        .collect())
 }
 
 async fn resolve_playback(
@@ -455,7 +646,11 @@ async fn resolve_playback(
     let raw: Value = serde_json::from_str(&item.raw).map_err(|_| "Invalid item")?;
     let cmd = raw["cmd"].as_str().filter(|cmd| !cmd.trim().is_empty());
     match item.kind.as_str() {
-        "live" if capture => portal.create_link(Kind::Live, cmd.ok_or("Missing channel command")?, "").await,
+        "live" if capture => {
+            portal
+                .create_link(Kind::Live, cmd.ok_or("Missing channel command")?, "")
+                .await
+        }
         "live" => {
             portal
                 .resolve_channel(&item.id, cmd.ok_or("Missing channel command")?)
@@ -486,27 +681,49 @@ async fn finish_playback(portal: Option<&mut Stalker>, link: &Playback, position
     }
 }
 
-async fn details(portal: Option<&mut Stalker>, store: Option<&Store>, account: Option<&str>, entry: Entry) -> Result<String, String> {
+async fn details(
+    portal: Option<&mut Stalker>,
+    store: Option<&Store>,
+    account: Option<&str>,
+    entry: Entry,
+) -> Result<String, String> {
     let raw: Value = serde_json::from_str(&entry.item.raw).map_err(|_| "Invalid item")?;
-    let cached = if let (Some(store),Some(account))=(store,account) {
-        let (a,k,id)=(account.to_owned(),entry.item.kind.clone(),entry.item.id.clone());
-        store.run(move |db|db.cached_metadata(&a,&k,&id)).await?
-            .and_then(|s|serde_json::from_str::<Value>(&s).ok())
+    let cached = if let (Some(store), Some(account)) = (store, account) {
+        let (a, k, id) = (
+            account.to_owned(),
+            entry.item.kind.clone(),
+            entry.item.id.clone(),
+        );
+        store
+            .run(move |db| db.cached_metadata(&a, &k, &id))
+            .await?
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .filter(|value| value.as_object().is_some_and(|fields| !fields.is_empty()))
-    } else {None};
+    } else {
+        None
+    };
     let data = if entry.item.kind == "movie" || entry.item.kind == "series" {
-        let id=video_id(&raw).unwrap_or_else(||entry.item.id.clone());
+        let id = video_id(&raw).unwrap_or_else(|| entry.item.id.clone());
         match portal {
-            Some(portal)=>match portal.movie_details(&id).await {
-                Ok(value)=>value,
-                Err(_)=>cached.unwrap_or(raw),
+            Some(portal) => match portal.movie_details(&id).await {
+                Ok(value) => value,
+                Err(_) => cached.unwrap_or(raw),
             },
-            None=>cached.unwrap_or(raw),
+            None => cached.unwrap_or(raw),
         }
-    } else {raw};
-    if let (Some(store),Some(account))=(store,account) {
-        let (a,k,id,payload)=(account.to_owned(),entry.item.kind.clone(),entry.item.id.clone(),data.to_string());
-        store.run(move |db|db.cache_metadata(&a,&k,&id,&payload)).await?;
+    } else {
+        raw
+    };
+    if let (Some(store), Some(account)) = (store, account) {
+        let (a, k, id, payload) = (
+            account.to_owned(),
+            entry.item.kind.clone(),
+            entry.item.id.clone(),
+            data.to_string(),
+        );
+        store
+            .run(move |db| db.cache_metadata(&a, &k, &id, &payload))
+            .await?;
     }
     Ok([
         "name",
@@ -523,87 +740,192 @@ async fn details(portal: Option<&mut Stalker>, store: Option<&Store>, account: O
     .join("\n"))
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[tokio::test]
     async fn disconnected_worker_rejects_catalog_requests() {
-        let (tx,rx)=mpsc::unbounded_channel();
-        let (events,_)=mpsc::unbounded_channel();
-        let handle=std::thread::spawn(move || worker(rx,events));
-        let (reply,result)=oneshot::channel();
-        assert!(tx.send(Command::Categories("account".into(),Kind::Live,reply)).is_ok());
-        assert_eq!(result.await.unwrap().unwrap_err(),"Connect first");
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (events, _) = mpsc::unbounded_channel();
+        let handle = std::thread::spawn(move || worker(rx, events));
+        let (reply, result) = oneshot::channel();
+        assert!(tx
+            .send(Command::Categories("account".into(), Kind::Live, reply))
+            .is_ok());
+        assert_eq!(result.await.unwrap().unwrap_err(), "Connect first");
+        drop(tx);
+        handle.join().unwrap();
+    }
+    #[tokio::test]
+    async fn disconnected_epg_returns_stale_cached_guide() {
+        let store = Store::new(iptv_library::Library::memory().unwrap());
+        let fetched = epg::unix_now() - 600;
+        store
+            .run(move |db| {
+                db.replace_guide(
+                    "account",
+                    "channel",
+                    fetched,
+                    &[iptv_library::Program {
+                        start: fetched,
+                        end: fetched + 1_800,
+                        title: "Cached program".into(),
+                        description: "Offline schedule".into(),
+                    }],
+                )
+            })
+            .await
+            .unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (events, _) = mpsc::unbounded_channel();
+        let handle = std::thread::spawn(move || worker_with_store(Some(store), rx, events));
+        let (reply, result) = oneshot::channel();
+        tx.send(Command::Epg {
+            account: "account".into(),
+            channel: "channel".into(),
+            force: false,
+            reply,
+        })
+        .unwrap();
+        let guide = result.await.unwrap().unwrap();
+        assert!(guide.refresh_failed);
+        assert_eq!(guide.programs[0].title, "Cached program");
         drop(tx);
         handle.join().unwrap();
     }
     #[tokio::test]
     async fn store_serializes_jobs() {
-        let store=Store::new(iptv_library::Library::memory().unwrap());
-        let p=store.run(|db| db.profile("account","profile")).await.unwrap();
-        assert_eq!(p,store.run(|db| db.profile("account","profile")).await.unwrap());
+        let store = Store::new(iptv_library::Library::memory().unwrap());
+        let p = store
+            .run(|db| db.profile("account", "profile"))
+            .await
+            .unwrap();
+        assert_eq!(
+            p,
+            store
+                .run(|db| db.profile("account", "profile"))
+                .await
+                .unwrap()
+        );
         store.flush();
     }
 
     #[tokio::test]
     async fn disconnected_series_reads_only_the_requested_profiles_cache() {
         let store = Store::new(iptv_library::Library::memory().unwrap());
-        let (first, second) = store.run(|db| {
-            let first = db.profile("first", "Default").map_err(|error| error.to_string())?;
-            let second = db.profile("second", "Default").map_err(|error| error.to_string())?;
-            db.cache_series_nodes("first", "show", None, &[iptv_library::SeriesNode {
-                id: "season".into(), title: "Season 1".into(), number: Some("1".into()),
-            }]).map_err(|error| error.to_string())?;
-            Ok::<_, String>((first, second))
-        }).await.unwrap();
+        let (first, second) = store
+            .run(|db| {
+                let first = db
+                    .profile("first", "Default")
+                    .map_err(|error| error.to_string())?;
+                let second = db
+                    .profile("second", "Default")
+                    .map_err(|error| error.to_string())?;
+                db.cache_series_nodes(
+                    "first",
+                    "show",
+                    None,
+                    &[iptv_library::SeriesNode {
+                        id: "season".into(),
+                        title: "Season 1".into(),
+                        number: Some("1".into()),
+                    }],
+                )
+                .map_err(|error| error.to_string())?;
+                Ok::<_, String>((first, second))
+            })
+            .await
+            .unwrap();
         let (tx, rx) = mpsc::unbounded_channel();
         let (events, _) = mpsc::unbounded_channel();
         let handle = std::thread::spawn(move || worker_with_store(Some(store), rx, events));
         let (reply, result) = oneshot::channel();
-        assert!(tx.send(Command::SeriesEntries(first, "show".into(), None, reply)).is_ok());
+        assert!(tx
+            .send(Command::SeriesEntries(first, "show".into(), None, reply))
+            .is_ok());
         assert_eq!(result.await.unwrap().unwrap()[0].id, "season");
         let (reply, result) = oneshot::channel();
-        assert!(tx.send(Command::SeriesEntries(second, "show".into(), None, reply)).is_ok());
-        assert_eq!(result.await.unwrap().err().as_deref(), Some("Connect first"));
+        assert!(tx
+            .send(Command::SeriesEntries(second, "show".into(), None, reply))
+            .is_ok());
+        assert_eq!(
+            result.await.unwrap().err().as_deref(),
+            Some("Connect first")
+        );
         drop(tx);
         handle.join().unwrap();
     }
 }
 
-#[derive(Clone,Copy,Debug)]
-pub struct SyncProgress { pub processed:usize,pub total:usize,pub failed:usize }
-#[derive(Clone,Copy,Debug)]
-pub struct SyncReport { pub complete:u64,pub total:u64,pub failed:usize }
+#[derive(Clone, Copy, Debug)]
+pub struct SyncProgress {
+    pub processed: usize,
+    pub total: usize,
+    pub failed: usize,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct SyncReport {
+    pub complete: u64,
+    pub total: u64,
+    pub failed: usize,
+}
 
 /// Dropping the future cancels outstanding requests; completed categories remain committed.
-pub async fn sync_catalog(store:&Store,portal:&PortalSender,account:&str,profile:i64,kind:Kind,force:bool,mut progress:impl FnMut(SyncProgress))->Result<SyncReport,String>{
-    let ids=store.run(move |db|db.visible_categories(profile,kind_name(kind))).await?;
-    let total=ids.len();
-    let mut failed=0;
-    for (index,id) in ids.into_iter().enumerate(){
-        let (a,c)=(account.to_owned(),id.clone());
-        if force || !store.run(move |db|db.category_synced(&a,kind_name(kind),&c)).await? {
-            let (reply,response)=oneshot::channel();
-            portal.send(Command::CategoryItems {
-                account: account.into(),
-                kind,
-                id: id.clone(),
-                refresh_live: force && index == 0 && kind == Kind::Live,
-                reply,
-            }).map_err(|_|"Portal worker unavailable")?;
-            match response.await.map_err(|_|"Portal worker unavailable")? {
-                Ok(items)=>{
-                    let a=account.to_owned();
-                    store.run(move |db|db.merge_category(&a,kind_name(kind),&id,&items,true)).await?;
+pub async fn sync_catalog(
+    store: &Store,
+    portal: &PortalSender,
+    account: &str,
+    profile: i64,
+    kind: Kind,
+    force: bool,
+    mut progress: impl FnMut(SyncProgress),
+) -> Result<SyncReport, String> {
+    let ids = store
+        .run(move |db| db.visible_categories(profile, kind_name(kind)))
+        .await?;
+    let total = ids.len();
+    let mut failed = 0;
+    for (index, id) in ids.into_iter().enumerate() {
+        let (a, c) = (account.to_owned(), id.clone());
+        if force
+            || !store
+                .run(move |db| db.category_synced(&a, kind_name(kind), &c))
+                .await?
+        {
+            let (reply, response) = oneshot::channel();
+            portal
+                .send(Command::CategoryItems {
+                    account: account.into(),
+                    kind,
+                    id: id.clone(),
+                    refresh_live: force && index == 0 && kind == Kind::Live,
+                    reply,
+                })
+                .map_err(|_| "Portal worker unavailable")?;
+            match response.await.map_err(|_| "Portal worker unavailable")? {
+                Ok(items) => {
+                    let a = account.to_owned();
+                    store
+                        .run(move |db| db.merge_category(&a, kind_name(kind), &id, &items, true))
+                        .await?;
                 }
-                Err(_)=>failed+=1,
+                Err(_) => failed += 1,
             }
         }
-        progress(SyncProgress{processed:index+1,total,failed});
+        progress(SyncProgress {
+            processed: index + 1,
+            total,
+            failed,
+        });
     }
-    let (total,complete)=store.run(move |db|db.catalog_coverage(profile,kind_name(kind))).await?;
-    Ok(SyncReport{complete,total,failed})
+    let (total, complete) = store
+        .run(move |db| db.catalog_coverage(profile, kind_name(kind)))
+        .await?;
+    Ok(SyncReport {
+        complete,
+        total,
+        failed,
+    })
 }
 
 #[cfg(test)]
@@ -611,53 +933,118 @@ mod sync_tests {
     use super::*;
     #[tokio::test]
     async fn sync_skips_exclusions_and_preserves_failed_refresh() {
-        let store=Store::new(iptv_library::Library::memory().unwrap());
-        let profile=store.run(|db| {
-            let p=db.profile("a","p").map_err(|e|e.to_string())?;
-            for c in ["good","bad","hidden"] {db.category("a","live",c,c).map_err(|e|e.to_string())?;}
-            db.exclude(p,"live","hidden",true).map_err(|e|e.to_string())?;
-            db.merge_category("a","live","bad",&[Item{id:"old".into(),kind:"live".into(),parent:None,title:"Old".into(),raw:"{}".into(),added:None}],true).map_err(|e|e.to_string())?;
-            Ok::<_,String>(p)
-        }).await.unwrap();
-        let (tx,mut rx)=mpsc::unbounded_channel();
-        let mock=tokio::spawn(async move {
-            for expected in ["bad","good"] {
+        let store = Store::new(iptv_library::Library::memory().unwrap());
+        let profile = store
+            .run(|db| {
+                let p = db.profile("a", "p").map_err(|e| e.to_string())?;
+                for c in ["good", "bad", "hidden"] {
+                    db.category("a", "live", c, c).map_err(|e| e.to_string())?;
+                }
+                db.exclude(p, "live", "hidden", true)
+                    .map_err(|e| e.to_string())?;
+                db.merge_category(
+                    "a",
+                    "live",
+                    "bad",
+                    &[Item {
+                        id: "old".into(),
+                        kind: "live".into(),
+                        parent: None,
+                        title: "Old".into(),
+                        raw: "{}".into(),
+                        added: None,
+                    }],
+                    true,
+                )
+                .map_err(|e| e.to_string())?;
+                Ok::<_, String>(p)
+            })
+            .await
+            .unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mock = tokio::spawn(async move {
+            for expected in ["bad", "good"] {
                 match rx.recv().await.unwrap() {
-                    Command::CategoryItems { account, id, refresh_live, reply, .. } => {
+                    Command::CategoryItems {
+                        account,
+                        id,
+                        refresh_live,
+                        reply,
+                        ..
+                    } => {
                         assert_eq!(account, "a");
-                        assert_eq!(id,expected);
+                        assert_eq!(id, expected);
                         assert_eq!(refresh_live, expected == "bad");
-                        let result=if id=="bad"{Err("mock failure".into())}else{Ok(vec![Item{id:"new".into(),kind:"live".into(),parent:None,title:"New".into(),raw:"{}".into(),added:None}])};
+                        let result = if id == "bad" {
+                            Err("mock failure".into())
+                        } else {
+                            Ok(vec![Item {
+                                id: "new".into(),
+                                kind: "live".into(),
+                                parent: None,
+                                title: "New".into(),
+                                raw: "{}".into(),
+                                added: None,
+                            }])
+                        };
                         assert!(reply.send(result).is_ok());
                     }
-                    _=>panic!("unexpected command"),
+                    _ => panic!("unexpected command"),
                 }
             }
         });
-        let report=sync_catalog(&store,&tx,"a",profile,Kind::Live,true,|_|{}).await.unwrap();
+        let report = sync_catalog(&store, &tx, "a", profile, Kind::Live, true, |_| {})
+            .await
+            .unwrap();
         mock.await.unwrap();
-        assert_eq!((report.total,report.complete,report.failed),(2,2,1));
-        let ids=store.run(move |db|db.query(profile,"live",None,"",iptv_library::Sort::Name,20,0)).await.unwrap();
-        assert_eq!(ids.len(),2);
+        assert_eq!((report.total, report.complete, report.failed), (2, 2, 1));
+        let ids = store
+            .run(move |db| db.query(profile, "live", None, "", iptv_library::Sort::Name, 20, 0))
+            .await
+            .unwrap();
+        assert_eq!(ids.len(), 2);
     }
     #[tokio::test]
     async fn cancel_drops_pending_portal_reply() {
-        let store=Store::new(iptv_library::Library::memory().unwrap());
-        let profile=store.run(|db| {
-            let p=db.profile("a","p").map_err(|e|e.to_string())?;
-            db.category("a","live","c","c").map_err(|e|e.to_string())?;
-            Ok::<_,String>(p)
-        }).await.unwrap();
-        let (tx,mut rx)=mpsc::unbounded_channel();
-        let mut future=Box::pin(sync_catalog(&store,&tx,"a",profile,Kind::Live,false,|_|{}));
-        let command=tokio::select!{c=rx.recv()=>c.unwrap(),_= &mut future=>panic!("sync unexpectedly completed")};
+        let store = Store::new(iptv_library::Library::memory().unwrap());
+        let profile = store
+            .run(|db| {
+                let p = db.profile("a", "p").map_err(|e| e.to_string())?;
+                db.category("a", "live", "c", "c")
+                    .map_err(|e| e.to_string())?;
+                Ok::<_, String>(p)
+            })
+            .await
+            .unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut future = Box::pin(sync_catalog(
+            &store,
+            &tx,
+            "a",
+            profile,
+            Kind::Live,
+            false,
+            |_| {},
+        ));
+        let command = tokio::select! {c=rx.recv()=>c.unwrap(),_= &mut future=>panic!("sync unexpectedly completed")};
         drop(future);
-        match command {Command::CategoryItems{reply,..}=>assert!(reply.is_closed()),_=>panic!("unexpected command")}
+        match command {
+            Command::CategoryItems { reply, .. } => assert!(reply.is_closed()),
+            _ => panic!("unexpected command"),
+        }
     }
 }
 
 impl From<iptv_library::PersonalItem> for Selection {
-    fn from(item:iptv_library::PersonalItem)->Self{
-        Self{entry:item.entry,episode:item.episode.map(|(movie,season,id,number)|Episode{movie,season,id,number})}
+    fn from(item: iptv_library::PersonalItem) -> Self {
+        Self {
+            entry: item.entry,
+            episode: item.episode.map(|(movie, season, id, number)| Episode {
+                movie,
+                season,
+                id,
+                number,
+            }),
+        }
     }
 }

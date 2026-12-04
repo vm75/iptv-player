@@ -1,0 +1,80 @@
+# M7 verification
+
+Status: implementation in progress; production acceptance has not been reached.
+
+This record reflects the current repository state. The Slint package is an early integration slice, not a complete replacement for the GTK desktop.
+
+## Implemented in the current worktree
+
+- Added `apps/desktop-slint` with a Slint shell and workspace membership.
+- Added a shared `iptv_core::portal_settings::PortalSettings` type with plain JSON loading, Secret Service keyring-reference lookup, private atomic file writes, keyring-backed saving, and provider `Config` conversion.
+- Added a Slint portal settings editor for portal URL, MAC, profile, serial and device IDs; saving retains hidden advanced settings from the existing record.
+- Refined the Slint shell with grouped navigation, a restrained purple active indicator, clearer action emphasis, and consistent surface spacing. Portal settings now centers within the current window, scrolls its fields while keeping actions visible, and can be dismissed with its close button, Cancel, or a click outside the dialog.
+- On WSL, Slint startup defaults `LIBGL_ALWAYS_SOFTWARE=1` before renderer initialization unless the user explicitly sets the variable. Native Linux leaves the renderer environment unchanged.
+- The Slint navigation sidebar scrolls independently. Startup attempts to connect when the existing portal settings file is present, matching GTK startup behavior.
+- Home can also load the profile's cached Resume and Continue Series rows without a live connection; profile checks discard stale offline Home updates.
+- Slint account IDs now use the same endpoint-and-MAC key as GTK and the existing database. A failed connection keeps the selected account/profile scope so cached categories and titles remain browsable offline. Category navigation and selection show cached data first, skip refresh for already-synced categories, and refresh/merge when connected. Global search updates from the local database while typing and ignores stale query results.
+- Reused the GTK-style `iptv_core::artwork::ArtworkCache` for selected-title previews and asynchronous Home row artwork, with its 256 MiB disk budget, 8 MiB per-image cap and negative-cache behavior. Requests and decode run off the UI thread; decoded images are limited to 480×480 while preserving aspect ratio and displayed with contain fit. Home artwork updates incrementally and ignores stale profile results.
+- Movies and TV Series now use a virtualized three-column poster grid with server artwork. Visible poster delegates request images lazily; lookup, download and decode run off the UI thread. The in-memory catalog image set is capped at 40 entries while the shared disk cache remains in effect. Stale category generations and profile/account results are ignored. Category and filter changes reset the grid to the top, while row updates preserve its scroll offset.
+- Slint startup opens the existing `library.sqlite` path, preserves the existing `portal.json` path, and creates a private Unix data directory.
+- The Connect action resolves a profile through the existing library API and sends `Command::Connect` to the shared core worker.
+- On connection, the UI requests Live TV categories; category selection requests channel rows and commits the response to the existing library. Movies and TV Series navigation also requests provider categories and selects the corresponding content kind for category queries. Catalog panes now expose Everything and profile-scoped Favorites; those scopes query cached visible data first and synchronize unsynced categories when online. Quick filtering is local and case insensitive over the loaded catalog rows. Category management registers provider categories in the library and can hide or restore them per profile.
+- Global Search queries the active profile's cached library locally while text is edited; latest-query checks prevent stale results, and no portal calls happen per keystroke. Results are grouped by Live TV, Movies and TV Series with local type filters and a visible-category sync coverage indicator. Results retain stable IDs and support favorite, watched, download/record and collection actions.
+- TV Series rows now open a real episode view backed by cached `SeriesStatus`; when online it first requests `Command::SyncSeries` and then displays refreshed results. The view includes an All seasons filter and per-season selection. Episodes expose play, favorite, watched, mark-through and download actions, while the view supports next unwatched, series and season watch-state changes, whole-series and season downloads, artwork preview and explicit refresh. Episode details and richer hierarchy presentation remain incomplete.
+- Movie details now label saved-position playback as Resume / Play and provide Restart, which clears the profile-scoped saved watch state before playback. Movie and series detail views can add to the currently open collection.
+- Live TV now keeps channel playback embedded beside the category and channel panes and offers previous/next channel actions against the profile's cached channel order.
+- Selecting a Live TV channel loads EPG through `Command::Epg`; the pane shows now/next titles, current-program progress, and upcoming schedule rows. Guide status distinguishes loading, current, stale/refresh-failed, and unavailable. Offline requests return cached guides with stale status; the schedule refresh action is explicit and the progress indicator advances while the guide is open.
+- Settings exposes a profile-scoped auto-next preference; at episode EOS the player queries the shared library for the next unwatched episode and starts it when the preference is enabled. A stop or newer playback request invalidates an in-flight auto-next result.
+- The video player and embedded Live TV view can toggle the Slint window's fullscreen state.
+- Escape closes the topmost Slint modal, or exits fullscreen when no modal is open. The key is captured only for those active states; otherwise normal widget/text-input key handling continues.
+- Player views expose Retry, which reissues the last valid channel/movie/episode selection through the normal shared playback path.
+- Slint playback controls now include −10/+30 second seek, playback rate steps from 0.5× to 2×, Fit/Stretch/Fill aspect selection, and audio/subtitle track selectors with subtitle-off support. Seek and skip retain the selected rate; aspect choice is stored as a profile preference. Interactive validation is still pending.
+- Home loads profile-scoped Resume and Continue Series results from the shared watch-state service, sorts by recency, and shows cached server artwork, episode context, resume progress and a Resume action. Episode rows resolve through the shared core episode selection; the Slint player restores saved VOD/episode positions after GStreamer reports the stream ready. Artwork details remain available from a selected-title preview.
+- Favorites loads local profile favorites; Watch History combines recent VOD/episode history and the separately tracked live history.
+- Profiles lists and creates profiles scoped to the connected portal account, rejects empty names, switches by reconnecting the shared worker with the profile's stable ID, renames profiles, and confirms deletion of inactive profiles. The selected profile name is persisted in the existing portal settings and used for startup auto-connect.
+- Collections lists the active profile's collections, opens a collection by stable ID, supports creating one, adding catalog items to the open collection, removing members, and reordering through the shared library API; creation rejects blank names and is profile-scoped.
+- Downloads/Recordings opens the existing persistent transfer manager once, scopes queue listing/actions to the connected account, enqueues movie downloads/live recordings from catalog rows and episode/series downloads from series details, supports stop/retry and confirmation before removal, and shuts the manager down before the portal worker.
+- Catalog rows carry stable IDs and profile-local favorite/watched state; the favorite and watched actions persist changes through the library and update visible indicators.
+- Added the Slint 1.19.1 renderer setup and GStreamer 0.25 GL/EGL sink. The GPU path imports decoded GL textures through Slint's borrowed OpenGL texture API with a one-sample mailbox and coalesced redraws. If the GStreamer GL sink is missing or Slint/GStreamer context interop fails, the adapter uses a CPU path: `videoconvert`/`videoscale`, letterboxed 1280×720 RGBA frames, a one-frame dropping appsink and a coalesced pixel-buffer mailbox. Frame size and stride are bounded and tested. Runtime rendering and fallback activation are not yet verified.
+- Added basic Live TV and movie playback from catalog, search and personal rows. Stream resolution and session acceptance use the shared core worker; the player records timed watch checkpoints and handles pause, stop, seekable VOD seeking, per-profile volume/mute, EOS and errors. Live streams cannot seek. Profile switch, reconnect and shutdown stop playback.
+- Window shutdown requests worker shutdown and flushes the library store.
+
+The current Slint package passes its build check and focused tests. The last full workspace test run predates recent Slint UI changes. The UI launch smoke check failed because this environment cannot open its configured X server. Neither video path nor playback has been run interactively or validated with a live portal session.
+
+## Checks performed
+
+| Check | Result |
+| --- | --- |
+| `rustfmt --edition 2021 --config skip_children=true apps/desktop-slint/src/main.rs apps/desktop-slint/src/player.rs apps/desktop-slint/src/video_surface.rs crates/iptv-core/src/portal_settings.rs` | Passed. |
+| `git diff --check` | Passed. |
+| Latest `cargo check --locked --offline --workspace` | Passed after implementing the virtualized three-column movie/series poster grid. |
+| `cargo build --locked --offline -p iptv-desktop-slint` | Passed. |
+| `cargo test --locked --offline --workspace` | Passed with local TCP permission before the poster-grid unit test was added: 17 core + 1 ignored, 2 GTK + 2 ignored, 3 Slint, 16 library, 5 provider unit and 6 provider protocol tests. |
+| `cargo fmt --all -- --check` | Failed because many pre-existing Rust files across GTK, core, library and providers are not formatted. No workspace-wide formatting was applied to avoid unrelated churn. |
+| `cargo check --locked --offline -p iptv-desktop-slint` | Passed during the final workspace check. |
+| Latest `cargo test --locked --offline -p iptv-desktop-slint` | Passed: renderer policy, local catalog filtering, three-column grid grouping, bounded artwork decode, grouped search results, coverage labels and CPU frame bounds (8 total). |
+| `cargo test --locked --offline -p iptv-core -p iptv-library` | Passed: 16 core and 16 library tests; 1 FFmpeg-dependent core test ignored. |
+| `cargo test --locked --offline -p iptv-providers --lib` | Passed: 5 provider unit tests. |
+| Latest `cargo clippy --locked --offline --workspace --all-targets` | Passed with warnings in core, library and GTK; no warnings in `iptv-desktop-slint`. |
+| `gst-inspect-1.0 glsinkbin` | Passed; installed GStreamer OpenGL plugin provides `glsinkbin`. |
+| `gst-inspect-1.0 videoscale` and `gst-inspect-1.0 videoconvert` | Passed; CPU fallback elements are installed. |
+| `gst-launch-1.0 -q videotestsrc num-buffers=1 ! videoconvert ! videoscale add-borders=true ! video/x-raw,format=RGBA,width=1280,height=720,pixel-aspect-ratio=1/1 ! fakesink` | Passed; the bounded scale/conversion caps negotiated and produced a test frame. |
+| `target/debug/iptv-desktop-slint` with an isolated `XDG_DATA_HOME` | Could not launch: winit could not connect to the configured X server. |
+
+The user confirmed that `LIBGL_ALWAYS_SOFTWARE=1 cargo run --locked -p iptv-desktop-slint` launches under WSLg. Startup now applies that default automatically when it detects WSL; the responsive dialog and shell polish compile, but have not been visually verified in this environment.
+
+## Outstanding acceptance work
+
+- Run backend and workspace checks after future implementation changes.
+- Run the application and validate startup, profile isolation, connection, category browsing, shutdown and persistence.
+- Exercise Home resume and next-episode playback against a portal account, including saved-position restoration and episode metadata resolution.
+- Complete profile/account management parity, verify saved active-profile restoration, request cancellation on profile change and category exclusion behavior across browsing/search.
+- Add episode details and visually validate the movie/series poster grid at small and large window sizes.
+- Validate the EPG cache/freshness states, progress timing and schedule presentation against an authorized portal.
+- Manually verify global search grouping, type filters and coverage indicators against complete and partially synced catalogs.
+- Finish M5 UI parity for offline playback. Exercise season and series downloads, recording recovery and persistent transfer queue actions against real downloads.
+- Validate lazy catalog artwork loading and eviction while scrolling large catalogs; Home, poster grid and selected-title preview now show cached server artwork.
+- Complete player parity: embedded subtitles. Manually verify CPU fallback activation, Escape dismissal/fullscreen behavior, track selection, live/VOD, speed/aspect controls, auto-next playback and rendered frames on X11 and Wayland.
+- Expose remaining language, sorting, window and diagnostics preferences; verify keyboard/focus behavior, large catalogs, offline operation, existing databases and keyring entries.
+- Complete the dependency/license review, Debian and Arch setup documentation, and manual verification checklist required by [the implementation plan](M7-IMPLEMENTATION.md).
+- Keep GTK available until parity and user verification are complete; no cutover has occurred.

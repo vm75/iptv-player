@@ -1,0 +1,901 @@
+import { Button, LineEdit, ListView, ScrollView, Slider } from "std-widgets.slint";
+
+export struct CategoryItem { id: string, title: string, hidden: bool }
+export struct CollectionItem { id: string, title: string }
+export struct MediaRow { id: string, kind: string, title: string, favorite: bool, watched: bool, artwork: image }
+export struct CatalogGridRow { first: MediaRow, second: MediaRow, third: MediaRow, second-visible: bool, third-visible: bool }
+export struct HomeRow { id: string, kind: string, title: string, subtitle: string, artwork-kind: string, artwork-id: string, artwork: image }
+export struct EpisodeRow { id: string, season-id: string, season: string, title: string, subtitle: string, watched: bool, favorite: bool }
+export struct SeasonRow { id: string, title: string }
+export struct TrackRow { index: int, label: string, selected: bool }
+export struct EpgRow { time: string, title: string, description: string }
+export struct TransferRow { id: string, title: string, state: string, bytes: string, error: string }
+export struct ProfileRow { id: string, title: string }
+
+component SidebarLink inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected: false;
+    callback clicked;
+    height: 34px;
+    border-radius: 6px;
+    background: selected ? #34283f : (hit.has-hover ? #232329 : transparent);
+    Text {
+        x: 12px;
+        text: root.text;
+        color: root.selected ? #e6c9ff : #c7c5ce;
+        font-size: 14px;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: 0px;
+        y: 7px;
+        width: 3px;
+        height: 20px;
+        border-radius: 2px;
+        background: root.selected ? #bb86e8 : transparent;
+    }
+    hit := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component MediaTitle inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected: false;
+    callback clicked;
+    height: 34px;
+    horizontal-stretch: 1;
+    border-radius: 5px;
+    background: root.selected ? #34283f : (hit.has-hover ? #232329 : transparent);
+    Text {
+        x: 8px;
+        text: root.text;
+        color: #d7d5de;
+        font-size: 14px;
+        vertical-alignment: center;
+    }
+    hit := TouchArea { clicked => { root.clicked(); } }
+}
+
+component CatalogPoster inherits Rectangle {
+    in property <MediaRow> item;
+    in property <bool> collection-open: false;
+    callback request-artwork(string, string);
+    callback action(string, string, string, string, bool);
+    width: 190px;
+    height: 238px;
+    border-radius: 8px;
+    background: #202026;
+    border-color: #303038;
+    border-width: 1px;
+    init => { if root.item.id != "" { root.request-artwork(root.item.kind, root.item.id); } }
+    VerticalLayout {
+        padding: 8px;
+        spacing: 5px;
+        Rectangle {
+            horizontal-stretch: 1;
+            height: 142px;
+            background: #292930;
+            border-radius: 5px;
+            Image { source: root.item.artwork; image-fit: contain; width: parent.width; height: parent.height; }
+            TouchArea { clicked => { root.action("open", root.item.kind, root.item.id, root.item.title, false); } }
+        }
+        Text {
+            text: root.item.title + (root.item.watched ? "  ✓" : "");
+            color: #f0eff4;
+            font-size: 13px;
+            height: 34px;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            Button { text: root.item.kind == "series" ? "Episodes" : "Details"; clicked => { root.action("open", root.item.kind, root.item.id, root.item.title, false); } }
+            Button { text: root.item.favorite ? "★" : "☆"; clicked => { root.action("favorite", root.item.kind, root.item.id, root.item.title, false); } }
+            if root.item.kind == "movie": Button { text: "Play"; clicked => { root.action("play", root.item.kind, root.item.id, root.item.title, false); } }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            if root.item.kind == "movie": Button { text: root.item.watched ? "Unwatch" : "Watched"; clicked => { root.action("watched", root.item.kind, root.item.id, root.item.title, !root.item.watched); } }
+            if root.item.kind == "movie": Button { text: "Download"; clicked => { root.action("download", root.item.kind, root.item.id, root.item.title, false); } }
+            if root.collection-open: Button { text: "Add"; clicked => { root.action("collect", root.item.kind, root.item.id, root.item.title, false); } }
+        }
+    }
+}
+
+component CatalogGridRowView inherits HorizontalLayout {
+    in property <CatalogGridRow> group-model;
+    in property <bool> collection-open: false;
+    callback request-artwork(string, string);
+    callback action(string, string, string, string, bool);
+    spacing: 12px;
+    CatalogPoster {
+        item: root.group-model.first;
+        collection-open: root.collection-open;
+        horizontal-stretch: 1;
+        request-artwork(kind, id) => { root.request-artwork(kind, id); }
+        action(action, kind, id, title, value) => { root.action(action, kind, id, title, value); }
+    }
+    CatalogPoster {
+        visible: root.group-model.second-visible;
+        item: root.group-model.second;
+        collection-open: root.collection-open;
+        horizontal-stretch: 1;
+        request-artwork(kind, id) => { root.request-artwork(kind, id); }
+        action(action, kind, id, title, value) => { root.action(action, kind, id, title, value); }
+    }
+    CatalogPoster {
+        visible: root.group-model.third-visible;
+        item: root.group-model.third;
+        collection-open: root.collection-open;
+        horizontal-stretch: 1;
+        request-artwork(kind, id) => { root.request-artwork(kind, id); }
+        action(action, kind, id, title, value) => { root.action(action, kind, id, title, value); }
+    }
+}
+
+component SearchResultRow inherits HorizontalLayout {
+    in property <MediaRow> result;
+    in property <bool> collection-open: false;
+    callback open(string, string, string);
+    callback play(string, string, string);
+    callback favorite(string, string);
+    callback watched(string, string, bool);
+    callback transfer(string, string, string, string);
+    callback collect(string, string);
+    spacing: 6px;
+    MediaTitle {
+        text: root.result.title;
+        horizontal-stretch: 1;
+        clicked => { root.open(root.result.kind, root.result.id, root.result.title); }
+    }
+    if root.result.kind == "movie": Button { text: "Details"; clicked => { root.open(root.result.kind, root.result.id, root.result.title); } }
+    if root.result.kind == "series": Button { text: "Episodes"; clicked => { root.open(root.result.kind, root.result.id, root.result.title); } }
+    if root.result.kind != "series": Button { text: "Play"; clicked => { root.play(root.result.kind, root.result.id, root.result.title); } }
+    Button { text: root.result.favorite ? "★" : "☆"; clicked => { root.favorite(root.result.kind, root.result.id); } }
+    if root.result.kind != "live": Button { text: root.result.watched ? "Watched" : "Mark watched"; clicked => { root.watched(root.result.kind, root.result.id, !root.result.watched); } }
+    if root.result.kind == "live" || root.result.kind == "movie": Button { text: root.result.kind == "live" ? "Record" : "Download"; clicked => { root.transfer("download", root.result.kind, root.result.id, root.result.title); } }
+    if root.collection-open: Button { text: "Add to collection"; clicked => { root.collect(root.result.kind, root.result.id); } }
+}
+
+export component AppWindow inherits Window {
+    title: "IPTV Player";
+    preferred-width: 1180px;
+    preferred-height: 760px;
+    background: #111114;
+
+    in-out property <string> active-screen: "Home";
+    in-out property <string> status: "Configure a portal, then connect.";
+    in-out property <image> video-frame;
+    in-out property <image> artwork-preview;
+    in-out property <string> artwork-preview-title: "";
+    in-out property <string> playback-status: "";
+    in-out property <string> playback-title: "";
+    in-out property <bool> playback-playing: false;
+    in-out property <float> playback-position: 0;
+    in-out property <float> playback-duration: 0;
+    in-out property <bool> playback-seekable: false;
+    in-out property <bool> playback-scrubbing: false;
+    in-out property <float> playback-volume: 1;
+    in-out property <bool> playback-muted: false;
+    in-out property <bool> fullscreen-active: false;
+    in-out property <bool> track-selector-open: false;
+    in-out property <string> track-selector-kind: "audio";
+    in-out property <[TrackRow]> playback-tracks: [];
+    in-out property <float> playback-rate: 1;
+    in-out property <string> playback-aspect: "fit";
+    in-out property <bool> autoplay-next: false;
+    in-out property <[CategoryItem]> live-categories: [];
+    in-out property <[MediaRow]> live-items: [];
+    in-out property <[CatalogGridRow]> catalog-grid: [];
+    in-out property <[MediaRow]> search-results: [];
+    in-out property <[MediaRow]> search-live-results: [];
+    in-out property <[MediaRow]> search-movie-results: [];
+    in-out property <[MediaRow]> search-series-results: [];
+    in-out property <string> search-filter: "All";
+    in-out property <string> search-coverage: "Search the cached catalog.";
+    in-out property <[HomeRow]> home-items: [];
+    in-out property <[EpisodeRow]> series-episodes: [];
+    in-out property <[SeasonRow]> series-seasons: [];
+    in-out property <string> selected-season: "All";
+    in-out property <string> selected-season-title: "All seasons";
+    in-out property <string> series-title: "";
+    in-out property <string> series-id: "";
+    in-out property <string> next-episode-id: "";
+    in-out property <string> selected-channel-id: "";
+    in-out property <string> epg-state: "Select a channel to load its guide.";
+    in-out property <string> epg-current-title: "";
+    in-out property <string> epg-next-title: "";
+    in-out property <string> epg-progress-label: "";
+    in-out property <float> epg-progress: 0;
+    in-out property <float> epg-progress-step: 0;
+    in-out property <[EpgRow]> epg-programs: [];
+    in-out property <bool> details-open: false;
+    in-out property <string> details-kind: "";
+    in-out property <string> details-id: "";
+    in-out property <string> details-title: "";
+    in-out property <string> details-text: "";
+    in-out property <[MediaRow]> personal-items: [];
+    in-out property <string> collection-title: "";
+    in-out property <[CollectionItem]> collections: [];
+    in-out property <string> collection-name: "";
+    in-out property <[TransferRow]> transfers: [];
+    in-out property <[ProfileRow]> profiles: [];
+    in-out property <string> profile-name: "";
+    in-out property <string> active-profile-name: "Default";
+    in-out property <string> active-profile-id: "";
+    in-out property <bool> delete-profile-confirm-open: false;
+    in-out property <string> delete-profile-id: "";
+    in-out property <bool> remove-transfer-confirm-open: false;
+    in-out property <string> remove-transfer-id: "";
+    in-out property <string> search-query: "";
+    in-out property <string> catalog-filter: "";
+    in-out property <int> catalog-sort-index: 0;
+    in-out property <length> catalog-scroll-y: 0px;
+    in-out property <bool> portal-editor-open: false;
+    in-out property <string> portal-endpoint: "";
+    in-out property <string> portal-mac: "";
+    in-out property <string> portal-profile: "Default";
+    in-out property <string> portal-serial: "";
+    in-out property <string> portal-device-id: "";
+    in-out property <string> portal-device-id2: "";
+    callback navigate(string);
+    callback configure-portal();
+    callback connect-portal();
+    callback select-live-category(string);
+    callback select-live-channel(string);
+    callback refresh-epg();
+    callback open-series(string, string);
+    callback refresh-series(string, string);
+    callback mark-series-watched(string, bool);
+    callback mark-series-scope(string, string, string, bool);
+    callback enqueue-series-download(string, string);
+    callback enqueue-season-download(string, string, string, string);
+    callback toggle-category(string, bool);
+    callback play-media(string, string);
+    callback restart-media(string, string);
+    callback toggle-playback();
+    callback retry-playback();
+    callback toggle-fullscreen();
+    callback stop-playback();
+    callback preview-media(string, string);
+    callback request-catalog-artwork(string, string);
+    callback open-details(string, string, string);
+    callback close-details();
+    callback clear-artwork-preview();
+    callback seek-playback(float);
+    callback skip-playback(float);
+    callback change-playback-rate(bool);
+    callback set-playback-aspect(string);
+    callback show-playback-tracks(string);
+    callback select-playback-track(string, int);
+    callback previous-channel();
+    callback next-channel();
+    callback set-playback-volume(float);
+    callback save-playback-volume(float);
+    callback toggle-playback-mute();
+    callback save-autoplay-next(bool);
+    callback save-portal(string, string, string, string, string, string);
+    callback search-catalog(string);
+    callback filter-catalog(string);
+    callback save-catalog-sort(int);
+    callback create-collection(string);
+    callback open-collection(string);
+    callback toggle-favorite(string, string);
+    callback toggle-watched(string, string, bool);
+    callback remove-collection-item(string, string);
+    callback move-collection-item(string, string, bool);
+    callback add-collection-item(string, string);
+    callback enqueue-transfer(string, string, string);
+    callback load-transfers();
+    callback transfer-action(string, string);
+    callback confirm-remove-transfer(string);
+    callback create-profile(string);
+    callback switch-profile(string, string);
+    callback rename-profile(string, string);
+    callback confirm-delete-profile(string);
+    callback delete-profile(string);
+
+    forward-focus: key_handler;
+    key_handler := FocusScope {
+        width: root.width;
+        height: root.height;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape && (root.track-selector-open || root.portal-editor-open || root.details-open || root.remove-transfer-confirm-open || root.delete-profile-confirm-open || root.fullscreen-active) {
+                if root.track-selector-open { root.track-selector-open = false; }
+                else if root.portal-editor-open { root.portal-editor-open = false; }
+                else if root.details-open { root.close-details(); }
+                else if root.remove-transfer-confirm-open { root.remove-transfer-confirm-open = false; }
+                else if root.delete-profile-confirm-open { root.delete-profile-confirm-open = false; }
+                else if root.fullscreen-active { root.toggle-fullscreen(); }
+                accept
+            } else {
+                reject
+            }
+        }
+        HorizontalLayout {
+        spacing: 0px;
+        Rectangle {
+            width: 216px;
+            background: #17171c;
+            VerticalLayout {
+                padding-top: 18px;
+                padding-bottom: 14px;
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 7px;
+                Text { text: "STALKER"; color: #92919b; font-size: 11px; }
+                Button { text: root.active-profile-name + "  ▾"; horizontal-stretch: 1; clicked => { root.navigate("Profiles"); } }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 7px;
+                        Text { text: "LIBRARY"; color: #777680; font-size: 10px; }
+                        Rectangle { height: 1px; background: #303038; }
+                        for page in ["Home", "Live TV", "Movies", "TV Series", "Search", "Favorites", "Watch History", "Collections", "Downloads/Recordings"]: SidebarLink {
+                            text: page;
+                            horizontal-stretch: 1;
+                            selected: root.active-screen == page;
+                            clicked => { root.navigate(page); }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: #303038; }
+                Text { text: "MANAGE"; color: #777680; font-size: 10px; }
+                SidebarLink { text: "Categories"; horizontal-stretch: 1; selected: root.active-screen == "Categories"; clicked => { root.navigate("Categories"); } }
+                SidebarLink { text: "Portals"; horizontal-stretch: 1; clicked => { root.configure-portal(); } }
+                SidebarLink { text: "Settings"; horizontal-stretch: 1; selected: root.active-screen == "Settings"; clicked => { root.navigate("Settings"); } }
+            }
+        }
+        VerticalLayout {
+            padding: 24px;
+            spacing: 16px;
+            HorizontalLayout {
+                Text { text: root.active-screen; color: #f0eff4; font-size: 26px; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Portal settings"; clicked => { root.configure-portal(); } }
+                Button { text: "Connect"; primary: true; clicked => { root.connect-portal(); } }
+            }
+            if root.active-screen == "Downloads/Recordings": Button { text: "Refresh queue"; clicked => { root.load-transfers(); } }
+            Text { text: root.status; color: #aaa8b3; }
+            if root.artwork-preview.width > 0: Rectangle {
+                height: 148px;
+                background: #19191e;
+                border-color: #303038;
+                border-width: 1px;
+                border-radius: 10px;
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 12px;
+                    Image { source: root.artwork-preview; image-fit: contain; width: 120px; height: 132px; }
+                    Text { text: root.artwork-preview-title; color: #f0eff4; font-size: 16px; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "Close"; clicked => { root.clear-artwork-preview(); } }
+                }
+            }
+            if root.active-screen == "Search": HorizontalLayout {
+                LineEdit {
+                    text <=> root.search-query;
+                    edited(text) => { root.search-catalog(text); }
+                    accepted => { root.search-catalog(root.search-query); }
+                }
+                Button { text: "Search"; clicked => { root.search-catalog(root.search-query); } }
+            }
+            if root.active-screen == "Search": HorizontalLayout {
+                Button { text: "All"; primary: root.search-filter == "All"; clicked => { root.search-filter = "All"; } }
+                Button { text: "Live TV"; primary: root.search-filter == "Live TV"; clicked => { root.search-filter = "Live TV"; } }
+                Button { text: "Movies"; primary: root.search-filter == "Movies"; clicked => { root.search-filter = "Movies"; } }
+                Button { text: "TV Series"; primary: root.search-filter == "TV Series"; clicked => { root.search-filter = "TV Series"; } }
+            }
+            if root.active-screen == "Search": Text { text: root.search-coverage; color: #aaa8b3; }
+            if root.active-screen == "Live TV" || root.active-screen == "Movies" || root.active-screen == "TV Series": HorizontalLayout {
+                LineEdit {
+                    placeholder-text: "Filter this catalog";
+                    text <=> root.catalog-filter;
+                    edited(text) => { root.catalog-scroll-y = 0px; root.filter-catalog(text); }
+                }
+                Button { text: "Clear"; clicked => { root.catalog-filter = ""; root.catalog-scroll-y = 0px; root.filter-catalog(""); } }
+            }
+            if root.active-screen == "Collections": HorizontalLayout {
+                LineEdit { text <=> root.collection-name; accepted => { root.create-collection(root.collection-name); } }
+                Button { text: "Create collection"; clicked => { root.create-collection(root.collection-name); } }
+            }
+            if root.active-screen == "Profiles": HorizontalLayout {
+                LineEdit { text <=> root.profile-name; accepted => { root.create-profile(root.profile-name); } }
+                Button { text: "Create profile"; clicked => { root.create-profile(root.profile-name); } }
+            }
+            if root.active-screen == "Settings": HorizontalLayout {
+                Text { text: "Automatically play the next episode"; color: #d7d5de; vertical-alignment: center; }
+                Button { text: root.autoplay-next ? "On" : "Off"; clicked => { root.save-autoplay-next(!root.autoplay-next); } }
+            }
+            if root.active-screen == "Live TV" || root.active-screen == "Movies" || root.active-screen == "TV Series": Button {
+                text: "Sort: " + (root.catalog-sort-index == 0 ? "Name ↑" : (root.catalog-sort-index == 1 ? "Name ↓" : (root.catalog-sort-index == 2 ? "Recently added" : (root.catalog-sort-index == 3 ? "Recently watched" : "Provider order"))));
+                clicked => { root.save-catalog-sort(Math.mod(root.catalog-sort-index + 1, 5)); }
+            }
+            if root.active-screen == "Collection": Button { text: "Back to collections"; clicked => { root.navigate("Collections"); } }
+            Rectangle {
+                background: #1a1a20;
+                border-color: #2d2d36;
+                border-width: 1px;
+                border-radius: 12px;
+                VerticalLayout {
+                    padding: 22px;
+                    spacing: 14px;
+                    if root.active-screen == "Player": Image {
+                        source: root.video-frame;
+                        image-fit: root.playback-aspect == "stretch" ? ImageFit.fill : (root.playback-aspect == "fill" ? ImageFit.cover : ImageFit.contain);
+                        horizontal-stretch: 1;
+                        vertical-stretch: 1;
+                    }
+                    if root.active-screen == "Player": HorizontalLayout {
+                        Slider {
+                            horizontal-stretch: 1;
+                            enabled: root.playback-seekable;
+                            minimum: 0;
+                            maximum: root.playback-duration > 1 ? root.playback-duration : 1;
+                            value <=> root.playback-position;
+                            changed(value) => { root.playback-scrubbing = true; }
+                            released(value) => { root.playback-scrubbing = false; root.seek-playback(value); }
+                        }
+                    }
+                    if root.active-screen == "Player": Text { text: root.playback-status; color: #aaa8b3; }
+                    if root.active-screen == "Player": Text { text: root.playback-title; color: #f0eff4; font-size: 18px; }
+                    if root.active-screen == "Player": HorizontalLayout {
+                        Button { text: "−10 s"; enabled: root.playback-seekable; clicked => { root.skip-playback(-10); } }
+                        Button { text: root.playback-playing ? "Pause" : "Play"; clicked => { root.toggle-playback(); } }
+                        Button { text: "+30 s"; enabled: root.playback-seekable; clicked => { root.skip-playback(30); } }
+                        Button { text: "Stop"; clicked => { root.stop-playback(); } }
+                        Button { text: "Retry"; enabled: root.playback-title != ""; clicked => { root.retry-playback(); } }
+                        Button { text: "Fullscreen"; clicked => { root.toggle-fullscreen(); } }
+                        Button { text: "− speed"; enabled: root.playback-seekable; clicked => { root.change-playback-rate(false); } }
+                        Text { text: root.playback-rate + "×"; color: #d7d5de; vertical-alignment: center; }
+                        Button { text: "+ speed"; enabled: root.playback-seekable; clicked => { root.change-playback-rate(true); } }
+                        Button { text: "Aspect: " + root.playback-aspect; clicked => { root.set-playback-aspect(root.playback-aspect == "fit" ? "stretch" : (root.playback-aspect == "stretch" ? "fill" : "fit")); } }
+                        Slider {
+                            minimum: 0;
+                            maximum: 100;
+                            value: root.playback-volume * 100;
+                            changed(value) => { root.playback-volume = value / 100; root.set-playback-volume(value / 100); }
+                            released(value) => { root.save-playback-volume(value / 100); }
+                        }
+                        Button { text: root.playback-muted ? "Unmute" : "Mute"; clicked => { root.toggle-playback-mute(); } }
+                        Button { text: "Audio tracks"; enabled: root.playback-title != ""; clicked => { root.show-playback-tracks("audio"); } }
+                        Button { text: "Subtitles"; enabled: root.playback-title != ""; clicked => { root.show-playback-tracks("subtitle"); } }
+                    }
+                    Text { text: root.active-screen == "Home" ? "Continue Watching" : (root.active-screen == "Collection" ? root.collection-title : (root.active-screen == "Series Details" ? root.series-title : root.active-screen)); color: #f0eff4; font-size: 20px; }
+                    if root.active-screen == "Home": ListView {
+                        for item in root.home-items: HorizontalLayout {
+                            Rectangle {
+                                width: 92px;
+                                height: 120px;
+                                border-radius: 6px;
+                                background: #202026;
+                                Image { source: item.artwork; image-fit: contain; width: parent.width; height: parent.height; }
+                                TouchArea { clicked => { root.preview-media(item.artwork-kind, item.artwork-id); } }
+                            }
+                            VerticalLayout {
+                                Text { text: item.title; color: #f0eff4; font-size: 16px; vertical-alignment: center; }
+                                Text { text: item.subtitle; color: #aaa8b3; vertical-alignment: center; }
+                                HorizontalLayout {
+                                    Button { text: "Resume"; clicked => { root.play-media(item.kind, item.id); } }
+                                    Button { text: "Artwork details"; clicked => { root.preview-media(item.artwork-kind, item.artwork-id); } }
+                                }
+                            }
+                        }
+                    }
+                    if root.active-screen == "Series Details": VerticalLayout {
+                        HorizontalLayout {
+                            Button { text: "Back to series"; clicked => { root.navigate("TV Series"); } }
+                            Rectangle { horizontal-stretch: 1; }
+                            Button { text: "Refresh episodes"; clicked => { root.refresh-series(root.series-id, root.series-title); } }
+                            Button { text: "Artwork"; clicked => { root.preview-media("series", root.series-id); } }
+                            Button { text: "Metadata"; clicked => { root.open-details("series", root.series-id, root.series-title); } }
+                            Button { text: "Favorite series"; clicked => { root.toggle-favorite("series", root.series-id); } }
+                            if root.collection-title != "": Button { text: "Add to " + root.collection-title; clicked => { root.add-collection-item("series", root.series-id); } }
+                            Button { text: "Download series"; clicked => { root.enqueue-series-download(root.series-id, root.series-title); } }
+                            Button { text: "Mark all watched"; clicked => { root.mark-series-watched(root.series-id, true); } }
+                            Button { text: "Mark all unwatched"; clicked => { root.mark-series-watched(root.series-id, false); } }
+                            Button { text: "Play next"; enabled: root.next-episode-id != ""; clicked => { root.play-media("episode", root.next-episode-id); } }
+                        }
+                        HorizontalLayout {
+                            Button { text: "All seasons"; clicked => { root.selected-season = "All"; root.selected-season-title = "All seasons"; } }
+                            for season in root.series-seasons: Button {
+                                text: season.title;
+                                primary: root.selected-season == season.id;
+                                clicked => { root.selected-season = season.id; root.selected-season-title = season.title; }
+                            }
+                        }
+                        if root.selected-season != "All": HorizontalLayout {
+                            Text { text: root.selected-season-title; color: #aaa8b3; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Button { text: "Mark season watched"; clicked => { root.mark-series-scope(root.series-id, root.selected-season, "", true); } }
+                            Button { text: "Mark season unwatched"; clicked => { root.mark-series-scope(root.series-id, root.selected-season, "", false); } }
+                            Button { text: "Download season"; clicked => { root.enqueue-season-download(root.series-id, root.series-title, root.selected-season, root.selected-season-title); } }
+                        }
+                        ListView {
+                            for episode in root.series-episodes: HorizontalLayout {
+                                visible: root.selected-season == "All" || root.selected-season == episode.season-id;
+                                VerticalLayout {
+                                    Text { text: episode.title; color: #f0eff4; vertical-alignment: center; }
+                                    Text { text: episode.subtitle + (episode.watched ? " · Watched" : ""); color: #aaa8b3; vertical-alignment: center; }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                Button { text: episode.watched ? "Watched" : "Mark watched"; clicked => { root.toggle-watched("episode", episode.id, !episode.watched); } }
+                                Button { text: "Mark through"; clicked => { root.mark-series-scope(root.series-id, "", episode.id, true); } }
+                                Button { text: episode.favorite ? "★" : "☆"; clicked => { root.toggle-favorite("episode", episode.id); } }
+                                Button { text: "Download"; clicked => { root.enqueue-transfer("episode", episode.id, episode.title); } }
+                                Button { text: "Play"; clicked => { root.play-media("episode", episode.id); } }
+                            }
+                        }
+                    }
+                    if root.active-screen == "Favorites" || root.active-screen == "Watch History" || root.active-screen == "Collection": ListView {
+                        for item in root.personal-items: HorizontalLayout {
+                            MediaTitle { text: item.title; clicked => { if item.kind == "series" { root.open-series(item.id, item.title); } else if item.kind == "movie" { root.open-details(item.kind, item.id, item.title); } else { root.preview-media(item.kind, item.id); } } }
+                            if item.kind == "series": Button { text: "Episodes"; clicked => { root.open-series(item.id, item.title); } }
+                            if item.kind != "series": Button { text: "Play"; clicked => { root.play-media(item.kind, item.id); } }
+                            Button { text: item.favorite ? "★" : "☆"; clicked => { root.toggle-favorite(item.kind, item.id); } }
+                            if item.kind != "live": Button { text: item.watched ? "Watched" : "Mark watched"; clicked => { root.toggle-watched(item.kind, item.id, !item.watched); } }
+                            if root.active-screen == "Collection": HorizontalLayout {
+                                Button { text: "↑"; clicked => { root.move-collection-item(item.kind, item.id, true); } }
+                                Button { text: "↓"; clicked => { root.move-collection-item(item.kind, item.id, false); } }
+                                Button { text: "Remove"; clicked => { root.remove-collection-item(item.kind, item.id); } }
+                            }
+                        }
+                    }
+                    if root.active-screen == "Collections": ListView {
+                        for collection in root.collections: Button { text: collection.title; clicked => { root.open-collection(collection.id); } }
+                    }
+                    if root.active-screen == "Profiles": ListView {
+                        for profile in root.profiles: HorizontalLayout {
+                            Button { text: profile.title; clicked => { root.switch-profile(profile.id, profile.title); } }
+                            Button { text: "Rename"; clicked => { root.rename-profile(profile.id, root.profile-name); } }
+                            if profile.id != root.active-profile-id: Button { text: "Delete"; clicked => { root.confirm-delete-profile(profile.id); } }
+                        }
+                    }
+                    if root.active-screen == "Downloads/Recordings": ListView {
+                        for transfer in root.transfers: HorizontalLayout {
+                            Text { text: transfer.title + " · " + transfer.state + " · " + transfer.bytes; color: #d7d5de; vertical-alignment: center; }
+                            if transfer.error != "": Text { text: transfer.error; color: #d99a9a; }
+                            Button { text: "Stop"; clicked => { root.transfer-action(transfer.id, "stop"); } }
+                            Button { text: "Retry"; clicked => { root.transfer-action(transfer.id, "retry"); } }
+                            Button { text: "Remove"; clicked => { root.confirm-remove-transfer(transfer.id); } }
+                        }
+                    }
+                    if root.active-screen == "Home" && root.home-items.length == 0: Text { text: "Nothing to continue watching yet."; color: #aaa8b3; }
+                    if root.active-screen == "Categories": ListView {
+                        for category in root.live-categories: HorizontalLayout {
+                            Text { text: category.title; color: #d7d5de; vertical-alignment: center; }
+                            Button { text: category.hidden ? "Show" : "Hide"; clicked => { root.toggle-category(category.id, !category.hidden); } }
+                        }
+                    }
+                    if root.active-screen == "Live TV" || root.active-screen == "Movies" || root.active-screen == "TV Series": HorizontalLayout {
+                        HorizontalLayout {
+                            VerticalLayout {
+                                width: 220px;
+                                Button { text: "Everything"; clicked => { root.catalog-scroll-y = 0px; root.select-live-category(""); } }
+                                Button { text: "Favorites"; clicked => { root.catalog-scroll-y = 0px; root.select-live-category("@favorites"); } }
+                                ListView {
+                                    vertical-stretch: 1;
+                                    for category in root.live-categories: Button {
+                                        visible: !category.hidden;
+                                        text: category.title;
+                                        clicked => { root.catalog-scroll-y = 0px; root.select-live-category(category.id); }
+                                    }
+                                }
+                            }
+                            if root.active-screen == "Live TV": ListView {
+                                for item in root.live-items: Rectangle {
+                                    init => { root.request-catalog-artwork(item.kind, item.id); }
+                                    height: item.kind == "live" ? 66px : 142px;
+                                    background: #202026;
+                                    border-color: #303038;
+                                    border-width: 1px;
+                                    border-radius: 8px;
+                                    HorizontalLayout {
+                                        padding: 8px;
+                                        spacing: 10px;
+                                        Rectangle {
+                                            width: item.kind == "live" ? 56px : 82px;
+                                            height: item.kind == "live" ? 48px : 124px;
+                                            background: #292930;
+                                            border-radius: 5px;
+                                            Image { source: item.artwork; image-fit: contain; width: parent.width; height: parent.height; }
+                                        }
+                                        VerticalLayout {
+                                            vertical-stretch: 1;
+                                            MediaTitle { text: item.title; selected: item.kind == "live" && root.selected-channel-id == item.id; clicked => { if item.kind == "live" { root.select-live-channel(item.id); } else if item.kind == "series" { root.open-series(item.id, item.title); } else if item.kind == "movie" { root.open-details(item.kind, item.id, item.title); } else { root.preview-media(item.kind, item.id); } } }
+                                            Rectangle { vertical-stretch: 1; }
+                                            HorizontalLayout {
+                                                Button { text: item.kind == "series" ? "Episodes" : (item.kind == "live" ? "Tune" : "Details"); clicked => { if item.kind == "live" { root.select-live-channel(item.id); } else if item.kind == "series" { root.open-series(item.id, item.title); } else if item.kind == "movie" { root.open-details(item.kind, item.id, item.title); } } }
+                                                if item.kind != "series": Button { text: "Play"; clicked => { if item.kind == "live" { root.select-live-channel(item.id); } root.play-media(item.kind, item.id); } }
+                                                Button { text: item.favorite ? "★" : "☆"; clicked => { root.toggle-favorite(item.kind, item.id); } }
+                                                if item.kind != "live": Button { text: item.watched ? "Watched" : "Mark watched"; clicked => { root.toggle-watched(item.kind, item.id, !item.watched); } }
+                                                if item.kind == "live" || item.kind == "movie": Button { text: item.kind == "live" ? "Record" : "Download"; clicked => { root.enqueue-transfer(item.kind, item.id, item.title); } }
+                                                if root.collection-title != "" && root.active-screen != "Collection": Button { text: "Add to " + root.collection-title; clicked => { root.add-collection-item(item.kind, item.id); } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if root.active-screen == "Movies" || root.active-screen == "TV Series": ListView {
+                                horizontal-stretch: 1;
+                                vertical-stretch: 1;
+                                content-y <=> root.catalog-scroll-y;
+                                for group in root.catalog-grid: CatalogGridRowView {
+                                    group-model: group;
+                                    collection-open: root.collection-title != "";
+                                    request-artwork(kind, id) => { root.request-catalog-artwork(kind, id); }
+                                    action(action, kind, id, title, value) => {
+                                        if action == "open" {
+                                            if kind == "series" { root.open-series(id, title); }
+                                            else if kind == "movie" { root.open-details(kind, id, title); }
+                                        } else if action == "play" {
+                                            root.play-media(kind, id);
+                                        } else if action == "favorite" {
+                                            root.toggle-favorite(kind, id);
+                                        } else if action == "watched" {
+                                            if kind == "series" { root.mark-series-watched(id, value); }
+                                            else { root.toggle-watched(kind, id, value); }
+                                        } else if action == "download" {
+                                            root.enqueue-transfer(kind, id, title);
+                                        } else if action == "collect" {
+                                            root.add-collection-item(kind, id);
+                                        }
+                                    }
+                                }
+                            }
+                            if root.active-screen == "Live TV": Rectangle {
+                                width: 400px;
+                                background: #111114;
+                                border-color: #303038;
+                                border-width: 1px;
+                                border-radius: 8px;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 8px;
+                                    Image { source: root.video-frame; image-fit: root.playback-aspect == "stretch" ? ImageFit.fill : (root.playback-aspect == "fill" ? ImageFit.cover : ImageFit.contain); width: 360px; height: 200px; }
+                                    Text { text: root.playback-title == "" ? "Select a channel to start watching" : root.playback-title; color: #f0eff4; }
+                                    Text { text: root.playback-status; color: #aaa8b3; }
+                                    HorizontalLayout {
+                                        Button { text: "Previous"; enabled: root.playback-title != ""; clicked => { root.previous-channel(); } }
+                                        Button { text: root.playback-playing ? "Pause" : "Play"; enabled: root.playback-title != ""; clicked => { root.toggle-playback(); } }
+                                        Button { text: "Stop"; enabled: root.playback-title != ""; clicked => { root.stop-playback(); } }
+                                        Button { text: "Retry"; enabled: root.playback-title != ""; clicked => { root.retry-playback(); } }
+                                        Button { text: "Next"; enabled: root.playback-title != ""; clicked => { root.next-channel(); } }
+                                        Rectangle { horizontal-stretch: 1; }
+                                        Button { text: "Fullscreen"; enabled: root.playback-title != ""; clicked => { root.toggle-fullscreen(); } }
+                                        Button { text: "Aspect: " + root.playback-aspect; enabled: root.playback-title != ""; clicked => { root.set-playback-aspect(root.playback-aspect == "fit" ? "stretch" : (root.playback-aspect == "stretch" ? "fill" : "fit")); } }
+                                        Button { text: "Audio"; enabled: root.playback-title != ""; clicked => { root.show-playback-tracks("audio"); } }
+                                        Button { text: "Subtitles"; enabled: root.playback-title != ""; clicked => { root.show-playback-tracks("subtitle"); } }
+                                    }
+                                    Rectangle { height: 1px; background: #303038; }
+                                    HorizontalLayout {
+                                        Text { text: "PROGRAM GUIDE"; color: #aaa8b3; font-size: 11px; }
+                                        Rectangle { horizontal-stretch: 1; }
+                                        Button { text: "Refresh"; enabled: root.selected-channel-id != ""; clicked => { root.refresh-epg(); } }
+                                    }
+                                    Text { text: root.epg-state; color: #aaa8b3; }
+                                    Text { text: root.epg-current-title == "" ? "No current program" : "Now · " + root.epg-current-title; color: #f0eff4; }
+                                    Rectangle {
+                                        height: 5px;
+                                        border-radius: 3px;
+                                        background: #34343c;
+                                        Rectangle { width: parent.width * root.epg-progress; height: parent.height; border-radius: 3px; background: #bb86e8; }
+                                    }
+                                    Text { text: root.epg-progress-label; color: #aaa8b3; }
+                                    Text { text: root.epg-next-title == "" ? "No upcoming program" : "Next · " + root.epg-next-title; color: #d7d5de; }
+                                    ListView {
+                                        height: 160px;
+                                        for program in root.epg-programs: VerticalLayout {
+                                            Text { text: program.time + "  " + program.title; color: #d7d5de; }
+                                            if program.description != "": Text { text: program.description; color: #898894; wrap: word-wrap; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.active-screen == "Search": ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 8px;
+                            if (root.search-filter == "All" || root.search-filter == "Live TV") && root.search-live-results.length > 0: Text { text: "LIVE TV"; color: #aaa8b3; font-size: 12px; }
+                            for result in root.search-live-results: SearchResultRow {
+                                visible: root.search-filter == "All" || root.search-filter == "Live TV";
+                                result: result;
+                                collection-open: root.collection-title != "";
+                                open(kind, id, title) => { root.preview-media(kind, id); }
+                                play(kind, id, title) => { root.play-media(kind, id); }
+                                favorite(kind, id) => { root.toggle-favorite(kind, id); }
+                                watched(kind, id, value) => { root.toggle-watched(kind, id, value); }
+                                transfer(action, kind, id, title) => { root.enqueue-transfer(kind, id, title); }
+                                collect(kind, id) => { root.add-collection-item(kind, id); }
+                            }
+                            if (root.search-filter == "All" || root.search-filter == "Movies") && root.search-movie-results.length > 0: Text { text: "MOVIES"; color: #aaa8b3; font-size: 12px; }
+                            for result in root.search-movie-results: SearchResultRow {
+                                visible: root.search-filter == "All" || root.search-filter == "Movies";
+                                result: result;
+                                collection-open: root.collection-title != "";
+                                open(kind, id, title) => { root.open-details(kind, id, title); }
+                                play(kind, id, title) => { root.play-media(kind, id); }
+                                favorite(kind, id) => { root.toggle-favorite(kind, id); }
+                                watched(kind, id, value) => { root.toggle-watched(kind, id, value); }
+                                transfer(action, kind, id, title) => { root.enqueue-transfer(kind, id, title); }
+                                collect(kind, id) => { root.add-collection-item(kind, id); }
+                            }
+                            if (root.search-filter == "All" || root.search-filter == "TV Series") && root.search-series-results.length > 0: Text { text: "TV SERIES"; color: #aaa8b3; font-size: 12px; }
+                            for result in root.search-series-results: SearchResultRow {
+                                visible: root.search-filter == "All" || root.search-filter == "TV Series";
+                                result: result;
+                                collection-open: root.collection-title != "";
+                                open(kind, id, title) => { root.open-series(id, title); }
+                                play(kind, id, title) => { root.open-series(id, title); }
+                                favorite(kind, id) => { root.toggle-favorite(kind, id); }
+                                watched(kind, id, value) => { root.toggle-watched(kind, id, value); }
+                                transfer(action, kind, id, title) => { root.enqueue-transfer(kind, id, title); }
+                                collect(kind, id) => { root.add-collection-item(kind, id); }
+                            }
+                            if (root.search-filter == "All" && root.search-results.length == 0) || (root.search-filter == "Live TV" && root.search-live-results.length == 0) || (root.search-filter == "Movies" && root.search-movie-results.length == 0) || (root.search-filter == "TV Series" && root.search-series-results.length == 0): Text { text: "No matching cached titles."; color: #aaa8b3; }
+                        }
+                    }
+                }
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+    if root.portal-editor-open: Rectangle {
+        width: root.width;
+        height: root.height;
+        background: #08080bc8;
+        TouchArea { clicked => { root.portal-editor-open = false; } }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width < 660px ? parent.width - 32px : 620px;
+            height: parent.height - 32px;
+            background: #202026;
+            border-color: #494653;
+            border-width: 1px;
+            border-radius: 12px;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                HorizontalLayout {
+                    VerticalLayout {
+                        spacing: 3px;
+                        Text { text: "Portal settings"; color: #f0eff4; font-size: 20px; }
+                        Text { text: "Connection details for your Stalker portal"; color: #92919b; font-size: 13px; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "✕"; clicked => { root.portal-editor-open = false; } }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding-right: 8px;
+                        spacing: 8px;
+                        Text { text: "Portal URL"; color: #aaa8b3; }
+                        LineEdit { text <=> root.portal-endpoint; }
+                        Text { text: "MAC address"; color: #aaa8b3; }
+                        LineEdit { text <=> root.portal-mac; }
+                        Text { text: "Profile"; color: #aaa8b3; }
+                        LineEdit { text <=> root.portal-profile; }
+                        Text { text: "Serial"; color: #aaa8b3; }
+                        LineEdit { text <=> root.portal-serial; }
+                        Text { text: "Device ID"; color: #aaa8b3; }
+                        LineEdit { text <=> root.portal-device-id; }
+                        Text { text: "Device ID 2"; color: #aaa8b3; }
+                        LineEdit { text <=> root.portal-device-id2; }
+                    }
+                }
+                HorizontalLayout {
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "Cancel"; clicked => { root.portal-editor-open = false; } }
+                    Button { text: "Save settings"; primary: true; clicked => { root.save-portal(root.portal-endpoint, root.portal-mac, root.portal-profile, root.portal-serial, root.portal-device-id, root.portal-device-id2); } }
+                }
+            }
+        }
+    }
+    if root.details-open: Rectangle {
+        width: root.width;
+        height: root.height;
+        background: #08080bc8;
+        TouchArea { clicked => { root.close-details(); } }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width < 700px ? parent.width - 32px : 660px;
+            height: parent.height - 32px;
+            background: #202026;
+            border-color: #494653;
+            border-width: 1px;
+            border-radius: 12px;
+            VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                HorizontalLayout {
+                    Text { text: root.details-title; color: #f0eff4; font-size: 20px; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "✕"; clicked => { root.close-details(); } }
+                }
+                if root.artwork-preview.width > 0: Image { source: root.artwork-preview; image-fit: contain; height: 190px; }
+                ScrollView {
+                    vertical-stretch: 1;
+                    Text { text: root.details-text; color: #d7d5de; wrap: word-wrap; horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    Button { text: "Resume / Play"; clicked => { root.details-open = false; root.play-media(root.details-kind, root.details-id); } }
+                    if root.details-kind == "movie": Button { text: "Restart"; clicked => { root.details-open = false; root.restart-media(root.details-kind, root.details-id); } }
+                    if root.details-kind == "movie": Button { text: "Download"; clicked => { root.enqueue-transfer(root.details-kind, root.details-id, root.details-title); } }
+                    if root.details-kind == "movie": Button { text: "Mark watched"; clicked => { root.toggle-watched(root.details-kind, root.details-id, true); } }
+                    if root.details-kind == "movie" && root.collection-title != "": Button { text: "Add to " + root.collection-title; clicked => { root.add-collection-item(root.details-kind, root.details-id); } }
+                    Button { text: "Favorite"; clicked => { root.toggle-favorite(root.details-kind, root.details-id); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "Close"; clicked => { root.close-details(); } }
+                }
+            }
+        }
+    }
+    if root.track-selector-open: Rectangle {
+        width: root.width;
+        height: root.height;
+        background: #08080bc8;
+        TouchArea { clicked => { root.track-selector-open = false; } }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width < 520px ? parent.width - 32px : 460px;
+            height: parent.height < 460px ? parent.height - 32px : 420px;
+            background: #202026;
+            border-color: #494653;
+            border-width: 1px;
+            border-radius: 12px;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                HorizontalLayout {
+                    Text { text: root.track-selector-kind == "audio" ? "Audio tracks" : "Subtitle tracks"; color: #f0eff4; font-size: 18px; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "✕"; clicked => { root.track-selector-open = false; } }
+                }
+                if root.playback-tracks.length == 0: Text { text: "No tracks available."; color: #aaa8b3; }
+                ScrollView {
+                    vertical-stretch: 1;
+                    for track in root.playback-tracks: Button {
+                        text: track.label + (track.selected ? "  ✓" : "");
+                        horizontal-stretch: 1;
+                        clicked => { root.select-playback-track(root.track-selector-kind, track.index); }
+                    }
+                }
+                Button { text: "Close"; clicked => { root.track-selector-open = false; } }
+            }
+        }
+    }
+    if root.remove-transfer-confirm-open: Rectangle {
+        x: 360px; y: 280px; width: 420px; height: 150px;
+        background: #202026; border-color: #494653; border-width: 1px; border-radius: 8px;
+        VerticalLayout {
+            padding: 20px; spacing: 12px;
+            Text { text: "Remove this transfer and any saved file?"; color: #f0eff4; }
+            HorizontalLayout {
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Cancel"; clicked => { root.remove-transfer-confirm-open = false; } }
+                Button { text: "Remove"; clicked => { root.remove-transfer-confirm-open = false; root.transfer-action(root.remove-transfer-id, "remove"); } }
+            }
+        }
+    }
+    if root.delete-profile-confirm-open: Rectangle {
+        x: 360px; y: 280px; width: 420px; height: 150px;
+        background: #202026; border-color: #494653; border-width: 1px; border-radius: 8px;
+        VerticalLayout {
+            padding: 20px; spacing: 12px;
+            Text { text: "Delete this profile and its local watch/favorite data?"; color: #f0eff4; }
+            HorizontalLayout {
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Cancel"; clicked => { root.delete-profile-confirm-open = false; } }
+                Button { text: "Delete"; clicked => { root.delete-profile-confirm-open = false; root.delete-profile(root.delete-profile-id); } }
+            }
+        }
+    }
+    }
+}

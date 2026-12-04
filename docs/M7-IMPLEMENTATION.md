@@ -1,6 +1,6 @@
 # M7 — Production Slint desktop UI implementation plan
 
-Status: planned; visual direction and screen layouts approved in design review; implementation not started by this document.
+Status: implementation in progress; the Slint shell, shared portal settings, saved-portal startup connection, cached offline browsing, category management, Home artwork and episode resume, cached series episode view, selected-title artwork preview, initial player controls and first EGL/GStreamer playback path are underway, but production acceptance is not met. See [M7 verification](M7-VERIFICATION.md).
 Target: Linux desktop first (including native Wayland and X11). Android TV and terminal are later deliverables. Slint is the selected desktop framework, not a mandatory framework for every future frontend.
 
 This plan supersedes the former M7 mockup / M8 framework-spike / M9 desktop sequence. Implement directly in the production workspace, not a standalone mockup or throwaway demo. M1–M6 are reported implemented; preserve their behavior and rerun the existing verification suite. Existing documentation does not record all earlier manual sign-offs, so do not retroactively change verification evidence.

@@ -1,0 +1,27 @@
+[package]
+name = "iptv-desktop-slint"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[dependencies]
+slint = "=1.19.1"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+serde_json = "1"
+iptv-core = { path = "../../crates/iptv-core" }
+iptv-library = { path = "../../crates/iptv-library" }
+iptv-providers = { path = "../../crates/iptv-providers" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+gst = { package = "gstreamer", version = "=0.25.4" }
+gst-app = { package = "gstreamer-app", version = "=0.25.2" }
+gst-video = { package = "gstreamer-video", version = "=0.25.4" }
+futures = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gst-gl = { package = "gstreamer-gl", version = "=0.25.4" }
+gst-gl-egl = { package = "gstreamer-gl-egl", version = "=0.25.0" }
+glutin_egl_sys = "0.7.1"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+cfg_aliases = "0.2"

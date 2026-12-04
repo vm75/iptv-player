@@ -1,6 +1,23 @@
 # Desktop-first milestone
 The Linux desktop prototype uses GTK 4.8 or later and GStreamer `playbin` with `gtk4paintablesink`.
 
+## Slint migration build
+
+The in-progress Slint application is a separate workspace package while GTK remains the verified reference:
+
+```sh
+cargo run --locked -p iptv-desktop-slint
+gst-inspect-1.0 glsinkbin
+```
+
+On WSL, the app detects the environment and defaults to Mesa software GL to avoid crashes in the D3D12-backed OpenGL driver. To override the default, set `LIBGL_ALWAYS_SOFTWARE=0`; to force software rendering elsewhere, run:
+
+```sh
+LIBGL_ALWAYS_SOFTWARE=1 cargo run --locked -p iptv-desktop-slint
+```
+
+It uses Slint 1.19.1 with a winit OpenGL ES/EGL window renderer and GStreamer 0.25. The preferred video path uses GStreamer OpenGL texture interop. If the GStreamer GL sink plugin or context interop is unavailable, Slint falls back to bounded CPU RGBA frames at up to 1280×720; the Slint window renderer still requires OpenGL ES/EGL. Embedded video and playback are not yet validated on X11 or Wayland. This package is not yet a replacement for the GTK application; see [M7 verification](M7-VERIFICATION.md) for implemented behavior and remaining acceptance work.
+
 ```
 sudo apt install libgtk-4-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 gst-inspect-1.0 gtk4paintablesink
