@@ -43,6 +43,7 @@ pub enum Command {
     Play(Selection, Reply<Playback>),
     Details(Entry),
     SyncSeries(String, Reply<usize>),
+    PortalFavorites(Option<String>, Reply<usize>),
     Finish(Playback, Option<u64>),
 }
 
@@ -170,6 +171,20 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                         }
                         let count=records.len();
                         store.run(move |db|db.merge_series(&account,&movie,&records,true)).await?;
+                        Ok(count)
+                    }).await;
+                    continue;
+                }
+                Command::PortalFavorites(toggle,reply) => {
+                    respond(reply,async {
+                        let portal=portal.as_mut().ok_or("Connect first")?;
+                        let account=active_account.clone().ok_or("Connect first")?;
+                        let store=store.as_ref().ok_or("Library unavailable")?;
+                        if let Some(id)=toggle{portal.toggle_live_favorite(&id).await.map_err(|e|e.to_string())?;}
+                        let raw=portal.live_favorite_ids().await.map_err(|e|e.to_string())?;
+                        let ids=raw.as_array().ok_or("Invalid portal favorite list")?.iter().map(|v|v.as_str().map(str::to_owned).or_else(||v.as_u64().map(|n|n.to_string())).filter(|id|!id.is_empty()&&id.bytes().all(|b|b.is_ascii_digit())).ok_or("Invalid portal favorite ID")).collect::<Result<Vec<_>,_>>()?;
+                        let count=ids.len();
+                        store.run(move |db|db.replace_portal_favorites(&account,&ids)).await?;
                         Ok(count)
                     }).await;
                     continue;
@@ -431,5 +446,11 @@ mod sync_tests {
         let command=tokio::select!{c=rx.recv()=>c.unwrap(),_= &mut future=>panic!("sync unexpectedly completed")};
         drop(future);
         match command {Command::CategoryItems(_,_,reply)=>assert!(reply.is_closed()),_=>panic!("unexpected command")}
+    }
+}
+
+impl From<iptv_library::PersonalItem> for Selection {
+    fn from(item:iptv_library::PersonalItem)->Self{
+        Self{entry:item.entry,episode:item.episode.map(|(movie,season,id,number)|Episode{movie,season,id,number})}
     }
 }

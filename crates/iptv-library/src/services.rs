@@ -233,6 +233,21 @@ impl Library {
             tx.execute("INSERT INTO series_nodes VALUES(?1,?2,?3,?4,?5,?6,?7)",params![account,series,scope,n.id,n.title,n.number,rank as i64])?;
         }
         tx.execute("INSERT OR IGNORE INTO series_scopes VALUES(?1,?2,?3)",params![account,series,scope])?;
+        if let Some(season)=season {
+            let season_rank:i64=tx.query_row("SELECT rank FROM series_nodes WHERE account=?1 AND series=?2 AND season='' AND id=?3",params![account,series,season],|r|r.get(0)).optional()?.unwrap_or(0);
+            // A new episode makes existing full coverage uncertain until all seasons
+            // have been checked. Never erase watch rows.
+            let changed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM series_nodes n WHERE n.account=?1 AND n.series=?2 AND n.season=?3 AND NOT EXISTS(SELECT 1 FROM series_episodes e WHERE e.account=n.account AND e.series=n.series AND e.season=n.season AND e.id=n.id))",params![account,series,season],|r|r.get(0))?;
+            if changed {tx.execute("UPDATE series_coverage SET complete=0 WHERE account=?1 AND series=?2",params![account,series])?;}
+            for (rank,node) in nodes.iter().enumerate() {
+                let watch_id=serde_json::json!([series,season,node.id]).to_string();
+                tx.execute("INSERT INTO series_episodes VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(account,series,season,id) DO UPDATE SET title=excluded.title,season_order=excluded.season_order,episode_order=excluded.episode_order",params![account,series,season,node.id,node.title,season_rank,rank as i64])?;
+                tx.execute("INSERT INTO episode_identity VALUES(?1,?2,?3,?4,?5) ON CONFLICT(account,series,season,id) DO UPDATE SET watch_id=excluded.watch_id",params![account,series,season,node.id,watch_id])?;
+            }
+        } else {
+            let unknown:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM series_nodes n WHERE n.account=?1 AND n.series=?2 AND n.season='' AND NOT EXISTS(SELECT 1 FROM series_scopes c WHERE c.account=n.account AND c.series=n.series AND c.season=n.id))",params![account,series],|r|r.get(0))?;
+            if unknown {tx.execute("UPDATE series_coverage SET complete=0 WHERE account=?1 AND series=?2",params![account,series])?;}
+        }
         tx.commit()
     }
     pub fn cached_series_nodes(&self,account:&str,series:&str,season:Option<&str>)->Result<Option<Vec<SeriesNode>>> {

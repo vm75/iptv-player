@@ -16,6 +16,9 @@ struct Session {
     selection: Selection,
     link: Playback,
     started: Instant,
+    history_id: Rc<Cell<Option<i64>>>,
+    played: Duration,
+    playing_since: Option<Instant>,
     retried: bool,
     resume: Option<gst::ClockTime>,
 }
@@ -69,7 +72,7 @@ impl Player {
             Duration::from_secs(10),
             move || {
                 if let Some(player) = weak.upgrade() {
-                    player.checkpoint(false);
+                    player.checkpoint(false, false);
                 }
                 glib::ControlFlow::Continue
             },
@@ -93,10 +96,11 @@ impl Player {
         let store = self.store.clone();
         let portal = self.portal.clone();
         let task = glib::MainContext::default().spawn_local(async move {
-            if selection.episode.is_some() {
+            if !selection.is_live() {
                 let id = selection.entry.item.id.clone();
+                let kind=selection.entry.item.kind.clone();
                 if let Ok(Some((position, watched))) = store
-                    .run(move |db| db.watch_state(profile, "episode", &id))
+                    .run(move |db| db.watch_state(profile, &kind, &id))
                     .await
                 {
                     selection.entry.position = position;
@@ -171,11 +175,24 @@ impl Player {
         let resume = (!selection.is_live() && entry.position > 0 && !entry.watched)
             .then(|| gst::ClockTime::from_seconds(entry.position as u64));
         self.info.set_text(&entry.item.title);
+        let history_id=Rc::new(Cell::new(None));
+        // Allocate a session lazily on the GTK thread via the serialized DB worker.
+        let history=history_id.clone();
+        let store=self.store.clone();
+        let (kind,id,title)=(entry.item.kind.clone(),entry.item.id.clone(),entry.item.title.clone());
+        let (reply,response)=oneshot::channel();
+        let _=store.post(move |db| {let _=reply.send(db.begin_session(profile,&kind,&id,&title));});
+        glib::MainContext::default().spawn_local(async move {
+            if let Ok(Ok(id))=response.await {history.set(Some(id));}
+        });
         self.active.replace(Some(Session {
             profile,
             selection,
             link,
             started: Instant::now(),
+            history_id,
+            played: Duration::ZERO,
+            playing_since: None,
             retried,
             resume,
         }));
@@ -214,6 +231,13 @@ impl Player {
         };
         let Some(pipeline) = self.pipeline.borrow().clone() else { return; };
         match message.view() {
+            gst::MessageView::StateChanged(change) if message.src() == Some(pipeline.upcast_ref()) => {
+                if let Some(session)=self.active.borrow_mut().as_mut(){
+                    let now=Instant::now();
+                    if let Some(start)=session.playing_since.take(){session.played+=now.duration_since(start);}
+                    if change.current()==gst::State::Playing{session.playing_since=Some(now);}
+                }
+            }
             gst::MessageView::Buffering(buffering) => {
                 if buffering.buffering_stats().0 == gst::BufferingMode::Live {
                     return;
@@ -278,43 +302,27 @@ impl Player {
         }
     }
 
-    fn checkpoint(&self, finished: bool) -> Option<u64> {
-        let active = self.active.borrow();
-        let session = active.as_ref()?;
-        if session.resume.is_some() {
-            return None;
+    fn checkpoint(&self, finished: bool, end: bool) -> Option<u64> {
+        let active=self.active.borrow();
+        let session=active.as_ref()?;
+        let pipeline=self.pipeline.borrow().clone()?;
+        let position=pipeline.query_position::<gst::ClockTime>().map(|t|t.seconds());
+        let duration=pipeline.query_duration::<gst::ClockTime>().map_or(0,|t|t.seconds());
+        let played=session.played+session.playing_since.map_or(Duration::ZERO,|t|t.elapsed());
+        if let Some(history_id)=session.history_id.get(){
+            // Preserve a saved position if a resumed stream fails before seeking.
+            let position=if session.resume.is_some(){session.selection.entry.position.max(0) as u64}else{position.unwrap_or(session.selection.entry.position.max(0) as u64)};
+            let _=self.store.post(move |db|{
+                if let Err(error)=db.checkpoint_session(history_id,position as i64,duration as i64,played.as_secs() as i64,finished,end){
+                    eprintln!("Could not save playback history: {error}");
+                }
+            });
         }
-        let entry = &session.selection.entry;
-        let pipeline = self.pipeline.borrow().clone()?;
-        let position = pipeline.query_position::<gst::ClockTime>()?.seconds();
-        if session.selection.is_live() || (position == 0 && !finished) {
-            return Some(position);
-        }
-        let duration = pipeline
-            .query_duration::<gst::ClockTime>()
-            .map_or(0, |time| time.seconds());
-        let (profile, kind, id) = (
-            session.profile,
-            entry.item.kind.clone(),
-            entry.item.id.clone(),
-        );
-        let _ = self.store.post(move |db| {
-            if let Err(error) = db.progress(
-                profile,
-                &kind,
-                &id,
-                position as i64,
-                duration as i64,
-                finished,
-            ) {
-                eprintln!("Could not save playback progress: {error}");
-            }
-        });
-        Some(position)
+        position
     }
 
     fn end(&self, finished: bool) {
-        let position = self.checkpoint(finished);
+        let position = self.checkpoint(finished, true);
         // Retire the bus before teardown: no old buffering/EOS messages may
         // change the state of a subsequent playback pipeline.
         self.bus.take();
