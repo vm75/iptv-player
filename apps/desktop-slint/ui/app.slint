@@ -399,7 +399,7 @@ export component AppWindow inherits Window {
     changed catalog-columns => { root.reflow-catalog(); }
     private property <bool> narrow-sidebar-open: false;
     private property <bool> effective-compact-sidebar: root.narrow-window ? !root.narrow-sidebar-open : root.sidebar-collapsed;
-    private property <length> shell-sidebar-width: root.effective-compact-sidebar ? 60px : (root.narrow-window ? min(192px, root.width * 0.27) : min(root.width * 0.36, max(168px, root.width * root.sidebar-ratio)));
+    private property <length> shell-sidebar-width: root.effective-compact-sidebar ? 60px : (min(root.width * 0.36, max(root.narrow-window ? 144px : 168px, root.width * root.sidebar-ratio)));
     in-out property <bool> live-player-expanded: false;
     in-out property <string> active-category-id: "";
 
@@ -975,7 +975,7 @@ export component AppWindow inherits Window {
                                 drag(delta) => { root.player-ratio = min(0.65, max(0.25, (root.live-player-width - delta) / max(1px, root.content-width))); }
                                 reset => { root.player-ratio = 0.44; }
                             }
-                            if root.active-screen == "Live TV" && (!root.compact-live || root.live-player-expanded): live-pane := Rectangle {
+                            if root.active-screen == "Live TV" && (!root.compact-live || root.live-player-expanded): Rectangle {
                                 preferred-width: root.compact-live ? root.content-width : root.live-player-width;
                                 max-width: root.compact-live ? 10000px : root.live-player-width;
                                 min-width: root.compact-live ? 0px : root.live-player-width;
@@ -994,7 +994,7 @@ export component AppWindow inherits Window {
                                         padding: 0px;
                                         spacing: 10px;
                                         Rectangle {
-                                            height: min(self.width * 9 / 16, max(96px, live-pane.height * 0.58));
+                                            height: min(self.width * 9 / 16, max(96px, root.height * 0.42));
                                             background: #08080a; border-radius: Theme.radius; border-width: 1px; border-color: Theme.border; clip: true;
                                             if root.live-session-visible: Image { source: root.video-frame; image-fit: root.playback-aspect == "stretch" ? ImageFit.fill : (root.playback-aspect == "fill" ? ImageFit.cover : ImageFit.contain); width: parent.width; height: parent.height; }
                                         }
