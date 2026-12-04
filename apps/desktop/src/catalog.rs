@@ -198,6 +198,14 @@ impl Catalog {
         self.scope.borrow().as_ref().map(|scope| scope.profile)
     }
 
+    pub fn account(&self) -> Option<String> {
+        self.scope.borrow().as_ref().map(|s|s.account.clone())
+    }
+
+    pub fn connect_selection_changed(&self, callback: impl Fn() + 'static) {
+        self.rows.connect_selected_notify(move |_| callback());
+    }
+
     pub fn selected_entry(&self) -> Option<Entry> {
         self.entries
             .borrow()
@@ -404,31 +412,14 @@ impl Catalog {
         let catalog=self.clone();
         let kind=self.kind();
         let task=glib::MainContext::default().spawn_local(async move {
-            let profile=scope.profile;
-            let result: Result<(),String>=async {
-                let ids=catalog.store.run(move |db|db.visible_categories(profile,kind_name(kind))).await?;
-                let total=ids.len();
-                let mut failed=0;
-                for (index,id) in ids.into_iter().enumerate() {
-                    let (a,c)=(scope.account.clone(),id.clone());
-                    if !force && catalog.store.run(move |db|db.category_synced(&a,kind_name(kind),&c)).await? {continue;}
-                    catalog.activity.set_text(&format!("Syncing category {} / {}",index+1,total));
-                    let (reply,response)=oneshot::channel();
-                    catalog.portal.send(Command::CategoryItems(kind,id.clone(),reply)).map_err(|_|"Portal worker unavailable")?;
-                    match response.await.map_err(|_|"Portal worker unavailable")? {
-                        Ok(items)=>{
-                            let account=scope.account.clone();
-                            catalog.store.run(move |db|db.merge_category(&account,kind_name(kind),&id,&items,true)).await?;
-                            catalog.refresh_rows();
-                        }
-                        Err(_)=>{failed+=1;}
-                    }
-                }
-                let (total,complete)=catalog.store.run(move |db|db.catalog_coverage(profile,kind_name(kind))).await?;
-                catalog.activity.set_text(&format!("Catalog coverage: {complete}/{total} categories; {failed} refresh failures"));
-                Ok(())
-            }.await;
-            if let Err(error)=result {catalog.activity.set_text(&format!("Synchronization interrupted: {error}"));}
+            let result=iptv_core::sync_catalog(&catalog.store,&catalog.portal,&scope.account,scope.profile,kind,force,|progress| {
+                catalog.activity.set_text(&format!("Catalog: {}/{} categories processed; {} failures",progress.processed,progress.total,progress.failed));
+                catalog.refresh_rows();
+            }).await;
+            match result {
+                Ok(report)=>catalog.activity.set_text(&format!("Catalog coverage: {}/{} categories; {} refresh failures",report.complete,report.total,report.failed)),
+                Err(error)=>catalog.activity.set_text(&format!("Synchronization interrupted: {error}")),
+            }
             catalog.refresh_rows();
         });
         self.item_task.replace(Some(task));

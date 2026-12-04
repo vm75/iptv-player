@@ -350,3 +350,32 @@ mod tests {
         store.flush();
     }
 }
+
+#[derive(Clone,Copy,Debug)]
+pub struct SyncProgress { pub processed:usize,pub total:usize,pub failed:usize }
+#[derive(Clone,Copy,Debug)]
+pub struct SyncReport { pub complete:u64,pub total:u64,pub failed:usize }
+
+/// Dropping the future cancels outstanding requests; completed categories remain committed.
+pub async fn sync_catalog(store:&Store,portal:&PortalSender,account:&str,profile:i64,kind:Kind,force:bool,mut progress:impl FnMut(SyncProgress))->Result<SyncReport,String>{
+    let ids=store.run(move |db|db.visible_categories(profile,kind_name(kind))).await?;
+    let total=ids.len();
+    let mut failed=0;
+    for (index,id) in ids.into_iter().enumerate(){
+        let (a,c)=(account.to_owned(),id.clone());
+        if force || !store.run(move |db|db.category_synced(&a,kind_name(kind),&c)).await? {
+            let (reply,response)=oneshot::channel();
+            portal.send(Command::CategoryItems(kind,id.clone(),reply)).map_err(|_|"Portal worker unavailable")?;
+            match response.await.map_err(|_|"Portal worker unavailable")? {
+                Ok(items)=>{
+                    let a=account.to_owned();
+                    store.run(move |db|db.merge_category(&a,kind_name(kind),&id,&items,true)).await?;
+                }
+                Err(_)=>failed+=1,
+            }
+        }
+        progress(SyncProgress{processed:index+1,total,failed});
+    }
+    let (total,complete)=store.run(move |db|db.catalog_coverage(profile,kind_name(kind))).await?;
+    Ok(SyncReport{complete,total,failed})
+}
