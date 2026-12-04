@@ -194,6 +194,29 @@ mod migration_tests {
         assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),3);
     }
     #[test]
+    fn v2_episode_cache_and_legacy_watch_upgrade_without_losing_state() {
+        let db=Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../schema.sql")).unwrap();
+        db.execute_batch("CREATE TABLE series_episodes(account TEXT,series TEXT,season TEXT,id TEXT,title TEXT,season_order INTEGER,episode_order INTEGER,PRIMARY KEY(account,series,season,id));
+            CREATE TABLE episode_identity(account TEXT,series TEXT,season TEXT,id TEXT,watch_id TEXT,PRIMARY KEY(account,series,season,id));
+            CREATE TABLE series_coverage(account TEXT,series TEXT,complete INTEGER,PRIMARY KEY(account,series));
+            CREATE TABLE series_nodes(account TEXT,series TEXT,season TEXT,id TEXT,title TEXT,number TEXT,rank INTEGER,PRIMARY KEY(account,series,season,id));
+            INSERT INTO profiles VALUES(1,'a','Default');
+            INSERT INTO series_nodes VALUES('a','s','','1','Season 1','1',0);
+            INSERT INTO series_nodes VALUES('a','s','1','2','Episode 2','2',0);
+            PRAGMA user_version=2;").unwrap();
+        let id=serde_json::json!(["s","1","2"]).to_string();
+        db.execute("INSERT INTO watch VALUES(1,'episode',?1,50,100,0,1)",[&id]).unwrap();
+        db.execute("INSERT INTO collections VALUES(1,1,'Saved')",[]).unwrap();
+        db.execute("INSERT INTO collection_items VALUES(1,'episode',?1)",[&id]).unwrap();
+        migrate(&db).unwrap();
+        migrate(&db).unwrap();
+        let lib=Library{db};
+        assert_eq!(lib.watch_state(1,"episode",&id).unwrap(),Some((50,false)));
+        assert_eq!(lib.series_status(1,"s").unwrap().episodes[0].episode.watch_id,id);
+        assert!(lib.collection_member(1,1,"episode",&id).unwrap());
+    }
+    #[test]
     fn future_database_is_rejected() {
         let db=Connection::open_in_memory().unwrap();
         db.execute_batch("PRAGMA user_version=999").unwrap();
