@@ -81,6 +81,10 @@ The user confirmed that `LIBGL_ALWAYS_SOFTWARE=1 cargo run --locked -p iptv-desk
 - CPU/GPU frame mailboxes reject samples from superseded profile scopes. Cached category refresh does not clear a user's already-selected items.
 - Added generation, saved-account switch/failure, cross-account stable-profile restoration, cancellation and layout preference regression tests. Build, tests, approved mockup image inspection, display testing and live portal verification were not possible in the editing environment; do not count this increment as M7.1 acceptance. GTK is unchanged.
 
+### Responsive shell follow-up
+
+The user's local screenshot showed oversized/clipped Live TV content and stretched sidebar/category rows at a high display scale. The shell now bounds the sidebar and main viewport separately, uses fixed navigation row heights and elided labels, selects Fluent dark widgets, and switches Live TV between browsing and player/guide panes on narrow logical windows. Wide windows keep the three-pane arrangement. Playback and catalog behavior are unchanged. Recheck at the actual WSLg display scale; no local rendering was available when this fix was authored.
+
 ### Local M7.1 verification (required before acceptance)
 
 Run the backend and workspace checks; no new Cargo dependencies or lockfile changes are required.

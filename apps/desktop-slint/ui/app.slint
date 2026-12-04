@@ -17,12 +17,15 @@ component SidebarLink inherits Rectangle {
     in property <string> text;
     in property <bool> selected: false;
     callback clicked;
-    height: 34px;
+    height: 32px;
+    vertical-stretch: 0;
     border-radius: 6px;
     background: selected ? #34283f : (hit.has-hover ? #232329 : transparent);
     Text {
         x: 10px;
-        width: parent.width - 14px;
+        y: 0px;
+        height: parent.height;
+        width: max(0px, parent.width - 14px);
         overflow: elide;
         text: root.text;
         color: root.selected ? #e6c9ff : #c7c5ce;
@@ -57,18 +60,21 @@ component Sidebar inherits Rectangle {
     callback load-profiles();
     callback switch-profile(string, string);
     background: #17171c;
+    clip: true;
     VerticalLayout {
         padding-top: 12px;
         padding-bottom: 12px;
         padding-left: root.collapsed ? 6px : 14px;
         padding-right: root.collapsed ? 6px : 14px;
-        spacing: 7px;
+        spacing: 5px;
         HorizontalLayout {
-            if !root.collapsed: Text { text: "STALKER"; color: #92919b; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
+            height: 30px;
+            if !root.collapsed: Text { text: "STALKER"; color: #92919b; font-size: 11px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
             Button { text: root.collapsed ? "Expand" : "Collapse"; clicked => { root.collapsed = !root.collapsed; } }
         }
         Button {
             text: root.collapsed ? "Profiles ▾" : root.active-profile-name + " ▾";
+            height: 32px;
             horizontal-stretch: 1;
             enabled: !root.busy;
             clicked => {
@@ -76,26 +82,37 @@ component Sidebar inherits Rectangle {
                 if root.selector-open { root.load-profiles(); }
             }
         }
-        if root.collapsed: Text { text: root.active-profile-name; color: #d7d5de; font-size: 12px; overflow: elide; }
-        if !root.collapsed: Text { text: root.account-label; color: #aaa8b3; font-size: 12px; overflow: elide; }
-        Text { text: root.connection-label; color: #aaa8b3; font-size: 11px; overflow: elide; }
+        if root.collapsed: Text { height: 16px; text: root.active-profile-name; color: #d7d5de; font-size: 12px; overflow: elide; }
+        if !root.collapsed: Text { height: 16px; text: root.account-label; color: #aaa8b3; font-size: 12px; overflow: elide; }
+        Text { height: 16px; text: root.connection-label; color: #aaa8b3; font-size: 11px; overflow: elide; }
         ScrollView {
+            min-height: 0px;
+            min-width: 0px;
             vertical-stretch: 1;
-            VerticalLayout {
-                spacing: 7px;
+            content-width: self.visible-width;
+            content-height: nav_content.height;
+            nav_content := VerticalLayout {
+                // 12 fixed navigation rows, two headings, two separators,
+                // plus the optional selector. Never distribute spare height.
+                width: parent.width;
+                height: 478px + (root.selector-open ? 105px + root.profiles.length * 36px : 0px);
+                alignment: start;
+                spacing: 4px;
                 if root.selector-open: VerticalLayout {
+                    height: 101px + root.profiles.length * 36px;
+                    alignment: start;
                     spacing: 4px;
-                    Text { text: "SWITCH PROFILE"; color: #aaa8b3; font-size: 10px; overflow: elide; }
-                    for profile in root.profiles: Button {
-                        text: profile.title + (profile.id == root.active-profile-id ? " ✓" : "");
-                        enabled: !root.busy;
-                        clicked => { root.switch-profile(profile.id, profile.title); }
+                    Text { height: 16px; text: "SWITCH PROFILE"; color: #aaa8b3; font-size: 10px; overflow: elide; }
+                    for profile in root.profiles: SidebarLink {
+                        text: profile.title;
+                        selected: profile.id == root.active-profile-id;
+                        clicked => { if !root.busy { root.switch-profile(profile.id, profile.title); } }
                     }
-                    Button { text: root.collapsed ? "Manage" : "Manage profiles"; clicked => { root.selector-open = false; root.navigate("Profiles"); } }
-                    Button { text: root.collapsed ? "Portals" : "Switch portal"; clicked => { root.selector-open = false; root.configure-portal(); } }
+                    SidebarLink { text: root.collapsed ? "Manage" : "Manage profiles"; clicked => { root.selector-open = false; root.navigate("Profiles"); } }
+                    SidebarLink { text: root.collapsed ? "Portals" : "Switch portal"; clicked => { root.selector-open = false; root.configure-portal(); } }
                     Rectangle { height: 1px; background: #303038; }
                 }
-                Text { text: "LIBRARY"; color: #777680; font-size: 10px; }
+                Text { height: 16px; text: "LIBRARY"; color: #777680; font-size: 10px; }
                 Rectangle { height: 1px; background: #303038; }
                 for page in ["Home", "Live TV", "Movies", "TV Series", "Search", "Favorites", "Watch History", "Collections", "Downloads/Recordings"]: SidebarLink {
                     text: root.collapsed ? (page == "Watch History" ? "History" : page == "Downloads/Recordings" ? "Transfers" : page == "TV Series" ? "Series" : page == "Collections" ? "Lists" : page == "Favorites" ? "Favs" : page) : page;
@@ -104,7 +121,7 @@ component Sidebar inherits Rectangle {
                     clicked => { root.selector-open = false; root.navigate(page); }
                 }
                 Rectangle { height: 1px; background: #303038; }
-                Text { text: "MANAGE"; color: #777680; font-size: 10px; }
+                Text { height: 16px; text: "MANAGE"; color: #777680; font-size: 10px; }
                 SidebarLink { text: "Categories"; horizontal-stretch: 1; selected: root.active-screen == "Categories"; clicked => { root.selector-open = false; root.navigate("Categories"); } }
                 SidebarLink { text: "Portals"; horizontal-stretch: 1; clicked => { root.selector-open = false; root.configure-portal(); } }
                 SidebarLink { text: "Settings"; horizontal-stretch: 1; selected: root.active-screen == "Settings"; clicked => { root.selector-open = false; root.navigate("Settings"); } }
@@ -123,6 +140,10 @@ component MediaTitle inherits Rectangle {
     background: root.selected ? #34283f : (hit.has-hover ? #232329 : transparent);
     Text {
         x: 8px;
+        y: 0px;
+        width: max(0px, parent.width - 16px);
+        height: parent.height;
+        overflow: elide;
         text: root.text;
         color: #d7d5de;
         font-size: 14px;
@@ -236,7 +257,13 @@ export component AppWindow inherits Window {
     title: "IPTV Player";
     preferred-width: 1180px;
     preferred-height: 760px;
+    min-width: 640px;
+    min-height: 360px;
     background: #111114;
+    private property <bool> narrow-window: root.width < 1000px;
+    private property <bool> compact-live: root.width < 1180px;
+    private property <length> shell-sidebar-width: root.sidebar-collapsed ? 112px : (root.narrow-window ? 152px : 216px);
+    in-out property <bool> live-player-expanded: false;
 
     in-out property <string> active-screen: "Home";
     in-out property <string> status: "Configure a portal, then connect.";
@@ -402,16 +429,19 @@ export component AppWindow inherits Window {
                 reject
             }
         }
-        HorizontalLayout {
-        // Fill the viewport explicitly: adaptive child sizes must not feed
-        // back into the Window's implicit layout constraints.
+        Rectangle {
+        // Independently bound panes: child minimum sizes cannot expand the
+        // outer viewport or push the content past the window edge.
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
-        spacing: 0px;
+        clip: true;
         Sidebar {
-            width: root.sidebar-collapsed ? 112px : (root.width < 1000px ? 184px : 216px);
+            x: 0px;
+            y: 0px;
+            width: root.shell-sidebar-width;
+            height: parent.height;
             active-screen: root.active-screen;
             active-profile-name: root.active-profile-name;
             active-profile-id: root.active-profile-id;
@@ -426,17 +456,26 @@ export component AppWindow inherits Window {
             load-profiles => { root.load-profiles(); }
             switch-profile(id, name) => { root.switch-profile(id, name); }
         }
+        Rectangle {
+            x: root.shell-sidebar-width;
+            y: 0px;
+            width: max(0px, parent.width - self.x);
+            height: parent.height;
+            clip: true;
         VerticalLayout {
-            padding: root.width < 1000px ? 12px : 24px;
-            spacing: root.width < 1000px ? 10px : 16px;
+            padding: root.narrow-window ? 10px : 20px;
+            spacing: root.narrow-window ? 6px : 10px;
+            min-width: 0px;
+            min-height: 0px;
             HorizontalLayout {
-                Text { text: root.active-screen; color: #f0eff4; font-size: 26px; vertical-alignment: center; }
-                Rectangle { horizontal-stretch: 1; }
-                Button { text: "Portal settings"; clicked => { root.configure-portal(); } }
+                height: 34px;
+                spacing: 6px;
+                Text { text: root.active-screen; color: #f0eff4; font-size: root.narrow-window ? 20px : 26px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                Button { text: root.narrow-window ? "Portals" : "Portal settings"; clicked => { root.configure-portal(); } }
                 Button { text: root.connection-pending ? "Connecting…" : "Connect"; primary: true; enabled: !root.connection-pending && !root.profile-busy; clicked => { root.connect-portal(); } }
             }
             if root.active-screen == "Downloads/Recordings": Button { text: "Refresh queue"; clicked => { root.load-transfers(); } }
-            Text { text: root.status; color: #aaa8b3; }
+            Text { height: 18px; text: root.status; color: #aaa8b3; font-size: 12px; overflow: elide; }
             if root.artwork-preview.width > 0: Rectangle {
                 height: 148px;
                 background: #19191e;
@@ -470,6 +509,8 @@ export component AppWindow inherits Window {
             if root.active-screen == "Live TV" || root.active-screen == "Movies" || root.active-screen == "TV Series": HorizontalLayout {
                 LineEdit {
                     placeholder-text: "Filter this catalog";
+                    min-width: 0px;
+                    horizontal-stretch: 1;
                     text <=> root.catalog-filter;
                     edited(text) => { root.catalog-scroll-y = 0px; root.filter-catalog(text); }
                 }
@@ -487,19 +528,34 @@ export component AppWindow inherits Window {
                 Text { text: "Automatically play the next episode"; color: #d7d5de; vertical-alignment: center; }
                 Button { text: root.autoplay-next ? "On" : "Off"; clicked => { root.save-autoplay-next(!root.autoplay-next); } }
             }
-            if root.active-screen == "Live TV" || root.active-screen == "Movies" || root.active-screen == "TV Series": Button {
-                text: "Sort: " + (root.catalog-sort-index == 0 ? "Name ↑" : (root.catalog-sort-index == 1 ? "Name ↓" : (root.catalog-sort-index == 2 ? "Recently added" : (root.catalog-sort-index == 3 ? "Recently watched" : "Provider order"))));
-                clicked => { root.save-catalog-sort(Math.mod(root.catalog-sort-index + 1, 5)); }
+            if root.active-screen == "Live TV" || root.active-screen == "Movies" || root.active-screen == "TV Series": HorizontalLayout {
+                height: 30px;
+                spacing: 6px;
+                Button {
+                    text: "Sort: " + (root.catalog-sort-index == 0 ? "Name ↑" : (root.catalog-sort-index == 1 ? "Name ↓" : (root.catalog-sort-index == 2 ? "Recently added" : (root.catalog-sort-index == 3 ? "Recently watched" : "Provider order"))));
+                    clicked => { root.save-catalog-sort(Math.mod(root.catalog-sort-index + 1, 5)); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if root.active-screen == "Live TV" && root.compact-live: Button {
+                    text: root.live-player-expanded ? "Browse channels" : "Player / Guide";
+                    clicked => { root.live-player-expanded = !root.live-player-expanded; }
+                }
             }
             if root.active-screen == "Collection": Button { text: "Back to collections"; clicked => { root.navigate("Collections"); } }
             Rectangle {
+                min-height: 0px;
+                min-width: 0px;
+                vertical-stretch: 1;
+                clip: true;
                 background: #1a1a20;
                 border-color: #2d2d36;
                 border-width: 1px;
-                border-radius: 12px;
+                border-radius: 8px;
                 VerticalLayout {
-                    padding: 22px;
-                    spacing: 14px;
+                    padding: root.narrow-window ? 8px : 14px;
+                    spacing: 8px;
+                    min-height: 0px;
+                    min-width: 0px;
                     if root.active-screen == "Player": Image {
                         source: root.video-frame;
                         image-fit: root.playback-aspect == "stretch" ? ImageFit.fill : (root.playback-aspect == "fill" ? ImageFit.cover : ImageFit.contain);
@@ -541,7 +597,7 @@ export component AppWindow inherits Window {
                         Button { text: "Audio tracks"; enabled: root.playback-title != ""; clicked => { root.show-playback-tracks("audio"); } }
                         Button { text: "Subtitles"; enabled: root.playback-title != ""; clicked => { root.show-playback-tracks("subtitle"); } }
                     }
-                    Text { text: root.active-screen == "Home" ? "Continue Watching" : (root.active-screen == "Collection" ? root.collection-title : (root.active-screen == "Series Details" ? root.series-title : root.active-screen)); color: #f0eff4; font-size: 20px; }
+                    if root.active-screen == "Home" || root.active-screen == "Collection" || root.active-screen == "Series Details": Text { height: 26px; text: root.active-screen == "Home" ? "Continue Watching" : (root.active-screen == "Collection" ? root.collection-title : root.series-title); color: #f0eff4; font-size: 20px; overflow: elide; }
                     if root.active-screen == "Home": ListView {
                         for item in root.home-items: HorizontalLayout {
                             Rectangle {
@@ -649,55 +705,70 @@ export component AppWindow inherits Window {
                         }
                     }
                     if root.active-screen == "Live TV" || root.active-screen == "Movies" || root.active-screen == "TV Series": HorizontalLayout {
-                        HorizontalLayout {
-                            VerticalLayout {
-                                width: 220px;
-                                Button { text: "Everything"; clicked => { root.catalog-scroll-y = 0px; root.select-live-category(""); } }
-                                Button { text: "Favorites"; clicked => { root.catalog-scroll-y = 0px; root.select-live-category("@favorites"); } }
+                        spacing: 8px;
+                        min-width: 0px;
+                        min-height: 0px;
+                        vertical-stretch: 1;
+                            if root.active-screen != "Live TV" || !root.compact-live || !root.live-player-expanded: VerticalLayout {
+                                width: root.narrow-window ? 145px : 184px;
+                                min-height: 0px;
+                                spacing: 4px;
+                                SidebarLink { text: "Everything"; clicked => { root.catalog-scroll-y = 0px; root.select-live-category(""); } }
+                                SidebarLink { text: "Favorites"; clicked => { root.catalog-scroll-y = 0px; root.select-live-category("@favorites"); } }
                                 ListView {
+                                    min-width: 0px;
+                                    min-height: 0px;
                                     vertical-stretch: 1;
-                                    for category in root.live-categories: Button {
+                                    for category in root.live-categories: SidebarLink {
+                                        height: category.hidden ? 0px : 32px;
                                         visible: !category.hidden;
                                         text: category.title;
                                         clicked => { root.catalog-scroll-y = 0px; root.select-live-category(category.id); }
                                     }
                                 }
                             }
-                            if root.active-screen == "Live TV": ListView {
+                            if root.active-screen == "Live TV" && (!root.compact-live || !root.live-player-expanded): ListView {
+                                min-width: 0px;
+                                min-height: 0px;
+                                horizontal-stretch: 1;
+                                vertical-stretch: 1;
                                 for item in root.live-items: Rectangle {
                                     init => { root.request-catalog-artwork(item.kind, item.id); }
-                                    height: item.kind == "live" ? 66px : 142px;
+                                    height: 68px;
                                     background: #202026;
-                                    border-color: #303038;
+                                    border-color: root.selected-channel-id == item.id ? #bb86e8 : #303038;
                                     border-width: 1px;
-                                    border-radius: 8px;
+                                    border-radius: 6px;
+                                    clip: true;
                                     HorizontalLayout {
-                                        padding: 8px;
-                                        spacing: 10px;
+                                        padding: 4px;
+                                        spacing: 6px;
                                         Rectangle {
-                                            width: item.kind == "live" ? 56px : 82px;
-                                            height: item.kind == "live" ? 48px : 124px;
+                                            width: 38px;
                                             background: #292930;
-                                            border-radius: 5px;
+                                            border-radius: 4px;
                                             Image { source: item.artwork; image-fit: contain; width: parent.width; height: parent.height; }
                                         }
                                         VerticalLayout {
-                                            vertical-stretch: 1;
-                                            MediaTitle { text: item.title; selected: item.kind == "live" && root.selected-channel-id == item.id; clicked => { if item.kind == "live" { root.select-live-channel(item.id); } else if item.kind == "series" { root.open-series(item.id, item.title); } else if item.kind == "movie" { root.open-details(item.kind, item.id, item.title); } else { root.preview-media(item.kind, item.id); } } }
-                                            Rectangle { vertical-stretch: 1; }
+                                            min-width: 0px;
+                                            horizontal-stretch: 1;
+                                            spacing: 2px;
+                                            MediaTitle { height: 26px; text: item.title; selected: root.selected-channel-id == item.id; clicked => { root.select-live-channel(item.id); } }
                                             HorizontalLayout {
-                                                Button { text: item.kind == "series" ? "Episodes" : (item.kind == "live" ? "Tune" : "Details"); clicked => { if item.kind == "live" { root.select-live-channel(item.id); } else if item.kind == "series" { root.open-series(item.id, item.title); } else if item.kind == "movie" { root.open-details(item.kind, item.id, item.title); } } }
-                                                if item.kind != "series": Button { text: "Play"; clicked => { if item.kind == "live" { root.select-live-channel(item.id); } root.play-media(item.kind, item.id); } }
+                                                height: 28px;
+                                                spacing: 3px;
+                                                Button { text: "Play"; clicked => { root.select-live-channel(item.id); root.live-player-expanded = true; root.play-media(item.kind, item.id); } }
                                                 Button { text: item.favorite ? "★" : "☆"; clicked => { root.toggle-favorite(item.kind, item.id); } }
-                                                if item.kind != "live": Button { text: item.watched ? "Watched" : "Mark watched"; clicked => { root.toggle-watched(item.kind, item.id, !item.watched); } }
-                                                if item.kind == "live" || item.kind == "movie": Button { text: item.kind == "live" ? "Record" : "Download"; clicked => { root.enqueue-transfer(item.kind, item.id, item.title); } }
-                                                if root.collection-title != "" && root.active-screen != "Collection": Button { text: "Add to " + root.collection-title; clicked => { root.add-collection-item(item.kind, item.id); } }
+                                                Button { text: "Record"; clicked => { root.enqueue-transfer(item.kind, item.id, item.title); } }
+                                                if root.collection-title != "" && root.active-screen != "Collection": Button { text: "Add"; clicked => { root.add-collection-item(item.kind, item.id); } }
                                             }
                                         }
                                     }
                                 }
                             }
                             if root.active-screen == "Movies" || root.active-screen == "TV Series": ListView {
+                                min-width: 0px;
+                                min-height: 0px;
                                 horizontal-stretch: 1;
                                 vertical-stretch: 1;
                                 content-y <=> root.catalog-scroll-y;
@@ -724,56 +795,77 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                            if root.active-screen == "Live TV": Rectangle {
-                                width: 400px;
+                            if root.active-screen == "Live TV" && (!root.compact-live || root.live-player-expanded): Rectangle {
+                                preferred-width: 340px;
+                                max-width: root.compact-live ? 10000px : 340px;
+                                min-width: 0px;
+                                min-height: 0px;
+                                horizontal-stretch: root.compact-live ? 1 : 0;
                                 background: #111114;
                                 border-color: #303038;
                                 border-width: 1px;
                                 border-radius: 8px;
-                                VerticalLayout {
-                                    padding: 12px;
-                                    spacing: 8px;
-                                    Image { source: root.video-frame; image-fit: root.playback-aspect == "stretch" ? ImageFit.fill : (root.playback-aspect == "fill" ? ImageFit.cover : ImageFit.contain); width: 360px; height: 200px; }
-                                    Text { text: root.playback-title == "" ? "Select a channel to start watching" : root.playback-title; color: #f0eff4; }
-                                    Text { text: root.playback-status; color: #aaa8b3; }
-                                    HorizontalLayout {
-                                        Button { text: "Previous"; enabled: root.playback-title != ""; clicked => { root.previous-channel(); } }
-                                        Button { text: root.playback-playing ? "Pause" : "Play"; enabled: root.playback-title != ""; clicked => { root.toggle-playback(); } }
-                                        Button { text: "Stop"; enabled: root.playback-title != ""; clicked => { root.stop-playback(); } }
-                                        Button { text: "Retry"; enabled: root.playback-title != ""; clicked => { root.retry-playback(); } }
-                                        Button { text: "Next"; enabled: root.playback-title != ""; clicked => { root.next-channel(); } }
-                                        Rectangle { horizontal-stretch: 1; }
-                                        Button { text: "Fullscreen"; enabled: root.playback-title != ""; clicked => { root.toggle-fullscreen(); } }
-                                        Button { text: "Aspect: " + root.playback-aspect; enabled: root.playback-title != ""; clicked => { root.set-playback-aspect(root.playback-aspect == "fit" ? "stretch" : (root.playback-aspect == "stretch" ? "fill" : "fit")); } }
-                                        Button { text: "Audio"; enabled: root.playback-title != ""; clicked => { root.show-playback-tracks("audio"); } }
-                                        Button { text: "Subtitles"; enabled: root.playback-title != ""; clicked => { root.show-playback-tracks("subtitle"); } }
-                                    }
-                                    Rectangle { height: 1px; background: #303038; }
-                                    HorizontalLayout {
-                                        Text { text: "PROGRAM GUIDE"; color: #aaa8b3; font-size: 11px; }
-                                        Rectangle { horizontal-stretch: 1; }
-                                        Button { text: "Refresh"; enabled: root.selected-channel-id != ""; clicked => { root.refresh-epg(); } }
-                                    }
-                                    Text { text: root.epg-state; color: #aaa8b3; }
-                                    Text { text: root.epg-current-title == "" ? "No current program" : "Now · " + root.epg-current-title; color: #f0eff4; }
-                                    Rectangle {
-                                        height: 5px;
-                                        border-radius: 3px;
-                                        background: #34343c;
-                                        Rectangle { width: parent.width * root.epg-progress; height: parent.height; border-radius: 3px; background: #bb86e8; }
-                                    }
-                                    Text { text: root.epg-progress-label; color: #aaa8b3; }
-                                    Text { text: root.epg-next-title == "" ? "No upcoming program" : "Next · " + root.epg-next-title; color: #d7d5de; }
-                                    ListView {
-                                        height: 160px;
-                                        for program in root.epg-programs: VerticalLayout {
-                                            Text { text: program.time + "  " + program.title; color: #d7d5de; }
-                                            if program.description != "": Text { text: program.description; color: #898894; wrap: word-wrap; }
+                                clip: true;
+                                ScrollView {
+                                    min-width: 0px;
+                                    min-height: 0px;
+                                    content-width: self.visible-width;
+                                    VerticalLayout {
+                                        width: parent.width;
+                                        alignment: start;
+                                        padding: 8px;
+                                        spacing: 6px;
+                                        Rectangle {
+                                            height: min(240px, self.width * 9 / 16);
+                                            background: #08080a;
+                                            Image { source: root.video-frame; image-fit: root.playback-aspect == "stretch" ? ImageFit.fill : (root.playback-aspect == "fill" ? ImageFit.cover : ImageFit.contain); width: parent.width; height: parent.height; }
+                                        }
+                                        Text { text: root.playback-title == "" ? "Select a channel to start watching" : root.playback-title; color: #f0eff4; wrap: word-wrap; }
+                                        Text { text: root.playback-status; color: #aaa8b3; wrap: word-wrap; }
+                                        HorizontalLayout {
+                                            spacing: 4px;
+                                            Button { text: "Prev"; enabled: root.playback-title != ""; clicked => { root.previous-channel(); } }
+                                            Button { text: root.playback-playing ? "Pause" : "Play"; enabled: root.playback-title != ""; clicked => { root.toggle-playback(); } }
+                                            Button { text: "Stop"; enabled: root.playback-title != ""; clicked => { root.stop-playback(); } }
+                                            Button { text: "Retry"; enabled: root.playback-title != ""; clicked => { root.retry-playback(); } }
+                                            Button { text: "Next"; enabled: root.playback-title != ""; clicked => { root.next-channel(); } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 4px;
+                                            Button { text: "Fullscreen"; enabled: root.playback-title != ""; clicked => { root.toggle-fullscreen(); } }
+                                            Button { text: "Aspect: " + root.playback-aspect; enabled: root.playback-title != ""; clicked => { root.set-playback-aspect(root.playback-aspect == "fit" ? "stretch" : (root.playback-aspect == "stretch" ? "fill" : "fit")); } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 4px;
+                                            Button { text: "Audio"; enabled: root.playback-title != ""; clicked => { root.show-playback-tracks("audio"); } }
+                                            Button { text: "Subtitles"; enabled: root.playback-title != ""; clicked => { root.show-playback-tracks("subtitle"); } }
+                                        }
+                                        Rectangle { height: 1px; background: #303038; }
+                                        HorizontalLayout {
+                                            Text { text: "PROGRAM GUIDE"; color: #aaa8b3; font-size: 11px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                                            Button { text: "Refresh"; enabled: root.selected-channel-id != ""; clicked => { root.refresh-epg(); } }
+                                        }
+                                        Text { text: root.epg-state; color: #aaa8b3; wrap: word-wrap; }
+                                        Text { text: root.epg-current-title == "" ? "No current program" : "Now · " + root.epg-current-title; color: #f0eff4; wrap: word-wrap; }
+                                        Rectangle {
+                                            height: 5px;
+                                            border-radius: 3px;
+                                            background: #34343c;
+                                            Rectangle { width: parent.width * root.epg-progress; height: parent.height; border-radius: 3px; background: #bb86e8; }
+                                        }
+                                        Text { text: root.epg-progress-label; color: #aaa8b3; overflow: elide; }
+                                        Text { text: root.epg-next-title == "" ? "No upcoming program" : "Next · " + root.epg-next-title; color: #d7d5de; wrap: word-wrap; }
+                                        ListView {
+                                            height: 160px;
+                                            min-width: 0px;
+                                            for program in root.epg-programs: VerticalLayout {
+                                                Text { text: program.time + "  " + program.title; color: #d7d5de; wrap: word-wrap; }
+                                                if program.description != "": Text { text: program.description; color: #898894; wrap: word-wrap; }
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
                     }
                     if root.active-screen == "Search": ScrollView {
                         vertical-stretch: 1;
@@ -820,7 +912,8 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            Rectangle { vertical-stretch: 1; }
+        }
+        }
         }
     }
     if root.portal-editor-open: Rectangle {
