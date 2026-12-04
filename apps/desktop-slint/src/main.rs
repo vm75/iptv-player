@@ -215,6 +215,7 @@ fn saved_catalog_sort(value: Option<String>) -> u32 {
         .unwrap_or(0)
 }
 
+#[cfg(any(slint_gstreamer_egl, test))]
 fn should_force_software_gl(is_wsl: bool, software_setting_is_set: bool) -> bool {
     is_wsl && !software_setting_is_set
 }
