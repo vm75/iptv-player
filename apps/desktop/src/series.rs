@@ -25,6 +25,7 @@ pub struct SeriesBrowser {
     location: RefCell<Option<Location>>,
     entries: RefCell<Vec<SeriesEntry>>,
     task: RefCell<Option<glib::JoinHandle<()>>>,
+    continue_task: RefCell<Option<glib::JoinHandle<()>>>,
     portal: PortalSender,
     store: Store,
     profile: Cell<Option<i64>>,
@@ -81,6 +82,7 @@ impl SeriesBrowser {
             location: RefCell::default(),
             entries: RefCell::default(),
             task: RefCell::default(),
+            continue_task: RefCell::default(),
             portal,
             store,
             profile:Cell::new(None),
@@ -122,6 +124,18 @@ impl SeriesBrowser {
             let weak=Rc::downgrade(&browser);
             button.connect_clicked(move |_|{if let Some(b)=weak.upgrade(){b.mark(mode,watched);}});
         }
+        let favorite=gtk::Button::with_label("Favorite episode");
+        actions.append(&favorite);
+        {
+            let weak=Rc::downgrade(&browser);
+            favorite.connect_clicked(move |_|{if let Some(b)=weak.upgrade(){b.favorite_episode();}});
+        }
+        let refresh=gtk::Button::with_label("Refresh progress");
+        actions.append(&refresh);
+        {
+            let weak=Rc::downgrade(&browser);
+            refresh.connect_clicked(move |_|{if let Some(b)=weak.upgrade(){b.refresh_labels();}});
+        }
         let next=gtk::Button::with_label("Continue series");
         actions.append(&next);
         {
@@ -142,6 +156,7 @@ impl SeriesBrowser {
     }
 
     pub fn open(self: &Rc<Self>, profile:i64, movie: String, title: String) {
+        if let Some(task)=self.continue_task.take(){task.abort();}
         self.profile.set(Some(profile));
         self.location.replace(Some(Location {
             movie,
@@ -154,6 +169,7 @@ impl SeriesBrowser {
 
     pub fn close(&self) {
         self.cancel();
+        if let Some(task)=self.continue_task.take(){task.abort();}
         self.location.take();
         self.profile.set(None);
         self.panel.set_visible(false);
@@ -203,6 +219,23 @@ impl SeriesBrowser {
         None
     }
 
+    fn favorite_episode(self:&Rc<Self>){
+        let Some(profile)=self.profile.get() else{return;};
+        let id={
+            let loc=self.location.borrow();
+            let entries=self.entries.borrow();
+            let Some(loc)=loc.as_ref() else{return;};
+            let (Some((season,_)),Some(entry))=(&loc.season,entries.get(self.selection.selected() as usize)) else{return;};
+            serde_json::json!([loc.movie,season,entry.id]).to_string()
+        };
+        let b=self.clone();
+        glib::MainContext::default().spawn_local(async move{
+            let result=b.store.run(move|db|db.toggle_local_favorite(profile,"episode",&id)).await;
+            if b.profile.get()!=Some(profile){return;}
+            if let Err(error)=result{b.status.set_text(&error);b.status.set_visible(true);}else{b.refresh_labels();}
+        });
+    }
+
     fn mark(self:&Rc<Self>,mode:i32,watched:bool){
         let Some(profile)=self.profile.get() else{return;};
         let (movie,season,through,episode)={
@@ -227,6 +260,19 @@ impl SeriesBrowser {
         };
         let b=self.clone();
         glib::MainContext::default().spawn_local(async move{
+            // Discover the selected scope before bulk marking, but never erase
+            // cached state or mark episodes which are still unknown.
+            if episode.is_none(){
+                b.status.set_text("Refreshing the selected scope before marking…");
+                b.status.set_visible(true);
+                if let Some(season_id)=season.clone(){
+                    let (reply,response)=oneshot::channel();
+                    if b.portal.send(Command::SeriesEntries(movie.clone(),Some(season_id),reply)).is_ok(){let _=response.await;}
+                }else{
+                    let (reply,response)=oneshot::channel();
+                    if b.portal.send(Command::SyncSeries(movie.clone(),reply)).is_ok(){let _=response.await;}
+                }
+            }
             let result=b.store.run(move|db|{
                 if let Some(id)=episode{db.mark(profile,"episode",&id,watched)?;Ok(1)}
                 else{db.mark_series(profile,&movie,season.as_deref(),through.as_deref(),watched)}
@@ -243,19 +289,28 @@ impl SeriesBrowser {
     fn continue_series(self:&Rc<Self>,play:Rc<impl Fn(Selection)+'static>){
         let Some(profile)=self.profile.get() else{return;};
         let Some(movie)=self.location.borrow().as_ref().map(|l|l.movie.clone()) else{return;};
+        if let Some(task)=self.continue_task.take(){task.abort();}
+        self.status.set_text("Checking for the next episode…");
+        self.status.set_visible(true);
         let b=self.clone();
-        glib::MainContext::default().spawn_local(async move{
+        self.continue_task.replace(Some(glib::MainContext::default().spawn_local(async move{
             let (reply,response)=oneshot::channel();
-            if b.portal.send(Command::SyncSeries(movie.clone(),reply)).is_ok(){let _=response.await;}
-            if b.profile.get()!=Some(profile){return;}
-            let result=b.store.run(move|db|db.next_episode(profile,&movie)).await;
-            if b.profile.get()!=Some(profile){return;}
+            let refreshed=b.portal.send(Command::SyncSeries(movie.clone(),reply)).is_ok() && matches!(response.await,Ok(Ok(_)));
+            let id=movie.clone();
+            let result=b.store.run(move|db|db.next_episode(profile,&id)).await;
+            if b.profile.get()!=Some(profile)||!b.location.borrow().as_ref().is_some_and(|l|l.movie==movie){return;}
+            b.continue_task.take();
             match result{
-                Ok(Some(item))=>play(item.into()),
-                Ok(None)=>{b.status.set_text("No known unwatched episodes. Synchronize to check for new episodes.");b.status.set_visible(true);}
-                Err(e)=>{b.status.set_text(&e);b.status.set_visible(true);}
+                Ok(Some(item))=>{
+                    b.status.set_text(if refreshed{"Playing the next unwatched episode."}else{"Refresh failed; playing the next known cached episode."});
+                    play(item.into());
+                }
+                Ok(None)=>b.status.set_text(if refreshed{"No unwatched episodes in the current series."}else{"No known unwatched episodes. Refresh failed."}),
+                Err(e)=>b.status.set_text(&e),
             }
-        });
+            b.status.set_visible(true);
+            b.refresh_labels();
+        })));
     }
 
     fn refresh_labels(self:&Rc<Self>){
@@ -270,7 +325,7 @@ impl SeriesBrowser {
                 let matching:Vec<_>=status.episodes.iter().filter(|e|if let Some(s)=&season{e.episode.season==*s&&e.episode.id==entry.id}else{e.episode.season==entry.id}).collect();
                 let watched=matching.iter().filter(|e|e.watched).count();
                 if matching.is_empty(){entry.title.clone()}
-                else if season.is_some(){format!("{}{}{}",entry.title,if watched>0{" ✓"}else{""},if matching[0].position>0&&!matching[0].watched{format!(" · resume {}s",matching[0].position)}else{String::new()})}
+                else if season.is_some(){format!("{}{}{}{}",if matching[0].favorite{"★ "}else{""},entry.title,if watched>0{" ✓"}else{""},if matching[0].position>0&&!matching[0].watched{format!(" · resume {}s",matching[0].position)}else{String::new()})}
                 else{format!("{} · {watched}/{} watched",entry.title,matching.len())}
             }).collect();
             let refs:Vec<_>=labels.iter().map(String::as_str).collect();

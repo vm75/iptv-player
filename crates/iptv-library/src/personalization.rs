@@ -87,6 +87,12 @@ impl Library {
         for (rank,(k,i)) in items.iter().enumerate(){tx.execute("UPDATE collection_items SET rank=?4 WHERE collection=?1 AND kind=?2 AND id=?3",params![collection,k,i,rank as i64])?;}
         tx.commit()
     }
+    pub fn toggle_local_favorite(&mut self,profile:i64,kind:&str,id:&str)->Result<bool>{
+        let tx=self.db.transaction()?;
+        let removed=tx.execute("DELETE FROM favorites WHERE profile=?1 AND kind=?2 AND id=?3",params![profile,kind,id])?;
+        if removed==0{tx.execute("INSERT INTO favorites VALUES(?1,?2,?3)",params![profile,kind,id])?;}
+        tx.commit()?;Ok(removed==0)
+    }
     pub fn replace_portal_favorites(&mut self,account:&str,ids:&[String])->Result<()> {
         let tx=self.db.transaction()?;tx.execute("DELETE FROM portal_favorites WHERE account=?1",[account])?;
         for id in ids{tx.execute("INSERT OR IGNORE INTO portal_favorites VALUES(?1,?2)",params![account,id])?;}tx.commit()
@@ -135,7 +141,7 @@ impl Library {
         let status=self.series_status(profile,series)?;
         let Some(e)=status.next_unwatched() else{return Ok(None);};
         let number=self.db.query_row("SELECT n.number FROM profiles p JOIN series_nodes n ON n.account=p.account WHERE p.id=?1 AND n.series=?2 AND n.season=?3 AND n.id=?4",params![profile,series,e.episode.season,e.episode.id],|r|r.get::<_,Option<String>>(0)).optional()?.flatten();
-        Ok(Some(PersonalItem{entry:Entry{item:Item{id:e.episode.watch_id.clone(),kind:"episode".into(),parent:Some(series.into()),title:e.episode.title.clone(),raw:"{}".into(),added:None},favorite:false,watched:false,position:e.position},episode:Some((series.into(),e.episode.season.clone(),e.episode.id.clone(),number)),last_played:0}))
+        Ok(Some(PersonalItem{entry:Entry{item:Item{id:e.episode.watch_id.clone(),kind:"episode".into(),parent:Some(series.into()),title:e.episode.title.clone(),raw:"{}".into(),added:None},favorite:e.favorite,watched:false,position:e.position},episode:Some((series.into(),e.episode.season.clone(),e.episode.id.clone(),number)),last_played:0}))
     }
 }
 

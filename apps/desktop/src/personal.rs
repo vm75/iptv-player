@@ -118,7 +118,7 @@ fn profiles(parent:&gtk::ApplicationWindow,catalog:Rc<Catalog>,store:Store,playe
                 };
                 match result{
                     Ok(Some((id,name)))=>{
-                        if catalog.account().as_deref()!=Some(&account){return;}
+                        if catalog.account().as_deref()!=Some(account.as_str()){return;}
                         let save=(||->Result<(),String>{
                             let mut config=PortalSettings::load(&settings_path).map_err(|e|e.to_string())?.ok_or("Portal settings missing")?;
                             config.profile=name;config.save(&settings_path).map_err(|e|e.to_string())
@@ -152,6 +152,7 @@ fn library(parent:&gtk::ApplicationWindow,catalog:Rc<Catalog>,store:Store,portal
         move||{
             let (store,list,rows,status,generation)=(store.clone(),list.clone(),rows.clone(),status.clone(),generation.clone());
             let v=view.get();let g=generation.get()+1;generation.set(g);
+            rows.borrow_mut().clear();replace(&list,std::iter::empty());status.set_text("Loading…");
             glib::MainContext::default().spawn_local(async move{
                 let result=store.run(move|db|db.personal_items(profile,v,10000)).await;
                 if generation.get()!=g{return;}
@@ -211,6 +212,24 @@ fn library(parent:&gtk::ApplicationWindow,catalog:Rc<Catalog>,store:Store,portal
         });
     }
     {let refresh=refresh.clone();button(&actions,"Refresh",move||refresh());}
+    let collection_name=gtk::Entry::builder().placeholder_text("Collection name").build();
+    let add_row=gtk::Box::new(gtk::Orientation::Horizontal,6);area.append(&add_row);add_row.append(&collection_name);
+    {
+        let (list,rows,store,status)=(list.clone(),rows.clone(),store.clone(),status.clone());
+        button(&add_row,"Add selected to collection",move||{
+            let name=collection_name.text().trim().to_owned();
+            let Some(p)=selected(&list,&rows)else{return;};
+            if name.is_empty(){status.set_text("Enter a collection name.");return;}
+            let (store,status)=(store.clone(),status.clone());
+            glib::MainContext::default().spawn_local(async move{
+                let result=store.run(move|db|{
+                    let id=db.collection(profile,&name)?;
+                    db.set_collection_member(profile,id,&p.entry.item.kind,&p.entry.item.id,true)
+                }).await;
+                match result{Ok(())=>status.set_text("Added to collection."),Err(e)=>status.set_text(&e)}
+            });
+        });
+    }
     refresh();d.present();
 }
 
@@ -232,6 +251,7 @@ fn collections(parent:&gtk::ApplicationWindow,catalog:Rc<Catalog>,store:Store,pl
         move||{
             let g=generation.get()+1;generation.set(g);
             let Some(c)=selected(&collections,&names)else{replace(&members,std::iter::empty());items.borrow_mut().clear();return;};
+            items.borrow_mut().clear();replace(&members,std::iter::empty());
             let (store,members,items,status,generation)=(store.clone(),members.clone(),items.clone(),status.clone(),generation.clone());
             glib::MainContext::default().spawn_local(async move{
                 let result=store.run(move|db|db.personal_items(profile,PersonalView::Collection(c.id),10000)).await;

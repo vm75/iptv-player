@@ -62,6 +62,7 @@ pub struct EpisodeState {
     pub episode: EpisodeRecord,
     pub watched: bool,
     pub position: i64,
+    pub favorite: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -103,14 +104,15 @@ impl Library {
 
     pub fn series_status(&self, profile: i64, series: &str) -> Result<SeriesStatus> {
         let complete = self.db.query_row("SELECT c.complete FROM series_coverage c JOIN profiles p ON p.account=c.account WHERE p.id=?1 AND c.series=?2",params![profile,series],|r|r.get(0)).optional()?.unwrap_or(false);
-        let mut stmt = self.db.prepare("SELECT e.season,e.id,i.watch_id,e.title,e.season_order,e.episode_order,COALESCE(w.watched,0),COALESCE(w.position,0)
+        let mut stmt = self.db.prepare("SELECT e.season,e.id,i.watch_id,e.title,e.season_order,e.episode_order,COALESCE(w.watched,0),COALESCE(w.position,0),f.id IS NOT NULL
             FROM profiles p JOIN series_episodes e ON e.account=p.account
             JOIN episode_identity i ON i.account=e.account AND i.series=e.series AND i.season=e.season AND i.id=e.id
             LEFT JOIN watch w ON w.profile=p.id AND w.kind='episode' AND w.id=i.watch_id
+            LEFT JOIN favorites f ON f.profile=p.id AND f.kind='episode' AND f.id=i.watch_id
             WHERE p.id=?1 AND e.series=?2 ORDER BY e.season_order,e.episode_order,e.season,e.id")?;
         let episodes = stmt.query_map(params![profile,series],|r| Ok(EpisodeState {
             episode: EpisodeRecord {season:r.get(0)?,id:r.get(1)?,watch_id:r.get(2)?,title:r.get(3)?,season_order:r.get(4)?,episode_order:r.get(5)?},
-            watched:r.get(6)?,position:r.get(7)?
+            watched:r.get(6)?,position:r.get(7)?,favorite:r.get(8)?
         }))?.collect::<Result<Vec<_>>>()?;
         Ok(SeriesStatus { episodes, complete })
     }
