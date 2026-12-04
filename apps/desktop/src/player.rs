@@ -21,7 +21,8 @@ struct Session {
 }
 
 pub struct Player {
-    pipeline: gst::Element,
+    pipeline: RefCell<Option<gst::Element>>,
+    picture: gtk::Picture,
     info: gtk::Label,
     portal: PortalSender,
     store: Store,
@@ -40,32 +41,19 @@ impl Player {
         portal: PortalSender,
         store: Store,
     ) -> Option<Rc<Self>> {
-        let pipeline = match gst::ElementFactory::make("playbin3").build() {
-            Ok(player) => player,
-            Err(_) => {
-                info.set_text("GStreamer playbin3 is missing.");
-                return None;
-            }
-        };
-        let sink = match gst::ElementFactory::make("gtk4paintablesink").build() {
-            Ok(sink) => sink,
-            Err(_) => {
-                info.set_text("Install the GStreamer gtk4paintablesink plugin.");
-                return None;
-            }
-        };
-        picture.set_paintable(Some(&sink.property::<gtk::gdk::Paintable>("paintable")));
-        pipeline.set_property("video-sink", &sink);
-        if let Some(sink) = wslg_audio_fallback() {
-            pipeline.set_property("audio-sink", &sink);
+        let factory = playback_factory();
+        if gst::ElementFactory::find(factory).is_none() {
+            info.set_text("GStreamer playback plugin is missing.");
+            return None;
         }
-        pipeline
-            .downcast_ref::<gst::Bin>()
-            .expect("playbin3 is a bin")
-            .connect_deep_element_added(|_, _, element| configure_http(element));
+        if gst::ElementFactory::find("gtk4paintablesink").is_none() {
+            info.set_text("Install the GStreamer gtk4paintablesink plugin.");
+            return None;
+        }
 
         let player = Rc::new(Self {
-            pipeline,
+            pipeline: RefCell::default(),
+            picture: picture.clone(),
             info: info.clone(),
             portal,
             store,
@@ -76,20 +64,6 @@ impl Player {
             bus: RefCell::default(),
             timer: RefCell::default(),
         });
-        let weak = Rc::downgrade(&player);
-        player.bus.replace(Some(
-            player
-                .pipeline
-                .bus()
-                .expect("bus")
-                .add_watch_local(move |_, message| {
-                    if let Some(player) = weak.upgrade() {
-                        player.on_message(message);
-                    }
-                    glib::ControlFlow::Continue
-                })
-                .expect("bus watch"),
-        ));
         let weak = Rc::downgrade(&player);
         player.timer.replace(Some(glib::timeout_add_local(
             Duration::from_secs(10),
@@ -156,9 +130,43 @@ impl Player {
         self.pending.replace(Some(task));
     }
 
+    fn create_pipeline(self: &Rc<Self>) -> Result<gst::Element, String> {
+        let pipeline = gst::ElementFactory::make(playback_factory()).build()
+            .map_err(|_| "Could not create GStreamer player.")?;
+        let sink = gst::ElementFactory::make("gtk4paintablesink").build()
+            .map_err(|_| "Could not create video sink.")?;
+        pipeline.set_property("video-sink", &sink);
+        if let Some(audio) = wslg_audio_fallback() {
+            pipeline.set_property("audio-sink", &audio);
+        }
+        pipeline.downcast_ref::<gst::Bin>().ok_or("Invalid playback element")?
+            .connect_deep_element_added(|_, _, element| configure_http(element));
+        let weak = Rc::downgrade(self);
+        let guard = pipeline.bus().ok_or("Missing playback bus")?
+            .add_watch_local(move |_, message| {
+                if let Some(player) = weak.upgrade() {
+                    player.on_message(message);
+                }
+                glib::ControlFlow::Continue
+            }).map_err(|_| "Could not watch playback bus")?;
+        self.bus.replace(Some(guard));
+        self.picture.set_paintable(Some(&sink.property::<gtk::gdk::Paintable>("paintable")));
+        Ok(pipeline)
+    }
+
     fn start(self: &Rc<Self>, profile: i64, selection: Selection, link: Playback, retried: bool) {
         self.buffering.set(false);
-        self.pipeline.set_property("uri", link.url.as_str());
+        self.paused.set(false);
+        let pipeline = match self.create_pipeline() {
+            Ok(pipeline) => pipeline,
+            Err(error) => {
+                self.info.set_text(&error);
+                let _ = self.portal.send(Command::Finish(link, None));
+                return;
+            }
+        };
+        pipeline.set_property("uri", link.url.as_str());
+        self.pipeline.replace(Some(pipeline.clone()));
         let entry = &selection.entry;
         let resume = (!selection.is_live() && entry.position > 0 && !entry.watched)
             .then(|| gst::ClockTime::from_seconds(entry.position as u64));
@@ -171,7 +179,7 @@ impl Player {
             retried,
             resume,
         }));
-        if self.pipeline.set_state(gst::State::Playing).is_err() {
+        if pipeline.set_state(gst::State::Playing).is_err() {
             self.failed("GStreamer could not start the stream.");
         }
     }
@@ -190,7 +198,9 @@ impl Player {
         } else {
             gst::State::Playing
         };
-        let _ = self.pipeline.set_state(state);
+        if let Some(pipeline) = self.pipeline.borrow().as_ref() {
+            let _ = pipeline.set_state(state);
+        }
     }
 
     fn on_message(self: &Rc<Self>, message: &gst::Message) {
@@ -202,6 +212,7 @@ impl Player {
         else {
             return;
         };
+        let Some(pipeline) = self.pipeline.borrow().clone() else { return; };
         match message.view() {
             gst::MessageView::Buffering(buffering) => {
                 if buffering.buffering_stats().0 == gst::BufferingMode::Live {
@@ -212,15 +223,14 @@ impl Player {
                     self.update_state();
                 }
             }
-            gst::MessageView::AsyncDone(_) if message.src() == Some(self.pipeline.upcast_ref()) => {
+            gst::MessageView::AsyncDone(_) if message.src() == Some(pipeline.upcast_ref()) => {
                 let resume = self
                     .active
                     .borrow_mut()
                     .as_mut()
                     .and_then(|session| session.resume.take());
                 if let Some(position) = resume {
-                    let _ = self
-                        .pipeline
+                    let _ = pipeline
                         .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, position);
                 }
             }
@@ -275,12 +285,12 @@ impl Player {
             return None;
         }
         let entry = &session.selection.entry;
-        let position = self.pipeline.query_position::<gst::ClockTime>()?.seconds();
+        let pipeline = self.pipeline.borrow().clone()?;
+        let position = pipeline.query_position::<gst::ClockTime>()?.seconds();
         if session.selection.is_live() || (position == 0 && !finished) {
             return Some(position);
         }
-        let duration = self
-            .pipeline
+        let duration = pipeline
             .query_duration::<gst::ClockTime>()
             .map_or(0, |time| time.seconds());
         let (profile, kind, id) = (
@@ -305,7 +315,15 @@ impl Player {
 
     fn end(&self, finished: bool) {
         let position = self.checkpoint(finished);
-        let _ = self.pipeline.set_state(gst::State::Null);
+        // Retire the bus before teardown: no old buffering/EOS messages may
+        // change the state of a subsequent playback pipeline.
+        self.bus.take();
+        if let Some(pipeline) = self.pipeline.take() {
+            if let Some(bus) = pipeline.bus() { bus.set_flushing(true); }
+            let _ = pipeline.set_state(gst::State::Null);
+        }
+        self.picture.set_paintable(None::<&gtk::gdk::Paintable>);
+        self.buffering.set(false);
         if let Some(session) = self.active.take() {
             let _ = self.portal.send(Command::Finish(session.link, position));
         }
@@ -330,6 +348,16 @@ impl Drop for Player {
         if let Some(timer) = self.timer.take() {
             timer.remove();
         }
+    }
+}
+
+// Legacy playbin avoids the playbin3 stream-selection path implicated by
+// native playsink reconfiguration crashes. Keep an opt-in for comparison.
+fn playback_factory() -> &'static str {
+    if std::env::var("IPTV_PLAYBIN").as_deref() == Ok("playbin3") {
+        "playbin3"
+    } else {
+        "playbin"
     }
 }
 
