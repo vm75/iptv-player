@@ -44,20 +44,20 @@ component Sidebar inherits Rectangle {
     VerticalLayout {
         x: 0px; y: 0px;
         width: parent.width; height: parent.height;
-        padding: root.compact ? 6px : 12px;
-        spacing: 8px;
+        padding: root.compact ? 6px : 14px;
+        spacing: 12px;
         min-height: 0px; min-width: 0px;
         HorizontalLayout {
-            height: 32px;
-            spacing: 8px;
+            height: 38px;
+            spacing: 10px;
             if !root.compact: Rectangle {
-                width: 26px; height: 26px;
-                border-radius: 6px;
+                width: 30px; height: 30px;
+                border-radius: 7px;
                 background: Theme.accent;
                 Image { source: @image-url("icons/play.svg"); width: 16px; height: 16px; }
             }
             if !root.compact: Text {
-                text: "IPTV Desktop"; font-size: 14px; font-weight: 700;
+                text: "IPTV Desktop"; font-size: 17px; font-weight: 700;
                 color: Theme.text; overflow: elide; vertical-alignment: center;
                 horizontal-stretch: 1;
             }
@@ -70,7 +70,7 @@ component Sidebar inherits Rectangle {
             }
         }
         Rectangle {
-            height: 42px; border-radius: Theme.radius;
+            height: 50px; border-radius: Theme.radius;
             border-width: 1px; border-color: Theme.border;
             background: Theme.surface;
             NavItem {
@@ -91,7 +91,7 @@ component Sidebar inherits Rectangle {
             content-width: self.visible-width;
             content-height: nav.height;
             nav := VerticalLayout {
-                width: parent.width; height: 514px;
+                width: parent.width; height: 13 * Theme.nav-height + 28px + (root.compact ? 0px : 24px);
                 spacing: 2px; alignment: start;
                 for page in [
                     { title: "Home", image: @image-url("icons/home.svg") },
@@ -117,7 +117,7 @@ component Sidebar inherits Rectangle {
             }
         }
         if !root.compact: Rectangle {
-            height: 44px;
+            height: 48px;
             border-radius: Theme.radius; border-width: 1px;
             border-color: Theme.border; background: Theme.surface;
             Rectangle {
@@ -144,7 +144,7 @@ component ContinueCard inherits Rectangle {
     callback mark-watched();
     border-radius: Theme.radius;
     clip: true;
-    private property <length> art-height: max(0px, root.height - 90px);
+    private property <length> art-height: root.width * 1.5;
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: root.art-height;
         background: Theme.raised; border-radius: Theme.radius; clip: true;
@@ -161,23 +161,23 @@ component ContinueCard inherits Rectangle {
         art_hit := TouchArea { clicked => { card_keys.focus(); root.resume(); } }
     }
     if root.item.progress-known: Rectangle {
-        x: 0px; y: root.art-height + 4px; width: parent.width; height: 3px;
-        border-radius: 2px; background: Theme.border;
-        Rectangle { x: 0px; width: parent.width * min(1.0, max(0.0, root.item.progress)); height: parent.height; background: Theme.accent; border-radius: 2px; }
+        x: 1px; y: root.art-height - 7px; width: max(0px, parent.width - 2px); height: 7px;
+        border-radius: 4px; background: #444853;
+        Rectangle { x: 0px; width: parent.width * min(1.0, max(0.0, root.item.progress)); height: parent.height; background: #a477f5; border-radius: 4px; }
     }
     Text {
-        x: 0px; y: root.art-height + 12px;
-        width: parent.width; height: 19px;
+        x: 2px; y: root.art-height + 8px;
+        width: max(0px, parent.width - 4px); height: 21px;
         text: root.item.title; font-size: Theme.body-size; font-weight: 600;
         color: Theme.text; overflow: elide;
     }
     Text {
-        x: 0px; y: root.art-height + 32px; width: max(0px, parent.width - 40px); height: 17px;
+        x: 2px; y: root.art-height + 30px; width: max(0px, parent.width - 44px); height: 18px;
         text: root.item.subtitle; font-size: Theme.small-size;
         color: Theme.muted; overflow: elide;
     }
     if root.item.progress-known: Text {
-        x: parent.width - 40px; y: root.art-height + 32px; width: 40px; height: 17px;
+        x: parent.width - 42px; y: root.art-height + 30px; width: 40px; height: 18px;
         text: Math.round(root.item.progress * 100) + "%"; font-size: Theme.small-size; color: Theme.muted; horizontal-alignment: right;
     }
     accessible-role: button;
@@ -190,11 +190,11 @@ component ContinueCard inherits Rectangle {
         }
     }
     TouchArea {
-        x: 0px; y: root.art-height + 10px; width: parent.width; height: 48px;
+        x: 0px; y: root.art-height + 7px; width: parent.width; height: 43px;
         clicked => { root.inspect(); }
     }
     if root.item.kind == "movie": Button {
-        x: 0px; y: root.art-height + 58px; width: parent.width;
+        x: 2px; y: root.art-height + 52px; width: min(parent.width - 4px, 120px);
         text: "Mark watched"; clicked => { root.mark-watched(); }
     }
 }
@@ -207,10 +207,11 @@ component ContinueWatching inherits Rectangle {
     min-width: 0px; min-height: 0px; vertical-stretch: 1;
     clip: true;
     private property <length> grid-width: max(1px, root.width - 12px);
-    private property <int> columns: root.grid-width >= 1180px ? 6 : (root.grid-width >= 850px ? 5 : (root.grid-width >= 680px ? 4 : (root.grid-width >= 490px ? 3 : (root.grid-width >= 300px ? 2 : 1))));
-    private property <length> card-width: min(220px, max(1px, (root.grid-width - (root.columns - 1) * Theme.gap) / root.columns));
-    private property <length> card-height: root.card-width * 1.5 + 90px;
-    private property <length> grid-height: Math.ceil(root.items.length * 1.0 / root.columns) * (root.card-height + Theme.gap);
+    private property <length> card-gap: root.grid-width >= 850px ? 18px : 12px;
+    private property <int> columns: max(1, min(5, Math.floor((root.grid-width + root.card-gap) / (148px + root.card-gap))));
+    private property <length> card-width: min(260px, max(1px, (root.grid-width - (root.columns - 1) * root.card-gap) / root.columns));
+    private property <length> card-height: root.card-width * 1.5 + 86px;
+    private property <length> grid-height: Math.ceil(root.items.length * 1.0 / root.columns) * (root.card-height + root.card-gap);
     if root.items.length == 0: Text {
         x: 0px; y: 12px; width: parent.width; height: 22px;
         text: "Nothing to continue watching yet."; color: Theme.muted; font-size: Theme.body-size;
@@ -223,8 +224,8 @@ component ContinueWatching inherits Rectangle {
         Rectangle {
             x: 0px; y: 0px; width: root.grid-width; height: root.grid-height;
             for item[index] in root.items: ContinueCard {
-                x: Math.mod(index, root.columns) * (root.card-width + Theme.gap);
-                y: Math.floor(index * 1.0 / root.columns) * (root.card-height + Theme.gap);
+                x: Math.mod(index, root.columns) * (root.card-width + root.card-gap);
+                y: Math.floor(index * 1.0 / root.columns) * (root.card-height + root.card-gap);
                 width: root.card-width; height: root.card-height;
                 item: item;
                 resume => { root.resume(item.kind, item.id); }
@@ -317,7 +318,7 @@ component CatalogGridRowView inherits Rectangle {
     in property <int> columns: 3;
     callback request-artwork(string, string);
     callback action(string, string, string, string, bool);
-    private property <length> card-width: min(200px, max(1px, (root.width - 12px - (root.columns - 1) * Theme.gap) / root.columns));
+    private property <length> card-width: min(240px, max(1px, (root.width - (root.columns - 1) * Theme.gap) / root.columns));
     min-width: 0px;
     height: root.card-width * 1.5 + 44px + Theme.gap;
     for item[index] in root.group-model.items: CatalogPoster {
@@ -362,15 +363,20 @@ export component AppWindow inherits Window {
     default-font-size: Theme.body-size;
     background: Theme.canvas;
     private property <bool> narrow-window: root.width < 900px;
-    private property <bool> compact-live: root.width - root.shell-sidebar-width < 960px;
+    private property <length> content-padding: root.narrow-window ? 10px : 24px;
+    private property <length> content-width: max(0px, root.width - root.shell-sidebar-width - 2 * root.content-padding);
+    private property <bool> compact-live: root.content-width < 850px;
+    private property <length> catalog-category-width: root.narrow-window ? 130px : min(224px, max(174px, root.content-width * 0.20));
+    private property <length> live-category-width: root.compact-live ? min(180px, root.content-width * 0.30) : min(260px, max(170px, root.content-width * 0.20));
+    private property <length> live-player-width: max(300px, root.content-width * 0.44);
     private property <bool> live-session-visible: root.playback-kind == "live" && root.selected-channel-id != "";
-    out property <int> catalog-columns: max(1, min(8, Math.floor((root.width - root.shell-sidebar-width - (root.narrow-window ? 130px : 174px) - (root.narrow-window ? 40px : 60px)) / 145px)));
+    out property <int> catalog-columns: max(1, min(8, Math.floor((root.content-width - root.catalog-category-width - 12px) / 156px)));
     in-out property <bool> catalog-list-mode: false;
     callback reflow-catalog();
     changed catalog-columns => { root.reflow-catalog(); }
     private property <bool> narrow-sidebar-open: false;
     private property <bool> effective-compact-sidebar: root.narrow-window ? !root.narrow-sidebar-open : root.sidebar-collapsed;
-    private property <length> shell-sidebar-width: root.effective-compact-sidebar ? 60px : (root.narrow-window ? 168px : 204px);
+    private property <length> shell-sidebar-width: root.effective-compact-sidebar ? 60px : (root.narrow-window ? 168px : min(320px, max(204px, root.width * 0.20)));
     in-out property <bool> live-player-expanded: false;
     in-out property <string> active-category-id: "";
 
@@ -606,16 +612,16 @@ export component AppWindow inherits Window {
             height: parent.height;
             clip: true;
         VerticalLayout {
-            padding: root.narrow-window ? 10px : 20px;
-            spacing: root.narrow-window ? 6px : 10px;
+            padding: root.content-padding;
+            spacing: root.narrow-window ? 6px : 12px;
             min-width: 0px;
             min-height: 0px;
             HorizontalLayout {
-                height: 36px;
+                height: root.narrow-window ? 36px : 44px;
                 spacing: 8px;
                 Text { text: root.active-screen == "Home" ? "Continue Watching" : root.active-screen; color: Theme.text; font-size: root.narrow-window ? 20px : Theme.heading-size; font-weight: 700; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                 if root.active-screen == "Live TV" || root.active-screen == "Movies" || root.active-screen == "TV Series": LineEdit {
-                    width: root.narrow-window ? 155px : 240px;
+                    width: root.narrow-window ? 155px : min(320px, root.content-width * 0.35);
                     placeholder-text: root.active-screen == "Live TV" ? "Filter channels..." : (root.active-screen == "Movies" ? "Filter movies..." : "Filter series...");
                     text <=> root.catalog-filter;
                     edited(text) => { root.catalog-scroll-y = 0px; root.filter-catalog(text); }
@@ -847,17 +853,18 @@ export component AppWindow inherits Window {
                         }
                     }
                     if root.active-screen == "Live TV" || root.active-screen == "Movies" || root.active-screen == "TV Series": HorizontalLayout {
-                        spacing: 8px;
+                        spacing: 12px;
                         min-width: 0px;
                         min-height: 0px;
                         vertical-stretch: 1;
                             if root.active-screen != "Live TV" || !root.compact-live || !root.live-player-expanded: Rectangle {
-                                width: root.active-screen == "Live TV" ? (root.compact-live ? 160px : min(240px, max(190px, (root.width - root.shell-sidebar-width) * 0.18))) : (root.narrow-window ? 130px : 174px);
+                                width: root.active-screen == "Live TV" ? root.live-category-width : root.catalog-category-width;
                                 min-height: 0px;
                                 background: Theme.surface; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius; clip: true;
                                 VerticalLayout {
                                     padding: 6px; spacing: 2px; min-height: 0px;
-                                    Text { height: 28px; text: "Categories"; color: Theme.text; font-weight: 600; font-size: Theme.body-size; vertical-alignment: center; }
+                                    Text { height: 34px; text: "Categories"; color: Theme.text; font-weight: 600; font-size: 16px; vertical-alignment: center; }
+                                    Rectangle { height: 1px; background: Theme.border; }
                                     SidebarLink { text: root.active-screen == "Live TV" ? "All channels" : (root.active-screen == "Movies" ? "All movies" : "All series"); selected: root.active-category-id == ""; clicked => { root.active-category-id = ""; root.catalog-scroll-y = 0px; root.select-live-category(""); } }
                                     SidebarLink { text: "Favorites"; icon: @image-url("icons/favorites.svg"); selected: root.active-category-id == "@favorites"; clicked => { root.active-category-id = "@favorites"; root.catalog-scroll-y = 0px; root.select-live-category("@favorites"); } }
                                     ListView {
@@ -876,20 +883,22 @@ export component AppWindow inherits Window {
                                 background: Theme.surface; border-width: 1px; border-color: Theme.border; border-radius: Theme.radius; clip: true;
                                 VerticalLayout {
                                     padding: 6px; spacing: 3px; min-height: 0px;
-                                    Text { height: 28px; text: "Channels (" + root.live-items.length + ")"; color: Theme.text; font-size: Theme.body-size; font-weight: 600; vertical-alignment: center; }
+                                    Text { height: 34px; text: (root.active-category-id == "" ? "All Channels" : (root.active-category-id == "@favorites" ? "Favorites" : "Channels")) + " (" + root.live-items.length + ")"; color: Theme.text; font-size: 16px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                                    Rectangle { height: 1px; background: Theme.border; }
                                     ListView {
                                         min-width: 0px; min-height: 0px; vertical-stretch: 1;
                                         for item[index] in root.live-items: Rectangle {
                                             init => { root.request-catalog-artwork(item.kind, item.id); }
-                                            height: 39px; clip: true;
+                                            height: root.compact-live ? 44px : 50px; clip: true;
                                             border-radius: 5px;
-                                            background: root.selected-channel-id == item.id ? Theme.selection : (Math.mod(index, 2) == 0 ? Theme.raised : Theme.surface);
+                                            background: root.selected-channel-id == item.id ? Theme.selection : Theme.surface;
+                                            Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Theme.border; }
                                             HorizontalLayout {
                                                 padding: 4px; spacing: 4px;
-                                                if !root.narrow-window: Text { width: 25px; text: "" + (index + 1); color: Theme.subtle; font-size: 10px; vertical-alignment: center; }
-                                                if item.artwork.width > 0: Image { width: 30px; height: 25px; source: item.artwork; image-fit: contain; }
+                                                if !root.narrow-window: Text { width: 29px; text: (index < 9 ? "00" : (index < 99 ? "0" : "")) + (index + 1); color: Theme.muted; font-size: Theme.small-size; vertical-alignment: center; }
+                                                Rectangle { width: 34px; height: 34px; border-radius: 5px; background: Theme.raised; Image { width: parent.width; height: parent.height; source: item.artwork.width > 0 ? item.artwork : @image-url("icons/live.svg"); image-fit: contain; } }
                                                 NavItem {
-                                                    height: 30px; text: item.title; selected: root.selected-channel-id == item.id;
+                                                    height: 36px; text: item.title; selected: root.selected-channel-id == item.id;
                                                     clicked => { root.play-media(item.kind, item.id); }
                                                 }
                                                 Button { width: 28px; text: item.favorite ? "★" : "☆"; primary: item.favorite; clicked => { root.toggle-favorite(item.kind, item.id); } }
@@ -925,15 +934,13 @@ export component AppWindow inherits Window {
                                 }
                             }
                             if root.active-screen == "Live TV" && (!root.compact-live || root.live-player-expanded): Rectangle {
-                                preferred-width: max(320px, (root.width - root.shell-sidebar-width) * 0.38);
-                                max-width: root.compact-live ? 10000px : max(320px, (root.width - root.shell-sidebar-width) * 0.38);
+                                preferred-width: root.live-player-width;
+                                max-width: root.compact-live ? 10000px : root.live-player-width;
                                 min-width: 0px;
                                 min-height: 0px;
                                 horizontal-stretch: root.compact-live ? 1 : 0;
                                 background: Theme.canvas;
-                                border-color: Theme.border;
-                                border-width: 1px;
-                                border-radius: 8px;
+                                border-width: 0px;
                                 clip: true;
                                 ScrollView {
                                     min-width: 0px;
@@ -942,14 +949,14 @@ export component AppWindow inherits Window {
                                     VerticalLayout {
                                         width: parent.width;
                                         alignment: start;
-                                        padding: 8px;
-                                        spacing: 6px;
+                                        padding: 0px;
+                                        spacing: 10px;
                                         Rectangle {
                                             height: self.width * 9 / 16;
-                                            background: #08080a;
+                                            background: #08080a; border-radius: Theme.radius; border-width: 1px; border-color: Theme.border; clip: true;
                                             if root.live-session-visible: Image { source: root.video-frame; image-fit: root.playback-aspect == "stretch" ? ImageFit.fill : (root.playback-aspect == "fill" ? ImageFit.cover : ImageFit.contain); width: parent.width; height: parent.height; }
                                         }
-                                        Text { text: !root.live-session-visible ? "Select a channel to start watching" : root.playback-title; color: Theme.text; font-size: 17px; font-weight: 600; wrap: word-wrap; }
+                                        Text { text: !root.live-session-visible ? "Select a channel to start watching" : root.playback-title; color: Theme.text; font-size: 20px; font-weight: 600; wrap: word-wrap; }
                                         if root.live-session-visible: Text { text: root.playback-status; color: Theme.muted; wrap: word-wrap; }
                                         HorizontalLayout {
                                             spacing: 4px;
@@ -971,25 +978,33 @@ export component AppWindow inherits Window {
                                         }
                                         Rectangle { height: 1px; background: Theme.border; }
                                         HorizontalLayout {
-                                            Text { text: "PROGRAM GUIDE"; color: Theme.muted; font-size: 11px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                                            Text { text: "Program guide"; color: Theme.text; font-size: Theme.body-size; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                                             Button { text: "Refresh"; enabled: root.live-session-visible; clicked => { root.refresh-epg(); } }
                                         }
                                         Text { text: root.live-session-visible ? root.epg-state : "Select a channel to load its guide."; color: Theme.muted; wrap: word-wrap; }
                                         if root.live-session-visible: Text { text: root.epg-current-title == "" ? "No current program" : "Now · " + root.epg-current-title; color: Theme.text; wrap: word-wrap; }
                                         if root.live-session-visible && root.epg-current-title != "": Rectangle {
-                                            height: 5px;
-                                            border-radius: 3px;
+                                            height: 7px;
+                                            border-radius: 4px;
                                             background: #34343c;
-                                            Rectangle { width: parent.width * root.epg-progress; height: parent.height; border-radius: 3px; background: Theme.accent; }
+                                            Rectangle { x: 0px; width: parent.width * min(1.0, max(0.0, root.epg-progress)); height: parent.height; border-radius: 4px; background: #a477f5; }
                                         }
                                         if root.live-session-visible && root.epg-current-title != "": Text { text: root.epg-progress-label; color: Theme.muted; overflow: elide; }
                                         if root.live-session-visible: Text { text: root.epg-next-title == "" ? "No upcoming program" : "Next · " + root.epg-next-title; color: Theme.text; wrap: word-wrap; }
                                         if root.live-session-visible && root.epg-programs.length > 0: ListView {
-                                            height: 160px;
+                                            height: min(240px, root.epg-programs.length * 42px);
                                             min-width: 0px;
-                                            for program in root.epg-programs: VerticalLayout {
-                                                Text { text: program.time + "  " + program.title; color: Theme.text; wrap: word-wrap; }
-                                                if program.description != "": Text { text: program.description; color: Theme.subtle; wrap: word-wrap; }
+                                            for program in root.epg-programs: Rectangle {
+                                                height: 42px; clip: true;
+                                                HorizontalLayout {
+                                                    padding: 4px; spacing: 10px;
+                                                    Text { width: min(120px, parent.width * 0.33); text: program.time; color: Theme.muted; overflow: elide; vertical-alignment: center; }
+                                                    VerticalLayout { horizontal-stretch: 1; min-width: 0px; spacing: 1px;
+                                                        Text { text: program.title; color: Theme.text; overflow: elide; vertical-alignment: center; }
+                                                        if program.description != "": Text { text: program.description; color: Theme.subtle; font-size: Theme.small-size; overflow: elide; }
+                                                    }
+                                                }
+                                                Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: Theme.border; }
                                             }
                                         }
                                     }

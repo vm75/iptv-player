@@ -71,14 +71,14 @@ export component NavItem inherits Rectangle {
         }
     }
     if root.icon.width > 0: Image {
-        width: 17px; height: 17px;
-        x: root.compact ? (parent.width - self.width) / 2 : 10px;
+        width: 20px; height: 20px;
+        x: root.compact ? (parent.width - self.width) / 2 : 12px;
         y: (parent.height - self.height) / 2;
         source: root.icon;
         image-fit: contain;
     }
     if !root.compact || root.icon.width == 0: Text {
-        x: root.icon.width > 0 ? 36px : 10px;
+        x: root.icon.width > 0 ? 43px : 12px;
         y: 0px;
         width: max(0px, parent.width - self.x - 8px);
         height: parent.height;
