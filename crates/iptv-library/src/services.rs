@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 4 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 6 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -48,6 +48,32 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         tx.execute_batch("CREATE TABLE epg_programs(account TEXT NOT NULL,channel TEXT NOT NULL,start INTEGER NOT NULL,end INTEGER NOT NULL,title TEXT NOT NULL,description TEXT NOT NULL,PRIMARY KEY(account,channel,start,end,title));
             CREATE TABLE epg_refresh(account TEXT NOT NULL,channel TEXT NOT NULL,fetched INTEGER NOT NULL,PRIMARY KEY(account,channel));
             PRAGMA user_version=4;")?;
+        tx.commit()?;
+    }
+    if version < 5 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE transfers(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('movie','episode','live')),
+            media_id TEXT NOT NULL,
+            episode_number TEXT,
+            title TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','running','stopping','complete','failed','canceled')),
+            bytes INTEGER NOT NULL DEFAULT 0,
+            error TEXT
+        );
+        CREATE UNIQUE INDEX transfer_vod ON transfers(account,kind,media_id) WHERE kind!='live';
+        CREATE UNIQUE INDEX transfer_live ON transfers(account) WHERE kind='live' AND state IN ('queued','running','stopping');
+        CREATE INDEX transfer_queue ON transfers(account,state,id);
+        PRAGMA user_version=5;")?;
+        tx.commit()?;
+    }
+    if version < 6 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch("ALTER TABLE transfers ADD COLUMN filename TEXT;
+            CREATE UNIQUE INDEX transfer_filename ON transfers(filename COLLATE NOCASE);
+            PRAGMA user_version=6;")?;
         tx.commit()?;
     }
     Ok(())
@@ -198,7 +224,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),4);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),6);
     }
     #[test]
     fn v2_episode_cache_and_legacy_watch_upgrade_without_losing_state() {

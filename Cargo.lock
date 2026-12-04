@@ -929,6 +929,7 @@ version = "0.1.0"
 dependencies = [
  "iptv-library",
  "iptv-providers",
+ "libc",
  "reqwest",
  "serde_json",
  "sha2",

@@ -3,7 +3,7 @@ M1 — Backend foundation: shared core, typed commands/events, database migratio
 M2 — Catalog and series: Everything synchronization, exclusions, search, sorting, persisted seasons/episodes, metadata and artwork cache. Validated by user.
 M3 — Personalization: history, resume, next episode, watched hierarchies, profiles, favorites, collections. Implementation committed; awaiting milestone verification.
 M4 — Playback: engine abstraction, controls, tracks, EPG and lifecycle. Implementation ready for [desktop portal verification](DESKTOP.md#m4-playback-verification).
-M5 — Downloads and recording: persistent queues, VOD/episodes, live recording and offline playback.
+M5 — Downloads and recording: persistent queues, VOD/episodes, live recording and offline playback. See [desktop verification](DESKTOP.md#m5-downloads-and-recording).
 M6 — Backend acceptance: Python parity or better, security, regression and authorized portal tests.
 M7 — Desktop/TV design mockups.
 M8 — Framework evaluation and representative rendering spikes.

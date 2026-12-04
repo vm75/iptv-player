@@ -38,7 +38,7 @@ impl Library {
         self.db.execute("INSERT INTO profile_preferences VALUES(?1,?2,?3) ON CONFLICT(profile,key) DO UPDATE SET value=excluded.value",params![profile,key,value])?;Ok(())
     }
     pub fn begin_session(&self,profile:i64,kind:&str,id:&str,title:&str)->Result<i64>{
-        if !matches!(kind,"live"|"movie"|"episode"){return Err(rusqlite::Error::InvalidQuery);}
+        if !matches!(kind,"live"|"movie"|"episode"|"recording"){return Err(rusqlite::Error::InvalidQuery);}
         self.db.execute("INSERT INTO watch_sessions(profile,kind,media_id,title) VALUES(?1,?2,?3,?4)",params![profile,kind,id,title])?;
         Ok(self.db.last_insert_rowid())
     }

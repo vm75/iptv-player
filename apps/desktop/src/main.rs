@@ -7,6 +7,7 @@ mod personal;
 mod portal_settings;
 mod series;
 mod store;
+mod transfers;
 
 use catalog::Catalog;
 use gtk::{glib, prelude::*};
@@ -54,6 +55,7 @@ fn build(app: &gtk::Application) {
     }
     let (portal, commands) = mpsc::unbounded_channel();
     let (event_sender, mut events) = mpsc::unbounded_channel();
+    let transfers = iptv_core::transfers::Transfers::open(path.join("downloads"), store.clone(), portal.clone());
     let worker_store=store.clone();
     std::thread::spawn(move || worker_with_store(Some(worker_store), commands, event_sender));
 
@@ -79,12 +81,14 @@ fn build(app: &gtk::Application) {
     let portal_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let settings = gtk::Button::with_label("Portal settings");
     let connect = gtk::Button::with_label("Connect");
+    let downloads = gtk::Button::with_label("Downloads");
     let portal_status = gtk::Label::builder().xalign(0.0).wrap(true).build();
     if !auto_connect {
         portal_status.set_text("Configure a portal, then connect.");
     }
     portal_bar.append(&settings);
     portal_bar.append(&connect);
+    portal_bar.append(&downloads);
     portal_bar.append(&portal_status);
     root.append(&portal_bar);
     {
@@ -119,7 +123,8 @@ fn build(app: &gtk::Application) {
     let watched = gtk::Button::with_label("Watched");
     let details_button = gtk::Button::with_label("Details");
     let sync_series = gtk::Button::with_label("Sync episodes");
-    for button in [&play, &favorite, &watched, &details_button, &sync_series] {
+    let capture = gtk::Button::with_label("Download / Record");
+    for button in [&play, &favorite, &watched, &details_button, &sync_series, &capture] {
         controls.append(button);
     }
     right.append(&controls);
@@ -133,15 +138,47 @@ fn build(app: &gtk::Application) {
     root.append(&footer);
 
     let player = Player::new(&picture, &info, portal.clone(), store.clone());
-    let series = SeriesBrowser::new(portal.clone(), store.clone(), {
-        let player = player.clone();
-        let catalog = catalog.clone();
-        move |episode| {
-            if let (Some(player), Some(profile)) = (&player, catalog.profile()) {
-                player.play(profile, episode);
+    {
+        let (catalog, transfers) = (catalog.clone(), transfers.clone());
+        capture.connect_clicked(move |_| {
+            if let Some(entry) = catalog.selected_entry() {
+                transfers::enqueue(&transfers, &catalog, Selection { entry, episode: None });
+            } else {
+                catalog.activity.set_text("Select a movie or live channel first.");
             }
-        }
-    });
+        });
+    }
+    {
+        let (catalog, transfers, store, player) =
+            (catalog.clone(), transfers.clone(), store.clone(), player.clone());
+        let parent = window.downgrade();
+        let path = settings_path.clone();
+        downloads.connect_clicked(move |_| {
+            let Some(parent) = parent.upgrade() else { return };
+            match &transfers {
+                Ok(transfers) => transfers::open(&parent, transfers, &catalog, store.clone(), player.clone(), &path),
+                Err(error) => catalog.activity.set_text(error),
+            }
+        });
+    }
+    let series = SeriesBrowser::new(
+        portal.clone(),
+        store.clone(),
+        {
+            let player = player.clone();
+            let catalog = catalog.clone();
+            move |episode| {
+                if let (Some(player), Some(profile)) = (&player, catalog.profile()) {
+                    player.play(profile, episode);
+                }
+            }
+        },
+        {
+            let catalog = catalog.clone();
+            let transfers = transfers.clone();
+            move |episode| transfers::enqueue(&transfers, &catalog, episode)
+        },
+    );
     sidebar.add_named(&series.panel, Some("series"));
     series.panel.connect_visible_notify({
         let sidebar = sidebar.downgrade();
@@ -382,12 +419,7 @@ fn build(app: &gtk::Application) {
                 return;
             };
             let raw: Value = serde_json::from_str(&entry.item.raw).unwrap_or_default();
-            let series_flag = &raw["is_series"];
-            if entry.item.kind == "series"
-                || series_flag == true
-                || series_flag == 1
-                || series_flag == "1"
-            {
+            if entry.item.kind == "series" || iptv_core::transfers::is_series(&entry.item.raw) {
                 let movie = field(&raw, &["movie_id"])
                     .filter(|id| id != "0")
                     .unwrap_or(entry.item.id);
@@ -406,6 +438,7 @@ fn build(app: &gtk::Application) {
     }
     let event_task = {
         let (catalog, player, connect) = (catalog.clone(), player.clone(), connect.clone());
+        let transfers = transfers.clone();
         glib::MainContext::default().spawn_local(async move {
             while let Some(event) = events.recv().await {
                 match event {
@@ -417,6 +450,9 @@ fn build(app: &gtk::Application) {
                         connect.set_sensitive(true);
                         catalog.toolbar.set_sensitive(true);
                         controls.set_sensitive(true);
+                        if let Ok(transfers) = &transfers {
+                            transfers.connected(account.clone());
+                        }
                         catalog.connected(account, profile);
                     }
                     Event::ConnectFailed(error) => {
@@ -431,25 +467,32 @@ fn build(app: &gtk::Application) {
         })
     };
 
+    let event_task = std::rc::Rc::new(event_task);
     window.connect_close_request(move |window| {
         catalog.cancel_loads();
         series.close();
-        event_task.abort();
         if let Some(player) = &player {
             player.stop();
         }
         if let Some(app) = window.application() {
-            let (reply, finished) = tokio::sync::oneshot::channel();
-            if portal.send(Command::Shutdown(reply)).is_ok() {
-                let hold = app.hold();
-                glib::MainContext::default().spawn_local(async move {
+            let hold = app.hold();
+            let transfers = transfers.clone();
+            let portal = portal.clone();
+            let event_task = event_task.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(transfers) = transfers {
+                    transfers.shutdown().await;
+                }
+                let (reply, finished) = tokio::sync::oneshot::channel();
+                if portal.send(Command::Shutdown(reply)).is_ok() {
                     tokio::select! {
                         _ = finished => {},
                         _ = glib::timeout_future(std::time::Duration::from_secs(5)) => {},
                     }
-                    drop(hold);
-                });
-            }
+                }
+                event_task.abort();
+                drop(hold);
+            });
         }
         glib::Propagation::Proceed
     });

@@ -21,3 +21,13 @@ Episode watch keys remain JSON arrays of portal series ID, season ID and episode
 ## Implemented schema v4
 
 `epg_programs` stores normalized program times, titles and descriptions by portal account and channel. `epg_refresh` records the age of each channel snapshot, including empty guides. Refresh replaces a snapshot atomically. A failed refresh can return the last cached guide. Playback uses the existing `profile_preferences` table for volume, mute, aspect, automatic episode continuation and preferred languages.
+
+## Implemented schema v5
+
+`transfers` stores the portal account, title, media kind and identity, transfer state, bytes written and an optional error. Episode identities use the same series, season and episode tuple as watch state. A saved episode uses the same profile resume state as a streamed episode. A live recording uses its transfer ID for local playback progress.
+
+The queue resolves media links when a job starts. SQLite stores no signed transfer URLs or media headers. Temporary files use numeric transfer IDs. Startup reconciles files published before a database commit and requeues interrupted movie and episode downloads. Interrupted live recordings are marked failed.
+
+## Implemented schema v6
+
+The queue reserves each new media file's name in `transfers.filename` before capture. Saved files from schema v5 retain their numeric names and remain available offline.

@@ -8,6 +8,7 @@ use iptv_core::playback::{
 use iptv_providers::stalker::Playback;
 use std::{
     cell::{Cell, RefCell},
+    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -16,10 +17,31 @@ use tokio::sync::oneshot;
 pub use iptv_core::{Episode, Selection};
 type Started = Box<dyn Fn(i64, &Selection)>;
 
+#[derive(Clone)]
+struct Request {
+    profile: i64,
+    selection: Selection,
+    local: Option<PathBuf>,
+}
+
+enum Source {
+    Portal(Playback),
+    Local(url::Url),
+}
+
+impl Source {
+    fn uri(&self) -> &str {
+        match self {
+            Self::Portal(link) => link.url.as_str(),
+            Self::Local(uri) => uri.as_str(),
+        }
+    }
+}
+
 struct Session {
     profile: i64,
     selection: Selection,
-    link: Playback,
+    source: Source,
     history_id: std::sync::Arc<std::sync::atomic::AtomicI64>,
     played: Duration,
     playing_since: Option<Instant>,
@@ -46,7 +68,7 @@ pub struct Player {
     generation: Cell<u64>,
     phase: RefCell<PlaybackPhase>,
     failure: RefCell<Option<PlaybackFailure>>,
-    last: RefCell<Option<(i64, Selection)>>,
+    last: RefCell<Option<Request>>,
     preferences: RefCell<PlaybackPreferences>,
     preference_profile: Cell<Option<i64>>,
     last_activity: Cell<Instant>,
@@ -133,15 +155,39 @@ impl Player {
 
     pub fn play(self: &Rc<Self>, profile: i64, selection: Selection) {
         self.stop();
-        self.resolve(profile, selection, false);
+        self.resolve(
+            Request {
+                profile,
+                selection,
+                local: None,
+            },
+            false,
+        );
+    }
+
+    pub fn play_local(self: &Rc<Self>, profile: i64, selection: Selection, path: PathBuf) {
+        self.stop();
+        self.resolve(
+            Request {
+                profile,
+                selection,
+                local: Some(path),
+            },
+            false,
+        );
     }
 
     pub fn connect_started(&self, callback: impl Fn(i64, &Selection) + 'static) {
         self.on_started.replace(Some(Box::new(callback)));
     }
 
-    fn resolve(self: &Rc<Self>, profile: i64, mut selection: Selection, retried: bool) {
-        self.last.replace(Some((profile, selection.clone())));
+    fn resolve(self: &Rc<Self>, request: Request, retried: bool) {
+        self.last.replace(Some(request.clone()));
+        let Request {
+            profile,
+            mut selection,
+            local,
+        } = request;
         self.phase.replace(PlaybackPhase::Opening);
         self.failure.take();
         self.last_activity.set(Instant::now());
@@ -170,13 +216,23 @@ impl Player {
                 }
             }
 
-            let (reply, response) = oneshot::channel();
-            let result = if portal.send(Command::Play(selection.clone(), reply)).is_ok() {
-                response
-                    .await
-                    .unwrap_or_else(|_| Err("The portal worker is unavailable.".into()))
+            let result = if let Some(path) = local {
+                url::Url::from_file_path(path)
+                    .map(Source::Local)
+                    .map_err(|_| "Could not open the saved media file.")
             } else {
-                Err("The portal worker is unavailable.".into())
+                let (reply, response) = oneshot::channel();
+                if portal.send(Command::Play(selection.clone(), reply)).is_ok() {
+                    match response.await {
+                        Ok(Ok((link, accept))) => accept
+                            .send(())
+                            .map(|()| Source::Portal(link))
+                            .map_err(|_| "The portal worker is unavailable."),
+                        _ => Err("Could not resolve the stream."),
+                    }
+                } else {
+                    Err("The portal worker is unavailable.")
+                }
             };
             let Some(player) = weak.upgrade() else {
                 return;
@@ -186,19 +242,8 @@ impl Player {
                 player.apply_preferences(profile, preferences);
             }
             match result {
-                Ok((link, accept)) => {
-                    if accept.send(()).is_ok() {
-                        player.start(profile, selection, link, retried);
-                    } else {
-                        player.report_failure(
-                            FailureKind::Source,
-                            "The portal worker is unavailable.",
-                        );
-                    }
-                }
-                Err(_) => {
-                    player.report_failure(FailureKind::Source, "Could not resolve the stream.")
-                }
+                Ok(source) => player.start(profile, selection, source, retried),
+                Err(error) => player.report_failure(FailureKind::Source, error),
             }
         });
         self.pending.replace(Some(task));
@@ -236,18 +281,21 @@ impl Player {
         Ok(pipeline)
     }
 
-    fn start(self: &Rc<Self>, profile: i64, selection: Selection, link: Playback, retried: bool) {
+    fn start(self: &Rc<Self>, profile: i64, selection: Selection, source: Source, retried: bool) {
         self.buffering.set(false);
         self.paused.set(false);
         let pipeline = match self.create_pipeline() {
             Ok(pipeline) => pipeline,
             Err(error) => {
                 self.report_failure(FailureKind::Engine, &error);
-                let _ = self.portal.send(Command::Finish(link, None));
+                if let Source::Portal(link) = source {
+                    let _ = self.portal.send(Command::Finish(link, None));
+                }
                 return;
             }
         };
-        pipeline.set_property("uri", link.url.as_str());
+        pipeline.set_property("uri", source.uri());
+        let remote = matches!(source, Source::Portal(_));
         pipeline.set_property("volume", self.volume.get());
         pipeline.set_property("mute", self.muted.get());
         self.rate.set(1.0);
@@ -277,7 +325,7 @@ impl Player {
         self.active.replace(Some(Session {
             profile,
             selection,
-            link,
+            source,
             history_id,
             played: Duration::ZERO,
             playing_since: None,
@@ -290,8 +338,10 @@ impl Player {
         self.apply_pending_languages();
         if pipeline.set_state(gst::State::Playing).is_err() {
             self.failed(FailureKind::Engine, "GStreamer could not start the stream.");
-        } else if let Some(callback) = self.on_started.borrow().as_ref() {
-            if let Some((profile, selection)) = self.current() {
+        } else if remote {
+            if let (Some(callback), Some((profile, selection))) =
+                (self.on_started.borrow().as_ref(), self.current())
+            {
                 callback(profile, &selection);
             }
         }
@@ -403,7 +453,11 @@ impl Player {
                     .active
                     .borrow()
                     .as_ref()
-                    .filter(|s| self.autoplay.get() && s.selection.episode.is_some())
+                    .filter(|s| {
+                        self.autoplay.get()
+                            && s.selection.episode.is_some()
+                            && matches!(s.source, Source::Portal(_))
+                    })
                     .map(|s| (s.profile, s.selection.clone()));
                 self.end(true);
                 self.phase.replace(PlaybackPhase::Ended);
@@ -442,15 +496,15 @@ impl Player {
 
     fn failed(self: &Rc<Self>, kind: FailureKind, reason: &str) {
         self.generation.set(self.generation.get().wrapping_add(1));
-        let retry = self
-            .active
-            .borrow()
-            .as_ref()
-            .filter(|session| kind == FailureKind::Network && !session.retried)
-            .map(|session| (session.profile, session.selection.clone()));
+        let retry = self.active.borrow().as_ref().is_some_and(|session| {
+            kind == FailureKind::Network
+                && !session.retried
+                && matches!(session.source, Source::Portal(_))
+        });
         self.end(false);
-        if let Some((profile, selection)) = retry {
-            self.resolve(profile, selection, true);
+        let request = self.last.borrow().clone();
+        if let Some(request) = request.filter(|_| retry) {
+            self.resolve(request, true);
         } else {
             self.report_failure(kind, reason);
         }
@@ -562,10 +616,11 @@ impl Player {
     }
 
     fn navigation_selection(&self) -> Option<(i64, Selection)> {
+        let last = self.last.borrow();
+        let request = last.as_ref().filter(|request| request.local.is_none())?;
         self.current().or_else(|| {
             (self.phase() == PlaybackPhase::Ended)
-                .then(|| self.last.borrow().clone())
-                .flatten()
+                .then(|| (request.profile, request.selection.clone()))
         })
     }
     fn navigate_from(self: &Rc<Self>, profile: i64, selection: Selection, direction: i32) {
@@ -601,9 +656,10 @@ impl Player {
         });
     }
     pub fn retry(self: &Rc<Self>) {
-        let item = self.current().or_else(|| self.last.borrow().clone());
-        if let Some((profile, selection)) = item {
-            self.play(profile, selection);
+        let request = self.last.borrow().clone();
+        if let Some(request) = request {
+            self.stop();
+            self.resolve(request, false);
         }
     }
     fn checkpoint(&self, finished: bool, end: bool) -> Option<u64> {
@@ -661,9 +717,13 @@ impl Player {
         }
         self.picture.set_paintable(None::<&gtk::gdk::Paintable>);
         self.buffering.set(false);
-        if let Some(session) = self.active.take() {
+        if let Some(Session {
+            source: Source::Portal(link),
+            ..
+        }) = self.active.take()
+        {
             let position = if finished { None } else { position };
-            let _ = self.portal.send(Command::Finish(session.link, position));
+            let _ = self.portal.send(Command::Finish(link, position));
         }
     }
 

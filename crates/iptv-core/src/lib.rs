@@ -3,6 +3,7 @@ mod store;
 pub mod artwork;
 pub mod playback;
 pub mod epg;
+pub mod transfers;
 pub use store::Store;
 use iptv_library::{Entry, Item};
 use iptv_providers::stalker::{field, Config, Kind, Playback, SeriesEntry, Stalker};
@@ -43,6 +44,11 @@ pub enum Command {
     CategoryItems(Kind, String, Reply<Vec<Item>>),
     SeriesEntries(String, Option<String>, Reply<Vec<SeriesEntry>>),
     Play(Selection, Reply<(Playback, oneshot::Sender<()>)>),
+    Capture {
+        account: String,
+        selection: Selection,
+        reply: Reply<transfers::CaptureLink>,
+    },
     Details(Entry),
     SyncSeries(String, Reply<usize>),
     PortalFavorites(Option<String>, Reply<usize>),
@@ -80,7 +86,15 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
     rt.block_on(async move {
         let mut portal = None;
         let mut active_account: Option<String> = None;
-        while let Some(command) = commands.recv().await {
+        let mut captures = tokio::task::JoinSet::new();
+        loop {
+            let command = tokio::select! {
+                command = commands.recv() => match command {
+                    Some(command) => command,
+                    None => break,
+                },
+                _ = captures.join_next(), if !captures.is_empty() => continue,
+            };
             let event = match command {
                 Command::Connect {
                     config,
@@ -226,7 +240,7 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                     if reply.is_closed() {
                         continue;
                     }
-                    match resolve_playback(portal.as_mut(), &selection).await {
+                    match resolve_playback(portal.as_mut(), &selection, false).await {
                         Ok(link) => {
                             // Keep cleanup with the resolving portal if the caller stops
                             // after receiving the reply but before taking ownership.
@@ -241,11 +255,25 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                     }
                     continue;
                 }
+                Command::Capture { account, selection, reply } => {
+                    match portal.as_ref().filter(|_| active_account.as_ref() == Some(&account)) {
+                        Some(portal) => {
+                            captures.spawn(transfers::resolve_capture(portal.clone(), selection, reply));
+                        }
+                        None => {
+                            let _ = reply.send(Err("Connect to this item's portal first.".into()));
+                        }
+                    }
+                    continue;
+                }
                 Command::Finish(link, position) => {
                     finish_playback(portal.as_mut(), &link, position).await;
                     continue;
                 }
                 Command::Shutdown(reply) => {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+                        while captures.join_next().await.is_some() {}
+                    }).await;
                     let _ = reply.send(());
                     break;
                 }
@@ -310,6 +338,7 @@ async fn category_items(
 async fn resolve_playback(
     portal: Option<&mut Stalker>,
     selection: &Selection,
+    capture: bool,
 ) -> Result<Playback, String> {
     let portal = portal.ok_or("Connect first")?;
     if let Some(episode) = &selection.episode {
@@ -328,6 +357,7 @@ async fn resolve_playback(
     let raw: Value = serde_json::from_str(&item.raw).map_err(|_| "Invalid item")?;
     let cmd = raw["cmd"].as_str().filter(|cmd| !cmd.trim().is_empty());
     match item.kind.as_str() {
+        "live" if capture => portal.create_link(Kind::Live, cmd.ok_or("Missing channel command")?, "").await,
         "live" => {
             portal
                 .resolve_channel(&item.id, cmd.ok_or("Missing channel command")?)

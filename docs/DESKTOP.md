@@ -36,3 +36,21 @@ Run `cargo test --locked --workspace`, then launch the desktop with an authorize
 4. Play an episode. Verify that the sidebar opens its season and selects the episode. Check adjacent episode navigation across seasons and finish an episode with **Auto next episode** enabled. Repeat with the preference disabled and select **Next** manually after playback ends.
 5. Enter fullscreen and use Escape to restore the sidebar and catalog controls. Change volume, mute and aspect, switch profiles and return to confirm that playback settings are independent and persist across a restart.
 6. Interrupt a running stream. Check for a single automatic reconnect after an eligible stream error, then use **Retry** after a terminal failure. Stop while opening or change profiles while an episode is ending and confirm that the old stream does not start afterward.
+
+## M5 downloads and recording
+
+Install FFmpeg and put it on `PATH`. The desktop saves the original video and audio streams in Matroska files in the app's `downloads` data directory. New files use the movie title, the series title followed by `-S01E02`, or the channel name followed by the local recording start time. The portal account shares saved files and the transfer queue across its profiles. Playback progress remains specific to each profile.
+
+- Select a movie and click **Download / Record**. For an episode, open its season and click **Download episode**. Open **Downloads** to follow progress, cancel a download, or retry a failed or canceled one. Queued downloads wait for their portal account to connect. An interrupted download starts again from the beginning.
+- Select a live channel and click **Download / Record**. One live recording can run alongside a movie or episode download. In **Downloads**, select the recording and click **Stop and save recording**. Closing the app normally also finalizes an active recording.
+- Select a saved file and click **Play saved file**. This works when the portal is unreachable and the saved portal settings are still present. **Remove…** deletes a selected saved file after confirmation.
+
+Run the workspace tests, the loopback fixture test and the GTK offline playback test.
+
+```sh
+cargo test --locked --workspace
+cargo test --locked -p iptv-core captures_http_movie_hls_episode_and_live_recording -- --ignored
+cargo test --locked -p iptv-desktop plays_saved_episode_from_downloads_with_portal_disconnected -- --ignored
+```
+
+The loopback fixture uses FFmpeg and FFprobe. The GTK test needs a display and GStreamer video plugins. For desktop verification with an authorized portal, queue a movie and an episode, then record and save a live channel while a download runs. Restart while a download is pending and check that the queue continues after reconnecting. With the portal offline, reopen the app and play all three saved files. Seek in the movie or episode, stop, and reopen it to verify resume. Remove a saved file and check that it disappears from the queue and disk.

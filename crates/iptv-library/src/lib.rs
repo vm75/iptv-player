@@ -3,6 +3,8 @@ use std::{collections::HashSet, path::Path};
 mod services;
 mod personalization;
 mod epg;
+mod transfers;
+pub use transfers::*;
 pub use epg::*;
 pub use personalization::*;
 pub use services::*;

@@ -97,6 +97,7 @@ pub struct SeriesEntry {
     pub title: String,
     pub number: Option<String>,
 }
+#[derive(Clone)]
 pub struct Stalker {
     config: Config,
     client: Client,

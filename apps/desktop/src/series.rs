@@ -34,7 +34,12 @@ pub struct SeriesBrowser {
 }
 
 impl SeriesBrowser {
-    pub fn new(portal: PortalSender, store: Store, play: impl Fn(Selection) + 'static) -> Rc<Self> {
+    pub fn new(
+        portal: PortalSender,
+        store: Store,
+        play: impl Fn(Selection) + 'static,
+        download: impl Fn(Selection) + 'static,
+    ) -> Rc<Self> {
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
         panel.set_visible(false);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -119,6 +124,19 @@ impl SeriesBrowser {
             let play=play.clone();
             open.connect_clicked(move |_| {
                 if let Some(b)=weak.upgrade(){if let Some(item)=b.activate(b.selection.selected() as usize){play(item);}}
+            });
+        }
+        let download_button = gtk::Button::with_label("Download episode");
+        actions.insert(&download_button, -1);
+        {
+            let weak = Rc::downgrade(&browser);
+            download_button.connect_clicked(move |_| {
+                let Some(browser) = weak.upgrade() else { return };
+                if let Some(episode) = browser.selected_episode(browser.selection.selected() as usize) {
+                    download(episode);
+                } else {
+                    browser.status.set_text("Open a season and select an episode to download.");
+                }
             });
         }
         for (label,mode,watched) in [
@@ -229,34 +247,10 @@ impl SeriesBrowser {
         let location = current.as_mut()?;
         let entries = self.entries.borrow();
         let entry = entries.get(index)?;
-        if let Some((season, season_title)) = &location.season {
-            let title = if location.title.is_empty() {
-                entry.title.clone()
-            } else {
-                format!("{} · {season_title} · {}", location.title, entry.title)
-            };
-            let id = serde_json::json!([location.movie, season, entry.id]).to_string();
-            return Some(Selection {
-                entry: Entry {
-                    item: Item {
-                        id,
-                        kind: "episode".into(),
-                        parent: Some(location.movie.clone()),
-                        title,
-                        raw: String::new(),
-                        added: None,
-                    },
-                    favorite: false,
-                    watched: false,
-                    position: 0,
-                },
-                episode: Some(Episode {
-                    movie: location.movie.clone(),
-                    season: season.clone(),
-                    id: entry.id.clone(),
-                    number: entry.number.clone(),
-                }),
-            });
+        if location.season.is_some() {
+            drop(entries);
+            drop(current);
+            return self.selected_episode(index);
         }
         location.season = Some((entry.id.clone(), entry.title.clone()));
         drop(entries);
@@ -264,6 +258,41 @@ impl SeriesBrowser {
         drop(current);
         self.load();
         None
+    }
+
+    fn selected_episode(&self, index: usize) -> Option<Selection> {
+        let current = self.location.borrow();
+        let location = current.as_ref()?;
+        let (season, season_title) = location.season.as_ref()?;
+        let entries = self.entries.borrow();
+        let entry = entries.get(index)?;
+        let title = if location.title.is_empty() {
+            entry.title.clone()
+        } else {
+            format!("{} · {season_title} · {}", location.title, entry.title)
+        };
+        let id = serde_json::json!([location.movie, season, entry.id]).to_string();
+        Some(Selection {
+            entry: Entry {
+                item: Item {
+                    id,
+                    kind: "episode".into(),
+                    parent: Some(location.movie.clone()),
+                    title,
+                    raw: String::new(),
+                    added: None,
+                },
+                favorite: false,
+                watched: false,
+                position: 0,
+            },
+            episode: Some(Episode {
+                movie: location.movie.clone(),
+                season: season.clone(),
+                id: entry.id.clone(),
+                number: entry.number.clone(),
+            }),
+        })
     }
 
     fn favorite_episode(self:&Rc<Self>){
