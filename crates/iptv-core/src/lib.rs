@@ -42,12 +42,18 @@ pub enum Command {
     Categories(Kind, Reply<Vec<(String, String)>>),
     CategoryItems(Kind, String, Reply<Vec<Item>>),
     SeriesEntries(String, Option<String>, Reply<Vec<SeriesEntry>>),
-    Play(Selection, Reply<Playback>),
+    Play(Selection, Reply<(Playback, oneshot::Sender<()>)>),
     Details(Entry),
     SyncSeries(String, Reply<usize>),
     PortalFavorites(Option<String>, Reply<usize>),
     Finish(Playback, Option<u64>),
-    Epg(String, bool, Reply<iptv_library::Guide>),
+    Epg {
+        account: String,
+        channel: String,
+        force: bool,
+        reply: Reply<iptv_library::Guide>,
+    },
+    Shutdown(oneshot::Sender<()>),
 }
 
 pub enum Event {
@@ -194,9 +200,11 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                     }).await;
                     continue;
                 }
-                Command::Epg(channel,force,reply) => {
+                Command::Epg { account, channel, force, reply } => {
                     respond(reply,async {
-                        let account=active_account.clone().ok_or("Connect first")?;
+                        if active_account.as_deref() != Some(&account) {
+                            return Err("Connect to this channel's portal first".into());
+                        }
                         let store=store.as_ref().ok_or("Library unavailable")?;
                         let (a,c)=(account.clone(),channel.clone());
                         let cached=store.run(move|db|db.guide(&a,&c)).await?;
@@ -218,15 +226,28 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                     if reply.is_closed() {
                         continue;
                     }
-                    let result = resolve_playback(portal.as_mut(), &selection).await;
-                    if let Err(Ok(link)) = reply.send(result) {
-                        finish_playback(portal.as_mut(), &link, None).await;
+                    match resolve_playback(portal.as_mut(), &selection).await {
+                        Ok(link) => {
+                            // Keep cleanup with the resolving portal if the caller stops
+                            // after receiving the reply but before taking ownership.
+                            let (accept, accepted) = oneshot::channel();
+                            if reply.send(Ok((link.clone(), accept))).is_err()
+                                || accepted.await.is_err()
+                            {
+                                finish_playback(portal.as_mut(), &link, None).await;
+                            }
+                        }
+                        Err(error) => { let _ = reply.send(Err(error)); }
                     }
                     continue;
                 }
                 Command::Finish(link, position) => {
                     finish_playback(portal.as_mut(), &link, position).await;
                     continue;
+                }
+                Command::Shutdown(reply) => {
+                    let _ = reply.send(());
+                    break;
                 }
                 Command::Details(entry) => details(portal.as_mut(), store.as_ref(), active_account.as_deref(), entry)
                     .await

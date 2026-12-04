@@ -9,10 +9,16 @@ Security: store credentials in platform secret storage; redact device IDs, token
 ## M1 implementation
 - `iptv-core` owns the portal command/event worker, playback selection and URL resolution, and serialized database worker. GTK consumes those same interfaces. The worker currently targets Stalker; provider-neutral adapters are incremental future work.
 - `iptv-library` uses transactional SQLite user_version migrations (legacy unversioned schema to v1). Existing profile and watch rows remain intact.
-- GTK/GStreamer remains the test renderer. The engine-neutral playback control interface is M4, not part of this extraction.
+- GTK/GStreamer renders video in the desktop prototype.
 
 ## M3 implementation
 - SQLite schema v3 adds watch sessions, profile preferences, ordered collections and account-scoped portal favorites. Watch state is retained from legacy databases; M2 episode caches are backfilled into the hierarchy.
 - Playback records actual playing intervals; checkpoints and final flushes serialize through the database worker. Short sessions can retain resume progress without appearing in Recent. Live sessions are separate from VOD history.
 - Personalized queries and series completion are shared library services. Profile category exclusions are applied without deleting underlying state. A complete nonempty series is caught up only when all known episodes are watched. Full refresh invalidates coverage until traversal succeeds.
 - The temporary GTK panels exercise these APIs; the shared provider worker handles portal favorites and series discovery. Profile switching reuses the portal account and catalog.
+
+## M4 implementation
+
+- `iptv-core` defines playback controls, track selection, status and failures independently of GTK and GStreamer. The desktop implements the interface with GStreamer `playbin` and `gtk4paintablesink`.
+- The portal worker resolves stream links and releases links dropped before the desktop accepts them. The player checkpoints progress on teardown and requests a fresh link once after a recoverable stream failure. Window close gives queued portal cleanup up to five seconds to finish.
+- The shared library owns adjacent channel and episode lookup, profile playback preferences and the account-scoped short EPG cache.

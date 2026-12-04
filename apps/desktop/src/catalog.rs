@@ -44,6 +44,7 @@ pub struct Catalog {
     global: gtk::SearchEntry,
     sort: gtk::SingleSelection,
     model: gtk::StringList,
+    list: gtk::ListView,
     rows: gtk::SingleSelection,
     entries: RefCell<Vec<Entry>>,
     categories: RefCell<Vec<Category>>,
@@ -116,6 +117,7 @@ impl Catalog {
             global,
             sort: sort.selection,
             model,
+            list,
             rows,
             entries: RefCell::default(),
             categories: RefCell::default(),
@@ -214,6 +216,22 @@ impl Catalog {
 
     pub fn connect_selection_changed(&self, callback: impl Fn() + 'static) {
         self.rows.connect_selected_notify(move |_| callback());
+    }
+
+    pub fn connect_activate(&self, callback: impl Fn() + 'static) {
+        let rows = self.rows.clone();
+        self.list.connect_activate(move |_, index| {
+            rows.set_selected(index);
+            callback();
+        });
+    }
+
+    pub fn select_channel(&self, id: &str) {
+        let index = self.entries.borrow().iter()
+            .position(|entry| entry.item.kind == "live" && entry.item.id == id);
+        if let Some(index) = index {
+            self.rows.set_selected(index as u32);
+        }
     }
 
     pub fn selected_entry(&self) -> Option<Entry> {

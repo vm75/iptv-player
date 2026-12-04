@@ -6,7 +6,7 @@ edition = "2021"
 iptv-core = { path = "../../crates/iptv-core" }
 iptv-providers = { path = "../../crates/iptv-providers" }
 iptv-library = { path = "../../crates/iptv-library" }
-gtk = { package = "gtk4", version = "0.9" }
+gtk = { package = "gtk4", version = "0.9", features = ["v4_8"] }
 gst = { package = "gstreamer", version = "0.23" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros"] }
 serde = { version = "1", features = ["derive"] }

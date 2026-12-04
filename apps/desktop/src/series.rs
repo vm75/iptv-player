@@ -30,6 +30,7 @@ pub struct SeriesBrowser {
     store: Store,
     profile: Cell<Option<i64>>,
     selection: gtk::SingleSelection,
+    pending_selection: RefCell<Option<String>>,
 }
 
 impl SeriesBrowser {
@@ -49,7 +50,12 @@ impl SeriesBrowser {
         header.append(&heading);
         header.append(&close);
         panel.append(&header);
-        let actions=gtk::Box::new(gtk::Orientation::Horizontal,4);
+        let actions = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .max_children_per_line(3)
+            .column_spacing(4)
+            .row_spacing(4)
+            .build();
         panel.append(&actions);
 
         let model = gtk::StringList::new(&[]);
@@ -65,8 +71,7 @@ impl SeriesBrowser {
             &gtk::ScrolledWindow::builder()
                 .child(&list)
                 .hscrollbar_policy(gtk::PolicyType::Never)
-                .max_content_height(215)
-                .propagate_natural_height(true)
+                .vexpand(true)
                 .build(),
         );
         let status = gtk::Label::builder().xalign(0.0).wrap(true).build();
@@ -87,6 +92,7 @@ impl SeriesBrowser {
             store,
             profile:Cell::new(None),
             selection,
+            pending_selection: RefCell::default(),
         });
 
         let weak = Rc::downgrade(&browser);
@@ -107,7 +113,7 @@ impl SeriesBrowser {
         });
         let play=Rc::new(play);
         let open=gtk::Button::with_label("Open / Play");
-        actions.append(&open);
+        actions.insert(&open, -1);
         {
             let weak=Rc::downgrade(&browser);
             let play=play.clone();
@@ -120,24 +126,24 @@ impl SeriesBrowser {
             ("Mark series",2,true),("Unmark series",2,false)
         ] {
             let button=gtk::Button::with_label(label);
-            actions.append(&button);
+            actions.insert(&button, -1);
             let weak=Rc::downgrade(&browser);
             button.connect_clicked(move |_|{if let Some(b)=weak.upgrade(){b.mark(mode,watched);}});
         }
         let favorite=gtk::Button::with_label("Favorite episode");
-        actions.append(&favorite);
+        actions.insert(&favorite, -1);
         {
             let weak=Rc::downgrade(&browser);
             favorite.connect_clicked(move |_|{if let Some(b)=weak.upgrade(){b.favorite_episode();}});
         }
         let refresh=gtk::Button::with_label("Refresh progress");
-        actions.append(&refresh);
+        actions.insert(&refresh, -1);
         {
             let weak=Rc::downgrade(&browser);
             refresh.connect_clicked(move |_|{if let Some(b)=weak.upgrade(){b.refresh_labels();}});
         }
         let next=gtk::Button::with_label("Continue series");
-        actions.append(&next);
+        actions.insert(&next, -1);
         {
             let weak=Rc::downgrade(&browser);
             let play=play.clone();
@@ -158,6 +164,7 @@ impl SeriesBrowser {
     pub fn open(self: &Rc<Self>, profile:i64, movie: String, title: String) {
         if let Some(task)=self.continue_task.take(){task.abort();}
         self.profile.set(Some(profile));
+        self.pending_selection.take();
         self.location.replace(Some(Location {
             movie,
             title,
@@ -171,8 +178,44 @@ impl SeriesBrowser {
         self.cancel();
         if let Some(task)=self.continue_task.take(){task.abort();}
         self.location.take();
+        self.pending_selection.take();
         self.profile.set(None);
         self.panel.set_visible(false);
+    }
+
+    pub fn show_playing(self: &Rc<Self>, profile: i64, episode: &Episode) {
+        let location = self.location.borrow();
+        let series = location.as_ref().filter(|l| l.movie == episode.movie);
+        if self.profile.get() == Some(profile) && series
+            .and_then(|l| l.season.as_ref()).is_some_and(|(id, _)| *id == episode.season)
+        {
+            self.select_episode(&episode.id);
+            if self.task.borrow().is_some() {
+                self.pending_selection.replace(Some(episode.id.clone()));
+            }
+            return;
+        }
+        let title = series.map(|l| l.title.clone()).unwrap_or_default();
+        drop(location);
+        if let Some(task) = self.continue_task.take() {
+            task.abort();
+        }
+        self.profile.set(Some(profile));
+        self.location.replace(Some(Location {
+            movie: episode.movie.clone(),
+            title,
+            season: Some((episode.season.clone(), "Episodes".into())),
+        }));
+        self.pending_selection.replace(Some(episode.id.clone()));
+        self.panel.set_visible(true);
+        self.load();
+    }
+
+    fn select_episode(&self, id: &str) {
+        let index = self.entries.borrow().iter().position(|entry| entry.id == id);
+        if let Some(index) = index {
+            self.selection.set_selected(index as u32);
+        }
     }
 
     fn cancel(&self) {
@@ -187,7 +230,11 @@ impl SeriesBrowser {
         let entries = self.entries.borrow();
         let entry = entries.get(index)?;
         if let Some((season, season_title)) = &location.season {
-            let title = format!("{} · {season_title} · {}", location.title, entry.title);
+            let title = if location.title.is_empty() {
+                entry.title.clone()
+            } else {
+                format!("{} · {season_title} · {}", location.title, entry.title)
+            };
             let id = serde_json::json!([location.movie, season, entry.id]).to_string();
             return Some(Selection {
                 entry: Entry {
@@ -345,11 +392,13 @@ impl SeriesBrowser {
             return;
         };
         let title = &location.title;
-        let (heading, noun) = if let Some((_, season)) = &location.season {
-            (format!("{title} · {season}"), "episodes")
+        let (section, noun) = if let Some((_, season)) = &location.season {
+            (season.as_str(), "episodes")
         } else {
-            (format!("{title} · Seasons"), "seasons")
+            self.pending_selection.take();
+            ("Seasons", "seasons")
         };
+        let heading = if title.is_empty() { section.to_owned() } else { format!("{title} · {section}") };
         self.heading.set_text(&heading);
         self.back.set_visible(location.season.is_some());
         self.entries.borrow_mut().clear();
@@ -381,6 +430,7 @@ impl SeriesBrowser {
                     return;
                 };
                 browser.task.take();
+                let pending_selection = browser.pending_selection.take();
                 match result {
                     Ok(entries) if entries.is_empty() => browser
                         .status
@@ -390,6 +440,9 @@ impl SeriesBrowser {
                             entries.iter().map(|entry| entry.title.as_str()).collect();
                         browser.model.splice(0, 0, &titles);
                         browser.entries.replace(entries);
+                        if let Some(id) = pending_selection {
+                            browser.select_episode(&id);
+                        }
                         browser.status.set_visible(false);
                         browser.list.grab_focus();
                         browser.refresh_labels();

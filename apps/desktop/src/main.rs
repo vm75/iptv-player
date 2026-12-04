@@ -103,7 +103,11 @@ fn build(app: &gtk::Application) {
     let split = gtk::Paned::new(gtk::Orientation::Horizontal);
     split.set_vexpand(true);
     split.set_position(360);
-    split.set_start_child(Some(&catalog.scroller));
+    let sidebar = gtk::Stack::new();
+    sidebar.set_hhomogeneous(false);
+    sidebar.set_vhomogeneous(false);
+    sidebar.add_named(&catalog.scroller, Some("catalog"));
+    split.set_start_child(Some(&sidebar));
     let right = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let picture = gtk::Picture::new();
     picture.set_vexpand(true);
@@ -111,13 +115,11 @@ fn build(app: &gtk::Application) {
     right.append(&picture);
     let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let play = gtk::Button::with_label("Play / Browse series");
-    let pause = gtk::Button::with_label("Pause");
-    let stop = gtk::Button::with_label("Stop");
     let favorite = gtk::Button::with_label("Favorite");
     let watched = gtk::Button::with_label("Watched");
     let details_button = gtk::Button::with_label("Details");
     let sync_series = gtk::Button::with_label("Sync episodes");
-    for button in [&play, &pause, &stop, &favorite, &watched, &details_button, &sync_series] {
+    for button in [&play, &favorite, &watched, &details_button, &sync_series] {
         controls.append(button);
     }
     right.append(&controls);
@@ -140,8 +142,37 @@ fn build(app: &gtk::Application) {
             }
         }
     });
-    right.prepend(&series.panel);
-    if let Some(player)=&player { playback_controls::install(&window,&right,&picture,&split,&catalog,&portal_bar,&footer,player.clone(),store.clone(),portal.clone()); }
+    sidebar.add_named(&series.panel, Some("series"));
+    series.panel.connect_visible_notify({
+        let sidebar = sidebar.downgrade();
+        move |panel| {
+            if let Some(sidebar) = sidebar.upgrade() {
+                sidebar.set_visible_child_name(if panel.get_visible() { "series" } else { "catalog" });
+            }
+        }
+    });
+    if let Some(player) = &player {
+        let (catalog_ref, series_ref) = (std::rc::Rc::downgrade(&catalog), std::rc::Rc::downgrade(&series));
+        player.connect_started(move |profile, selection| {
+            if let Some(series) = series_ref.upgrade() {
+                if let Some(episode) = &selection.episode {
+                    series.show_playing(profile, episode);
+                } else {
+                    series.close();
+                }
+            }
+            if selection.is_live() {
+                if let Some(catalog) = catalog_ref.upgrade() {
+                    catalog.select_channel(&selection.entry.item.id);
+                }
+            }
+        });
+        playback_controls::install(
+            &window, &right, [sidebar.upcast_ref(), catalog.toolbar.upcast_ref(),
+                portal_bar.upcast_ref(), footer.upcast_ref(), controls.upcast_ref()],
+            &catalog, player.clone(), store.clone(), portal.clone(),
+        );
+    }
     personal::install(&window,&catalog.toolbar,catalog.clone(),store.clone(),portal.clone(),player.clone(),series.clone(),settings_path.clone());
     {
         let portal = portal.clone();
@@ -335,6 +366,14 @@ fn build(app: &gtk::Application) {
         });
     }
     {
+        catalog.connect_activate({
+            let play = play.downgrade();
+            move || {
+                if let Some(play) = play.upgrade().filter(|p| p.is_sensitive()) {
+                    play.emit_clicked();
+                }
+            }
+        });
         let catalog = catalog.clone();
         let player = player.clone();
         let series = series.clone();
@@ -365,20 +404,6 @@ fn build(app: &gtk::Application) {
             }
         });
     }
-    if let Some(player) = &player {
-        pause.connect_clicked({
-            let player = player.clone();
-            move |_| player.toggle_pause()
-        });
-        stop.connect_clicked({
-            let player = player.clone();
-            move |_| player.stop()
-        });
-    } else {
-        pause.set_sensitive(false);
-        stop.set_sensitive(false);
-    }
-
     let event_task = {
         let (catalog, player, connect) = (catalog.clone(), player.clone(), connect.clone());
         glib::MainContext::default().spawn_local(async move {
@@ -406,12 +431,25 @@ fn build(app: &gtk::Application) {
         })
     };
 
-    window.connect_close_request(move |_| {
+    window.connect_close_request(move |window| {
         catalog.cancel_loads();
         series.close();
         event_task.abort();
         if let Some(player) = &player {
             player.stop();
+        }
+        if let Some(app) = window.application() {
+            let (reply, finished) = tokio::sync::oneshot::channel();
+            if portal.send(Command::Shutdown(reply)).is_ok() {
+                let hold = app.hold();
+                glib::MainContext::default().spawn_local(async move {
+                    tokio::select! {
+                        _ = finished => {},
+                        _ = glib::timeout_future(std::time::Duration::from_secs(5)) => {},
+                    }
+                    drop(hold);
+                });
+            }
         }
         glib::Propagation::Proceed
     });

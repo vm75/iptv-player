@@ -90,6 +90,7 @@ pub struct Page { pub rows: Vec<Value>, pub total_items: usize, pub page_size: u
 impl Page {
     pub fn total_pages(&self) -> usize { self.total_items.div_ceil(self.page_size.max(1)).max(1) }
 }
+#[derive(Clone)]
 pub struct Playback { pub url: Url, pub command: String, pub video_id: Option<String>, pub file_id: Option<String>, pub series: String }
 pub struct SeriesEntry {
     pub id: String,

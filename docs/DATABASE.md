@@ -17,3 +17,7 @@ The implemented names differ from the original planned names above. The library 
 - `portal_favorites`: account/channel IDs, independent of local favorites.
 - `collection_items.rank`: deterministic ordering; existing entries retain membership on migration.
 Episode watch keys remain JSON arrays of portal series ID, season ID and episode ID. Profile IDs are preserved when renamed. Deleting an explicitly selected inactive profile removes its local personalization but does not remove the shared catalog or portal favorites. Excluded titles are filtered from derived views, not deleted from history.
+
+## Implemented schema v4
+
+`epg_programs` stores normalized program times, titles and descriptions by portal account and channel. `epg_refresh` records the age of each channel snapshot, including empty guides. Refresh replaces a snapshot atomically. A failed refresh can return the last cached guide. Playback uses the existing `profile_preferences` table for volume, mute, aspect, automatic episode continuation and preferred languages.

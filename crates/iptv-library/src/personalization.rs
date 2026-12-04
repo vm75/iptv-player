@@ -220,6 +220,10 @@ mod tests {
         db.merge_series("portal","s",&known,true).unwrap();
         let through=serde_json::json!(["s","1","2"]).to_string();
         assert_eq!(db.mark_series(a,"s",None,Some(&through),true).unwrap(),2);
+        let adjacent = db.adjacent_media(a, "episode", &through, Some("s"), 1).unwrap().unwrap();
+        assert_eq!(adjacent.episode.as_ref().unwrap().1, "2");
+        let previous = db.adjacent_media(a, "episode", &adjacent.entry.item.id, Some("s"), -1).unwrap().unwrap();
+        assert_eq!(previous.entry.item.id, through);
         let next=db.next_episode(a,"s").unwrap().unwrap();
         assert_eq!(next.episode,Some(("s".into(),"2".into(),"1".into(),Some("1".into()))));
         assert_eq!(db.next_episode(b,"s").unwrap().unwrap().episode.unwrap().1,"1");
@@ -239,6 +243,7 @@ mod tests {
         db.checkpoint_session(session,45,100,45,false,true).unwrap();
         assert_eq!(db.personal_items(a,PersonalView::Resume,20).unwrap()[0].episode.as_ref().unwrap().2,"2");
         db.exclude(a,"series","c",true).unwrap();
+        assert!(db.adjacent_media(a, "episode", &through, Some("s"), 1).unwrap().is_none());
         assert!(db.next_episode(a,"s").unwrap().is_none());
         assert!(db.personal_items(a,PersonalView::Resume,20).unwrap().is_empty());
         assert_eq!(db.watch_state(a,"episode",&id).unwrap(),Some((45,false)));
