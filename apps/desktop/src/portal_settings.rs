@@ -27,7 +27,7 @@ impl PortalSettings {
         }
     }
 
-    fn save(&self, path: &Path) -> Result<(), Box<dyn Error>> {
+    pub(crate) fn save(&self, path: &Path) -> Result<(), Box<dyn Error>> {
         let data = serde_json::to_vec_pretty(self)?;
         gio::File::for_path(path).replace_contents(
             &data,

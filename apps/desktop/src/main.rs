@@ -2,6 +2,7 @@ mod catalog;
 mod diagnostics;
 mod picker;
 mod player;
+mod personal;
 mod portal_settings;
 mod series;
 mod store;
@@ -139,6 +140,7 @@ fn build(app: &gtk::Application) {
         }
     });
     right.prepend(&series.panel);
+    personal::install(&window,&catalog.toolbar,catalog.clone(),store.clone(),portal.clone(),player.clone(),series.clone(),settings_path.clone());
     {
         let portal = portal.clone();
         let status = portal_status.clone();

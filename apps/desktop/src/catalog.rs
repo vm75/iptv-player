@@ -163,6 +163,10 @@ impl Catalog {
         let weak = Rc::downgrade(&catalog);
         catalog.sort.connect_selected_notify(move |_| {
             if let Some(catalog) = weak.upgrade() {
+                if let Some(profile)=catalog.profile(){
+                    let index=catalog.sort.selected().to_string();
+                    let _=catalog.store.post(move|db|{let _=db.set_preference(profile,"catalog_sort",&index);});
+                }
                 catalog.refresh_rows();
             }
         });
@@ -190,8 +194,14 @@ impl Catalog {
     }
 
     pub fn connected(self: &Rc<Self>, account: String, profile: i64) {
+        self.cancel_loads();
         self.scope.replace(Some(Scope { account, profile }));
         self.load_categories(true);
+        let catalog=self.clone();
+        glib::MainContext::default().spawn_local(async move{
+            let saved=catalog.store.run(move|db|db.preference(profile,"catalog_sort")).await.ok().flatten().and_then(|s|s.parse::<u32>().ok()).filter(|n|*n<5).unwrap_or(0);
+            if catalog.profile()==Some(profile){catalog.sort.set_selected(saved);}
+        });
     }
 
     pub fn profile(&self) -> Option<i64> {
