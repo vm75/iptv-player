@@ -63,7 +63,7 @@ The current Slint package passes its build check and focused tests. The last ful
 
 The user confirmed that `LIBGL_ALWAYS_SOFTWARE=1 cargo run --locked -p iptv-desktop-slint` launches under WSLg. Startup now applies that default automatically when it detects WSL; the responsive dialog and shell polish compile, but have not been visually verified in this environment.
 
-## M7.1 implementation increment — local validation pending
+## M7.1 consolidated implementation — local validation pending
 
 - Account/profile transitions clear the visible models and cached frontend rows and invalidate outstanding UI result generations.
 - Same-account profile switching preserves the existing portal connection or offline state, persists the selected name and reloads Continue Watching immediately.
@@ -72,7 +72,12 @@ The user confirmed that `LIBGL_ALWAYS_SOFTWARE=1 cargo run --locked -p iptv-desk
 - Offline Everything/Favorites does not attempt remote synchronization. Online synchronization checks scope and category generation before issuing further requests, and a shared core test covers cancellation after one committed category. An already in-flight provider request may finish.
 - Navigation no longer lets delayed collections, favorites/history or offline category results force a previous screen back into view.
 - Added a reusable sidebar with inline profile switching, a compact mode, persisted collapse preference, and a single scrollable navigation area including management links. Profile CRUD is serialized against profile/account switching. The collapsed state is saved on normal exit in a Slint-only layout file.
-- Added generation and layout preference regression tests. Build, tests, approved mockup image inspection, display testing and live portal verification were not possible in the editing environment; do not count this increment as M7.1 acceptance. GTK is unchanged.
+- Account management now preserves previously selected accounts in independent saved credential files while keeping the selected account in the GTK-compatible `portal.json`. Add, select, edit active, and confirmed removal work through shared core services. Removing an account retains its cached catalog, profile state and downloads.
+- Moved portal/profile callbacks and scoped view reset into dedicated modules. Credential reads/saves for opening, adding/selecting/removing a portal, switching profiles, and connection startup run off the UI thread. Profile mutations are serialized.
+- Window logical size, maximized state, and sidebar state are restored; fullscreen/minimized dimensions do not replace the normal window size. Window placement is left to the compositor (Wayland does not support arbitrary position restoration).
+- Profile switches clear retry selection, fullscreen, playback models and end the prior watch session using its original session identity. The selected profile ID is persisted alongside its compatibility name on selection and before active rename, so a failed post-rename settings write cannot create a new empty profile on Slint restart.
+- Saved account archives require the keyring if the source credential used it; no silent plaintext downgrade when switching accounts. Legacy settings without a profile ID are still accepted.
+- Added generation, saved-account, cancellation and layout preference regression tests. Build, tests, approved mockup image inspection, display testing and live portal verification were not possible in the editing environment; do not count this increment as M7.1 acceptance. GTK is unchanged.
 
 ## Outstanding acceptance work
 

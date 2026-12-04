@@ -28,6 +28,7 @@ pub struct PlayerHandle {
     _checkpoint_timer: slint::Timer,
     _status_timer: slint::Timer,
     generation: Rc<Cell<u64>>,
+    last_selection: Rc<RefCell<Option<(String, String)>>>,
 }
 
 fn step_live_channel(
@@ -953,7 +954,7 @@ impl PlayerHandle {
         let timer = slint::Timer::default();
         timer.start(TimerMode::Repeated, Duration::from_secs(10), move || {
             if let Some(active) = checkpoint_active.borrow_mut().as_mut() {
-                checkpoint(active, &checkpoint_pipeline, &checkpoint_store, false);
+                checkpoint(active, &checkpoint_pipeline, &checkpoint_store, false, false);
             }
         });
 
@@ -965,11 +966,17 @@ impl PlayerHandle {
             _checkpoint_timer: timer,
             _status_timer: status_timer,
             generation,
+            last_selection,
         })
     }
 
     pub fn shutdown(&self) {
         self.stop();
+    }
+
+    pub fn stop_for_profile_change(&self) {
+        self.stop();
+        self.last_selection.borrow_mut().take();
     }
 
     pub fn stop(&self) {
@@ -1001,6 +1008,7 @@ fn checkpoint(
     pipeline: &gst::Pipeline,
     store: &Store,
     finished: bool,
+    ended: bool,
 ) -> Option<u64> {
     let position = pipeline
         .query_position::<gst::ClockTime>()
@@ -1021,7 +1029,7 @@ fn checkpoint(
             duration as i64,
             played.as_secs() as i64,
             finished,
-            finished,
+            ended,
         ) {
             eprintln!("Could not save playback history: {error}");
         }
@@ -1042,7 +1050,7 @@ fn finish_current(
     if let Some(started) = session.playing_since.take() {
         session.played += started.elapsed();
     }
-    let position = checkpoint(&mut session, pipeline, store, finished);
+    let position = checkpoint(&mut session, pipeline, store, finished, true);
     let portal_position = if finished || session.entry.item.kind == "live" {
         None
     } else {

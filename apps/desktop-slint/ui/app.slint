@@ -11,6 +11,7 @@ export struct TrackRow { index: int, label: string, selected: bool }
 export struct EpgRow { time: string, title: string, description: string }
 export struct TransferRow { id: string, title: string, state: string, bytes: string, error: string }
 export struct ProfileRow { id: string, title: string }
+export struct PortalRow { id: string, title: string, active: bool }
 
 component SidebarLink inherits Rectangle {
     in property <string> text;
@@ -91,6 +92,7 @@ component Sidebar inherits Rectangle {
                         clicked => { root.switch-profile(profile.id, profile.title); }
                     }
                     Button { text: root.collapsed ? "Manage" : "Manage profiles"; clicked => { root.selector-open = false; root.navigate("Profiles"); } }
+                    Button { text: root.collapsed ? "Portals" : "Switch portal"; clicked => { root.selector-open = false; root.configure-portal(); } }
                     Rectangle { height: 1px; background: #303038; }
                 }
                 Text { text: "LIBRARY"; color: #777680; font-size: 10px; }
@@ -311,6 +313,10 @@ export component AppWindow inherits Window {
     in-out property <int> catalog-sort-index: 0;
     in-out property <length> catalog-scroll-y: 0px;
     in-out property <bool> portal-editor-open: false;
+    in-out property <[PortalRow]> saved-portals: [];
+    in-out property <bool> portal-new: false;
+    in-out property <string> portal-error: "";
+    in-out property <string> portal-remove-id: "";
     in-out property <string> portal-endpoint: "";
     in-out property <string> portal-mac: "";
     in-out property <string> portal-profile: "Default";
@@ -319,6 +325,9 @@ export component AppWindow inherits Window {
     in-out property <string> portal-device-id2: "";
     callback navigate(string);
     callback configure-portal();
+    callback new-portal();
+    callback select-portal(string);
+    callback remove-portal(string);
     callback connect-portal();
     callback select-live-category(string);
     callback select-live-channel(string);
@@ -382,7 +391,7 @@ export component AppWindow inherits Window {
         capture-key-pressed(event) => {
             if event.text == Key.Escape && (root.track-selector-open || root.portal-editor-open || root.details-open || root.remove-transfer-confirm-open || root.delete-profile-confirm-open || root.profile-selector-open || root.fullscreen-active) {
                 if root.track-selector-open { root.track-selector-open = false; }
-                else if root.portal-editor-open { root.portal-editor-open = false; }
+                else if root.portal-editor-open { if !root.profile-busy { root.portal-editor-open = false; } }
                 else if root.details-open { root.close-details(); }
                 else if root.remove-transfer-confirm-open { root.remove-transfer-confirm-open = false; }
                 else if root.delete-profile-confirm-open { root.delete-profile-confirm-open = false; }
@@ -465,7 +474,7 @@ export component AppWindow inherits Window {
                 Button { text: "Create collection"; clicked => { root.create-collection(root.collection-name); } }
             }
             if root.active-screen == "Profiles": HorizontalLayout {
-                LineEdit { text <=> root.profile-name; accepted => { root.create-profile(root.profile-name); } }
+                LineEdit { placeholder-text: "New profile name"; text <=> root.profile-name; accepted => { root.create-profile(root.profile-name); } }
                 Button { text: "Create profile"; enabled: !root.connection-pending && !root.profile-busy; clicked => { root.create-profile(root.profile-name); } }
             }
             if root.active-screen == "Settings": HorizontalLayout {
@@ -612,7 +621,8 @@ export component AppWindow inherits Window {
                     if root.active-screen == "Profiles": ListView {
                         for profile in root.profiles: HorizontalLayout {
                             Button { text: profile.title + (profile.id == root.active-profile-id ? " (active)" : ""); enabled: !root.connection-pending && !root.profile-busy; clicked => { root.switch-profile(profile.id, profile.title); } }
-                            Button { text: "Rename"; enabled: !root.connection-pending && !root.profile-busy; clicked => { root.rename-profile(profile.id, root.profile-name); } }
+                            rename_input := LineEdit { placeholder-text: "New name"; text: profile.title; enabled: !root.connection-pending && !root.profile-busy; accepted => { root.rename-profile(profile.id, rename_input.text); } }
+                            Button { text: "Rename"; enabled: !root.connection-pending && !root.profile-busy; clicked => { root.rename-profile(profile.id, rename_input.text); } }
                             if profile.id != root.active-profile-id: Button { text: "Delete"; enabled: !root.connection-pending && !root.profile-busy; clicked => { root.confirm-delete-profile(profile.id); } }
                         }
                     }
@@ -811,7 +821,7 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         background: #08080bc8;
-        TouchArea { clicked => { root.portal-editor-open = false; } }
+        TouchArea { clicked => { if !root.profile-busy { root.portal-editor-open = false; } } }
         Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
@@ -831,13 +841,28 @@ export component AppWindow inherits Window {
                         Text { text: "Connection details for your Stalker portal"; color: #92919b; font-size: 13px; }
                     }
                     Rectangle { horizontal-stretch: 1; }
-                    Button { text: "✕"; clicked => { root.portal-editor-open = false; } }
+                    Button { text: "✕"; enabled: !root.profile-busy; clicked => { root.portal-editor-open = false; } }
                 }
                 ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
                         padding-right: 8px;
                         spacing: 8px;
+                        Text { text: "Saved accounts"; color: #f0eff4; font-size: 15px; }
+                        for account in root.saved-portals: HorizontalLayout {
+                            Button { text: account.title + (account.active ? " (active)" : ""); enabled: !root.profile-busy && !account.active; horizontal-stretch: 1; clicked => { root.select-portal(account.id); } }
+                            Button { text: "Remove"; enabled: !root.profile-busy; clicked => { root.portal-remove-id = account.id; } }
+                        }
+                        if root.portal-remove-id != "": VerticalLayout {
+                            Text { text: "Remove saved credentials? Local library and downloads will be kept."; color: #f0eff4; wrap: word-wrap; }
+                            HorizontalLayout {
+                                Button { text: "Cancel removal"; enabled: !root.profile-busy; clicked => { root.portal-remove-id = ""; } }
+                                Button { text: "Confirm removal"; enabled: !root.profile-busy; clicked => { root.remove-portal(root.portal-remove-id); } }
+                            }
+                        }
+                        Button { text: "Add new portal"; enabled: !root.profile-busy; clicked => { root.new-portal(); } }
+                        Rectangle { height: 1px; background: #494653; }
+                        Text { text: root.portal-new ? "New account" : "Edit active account"; color: #f0eff4; font-size: 15px; }
                         Text { text: "Portal URL"; color: #aaa8b3; }
                         LineEdit { text <=> root.portal-endpoint; }
                         Text { text: "MAC address"; color: #aaa8b3; }
@@ -852,10 +877,11 @@ export component AppWindow inherits Window {
                         LineEdit { text <=> root.portal-device-id2; }
                     }
                 }
+                if root.portal-error != "": Text { text: root.portal-error; color: #e4b7b7; wrap: word-wrap; }
                 HorizontalLayout {
                     Rectangle { horizontal-stretch: 1; }
-                    Button { text: "Cancel"; clicked => { root.portal-editor-open = false; } }
-                    Button { text: "Save settings"; primary: true; clicked => { root.save-portal(root.portal-endpoint, root.portal-mac, root.portal-profile, root.portal-serial, root.portal-device-id, root.portal-device-id2); } }
+                    Button { text: "Cancel"; enabled: !root.profile-busy; clicked => { root.portal-editor-open = false; } }
+                    Button { text: root.profile-busy ? "Working…" : "Save and connect"; enabled: !root.profile-busy; primary: true; clicked => { root.save-portal(root.portal-endpoint, root.portal-mac, root.portal-profile, root.portal-serial, root.portal-device-id, root.portal-device-id2); } }
                 }
             }
         }

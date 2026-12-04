@@ -32,7 +32,7 @@ Inspected main branch: workspace members are `crates/iptv-providers`, `crates/ip
 | `iptv-core::artwork`, `epg`, `transfers` | Reuse caches, EPG and transfer manager |
 | `apps/desktop/src/player.rs` | Extract GTK-independent session orchestration and GStreamer pipeline; replace gtk4paintablesink presentation |
 | GTK catalog, personal, series, portal_settings, playback_controls, transfers and main | Audit and port behavior, not widgets; retain reference frontend temporarily |
-| `library.sqlite`, `portal.json`, keyring references, downloads and artwork | Preserve paths, account/profile identity and compatibility; no reset |
+| `library.sqlite`, `portal.json`, keyring references, downloads and artwork | Preserve paths, account/profile identity and compatibility; no reset. Slint retains inactive saved portals as separate credential files; the active `portal.json` remains the GTK-compatible source of truth. |
 | Python `stalker-tui` branch/client | Keep as reference; do not replace until parity and authorized portal checks pass |
 
 Resolve a design terminology ambiguity: local profiles currently share a portal account/catalog and have distinct history, local favorites, exclusions, collections and preferences. Preserve that model; account/portal switching is separate. The sidebar profile selector lists local profiles and identifies their portal/account. Account-level portal favorites and downloads remain shared within an account; do not silently make them profile-specific. Any change to the profile/account data model is separate scope.

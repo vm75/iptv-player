@@ -5,6 +5,8 @@ slint::include_modules!();
 mod player;
 mod layout_preferences;
 mod profile_scope;
+mod session_controller;
+mod session_view;
 mod video_surface;
 
 #[derive(Clone)]
@@ -679,11 +681,11 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     });
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
     let worker_store = store.clone();
     std::thread::spawn(move || iptv_core::worker_with_store(worker_store, commands, events_tx));
     let window = AppWindow::new()?;
-    window.set_sidebar_collapsed(layout_preferences::load(&layout_path));
+    let layout_timer = layout_preferences::install(&window, &layout_path);
     let playbin = gst::ElementFactory::make("playbin")
         .build()
         .expect("GStreamer playbin is unavailable")
@@ -693,11 +695,6 @@ fn main() -> Result<(), slint::PlatformError> {
     let _video_sink = video_surface::install(&window, &playbin, bus_sender)
         .map_err(slint::PlatformError::Other)?;
     let auto_connect = portal_path.is_file();
-    if let Ok(Some(settings)) = iptv_core::portal_settings::PortalSettings::load(&portal_path) {
-        if !settings.profile.is_empty() {
-            window.set_active_profile_name(settings.profile.into());
-        }
-    }
     window.set_status(
         if auto_connect && startup_error.is_empty() {
             "Connecting to saved portal…".to_owned()
@@ -708,7 +705,6 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         .into(),
     );
-    let weak = window.as_weak();
     let active_account = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
     let active_profile = std::sync::Arc::new(std::sync::Mutex::new(None::<i64>));
     let connection_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -737,51 +733,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Ok(mut collection) = active_collection.lock() { *collection = None; }
             if let Ok(mut kind) = selected_kind.lock() { *kind = iptv_providers::stalker::Kind::Live; }
             if let Ok(mut category) = selected_catalog_category.lock() { category.clear(); }
-            window.set_active_screen("Home".into());
-            window.set_profile_selector_open(false);
-            window.set_live_categories([].as_slice().into());
-            set_catalog_rows(window, Vec::new());
-            set_search_rows(window, &[]);
-            window.set_home_items([].as_slice().into());
-            window.set_personal_items([].as_slice().into());
-            window.set_collections([].as_slice().into());
-            window.set_collection_title("".into());
-            window.set_collection_name("".into());
-            window.set_series_episodes([].as_slice().into());
-            window.set_series_seasons([].as_slice().into());
-            window.set_series_id("".into());
-            window.set_series_title("".into());
-            window.set_selected_season("All".into());
-            window.set_selected_season_title("All seasons".into());
-            window.set_next_episode_id("".into());
-            window.set_profiles([].as_slice().into());
-            window.set_profile_name("".into());
-            window.set_transfers([].as_slice().into());
-            window.set_selected_channel_id("".into());
-            window.set_epg_state("Select a channel to load its guide.".into());
-            window.set_epg_current_title("".into());
-            window.set_epg_next_title("".into());
-            window.set_epg_progress_label("".into());
-            window.set_epg_progress(0.0);
-            window.set_epg_progress_step(0.0);
-            window.set_epg_programs([].as_slice().into());
-            window.set_details_open(false);
-            window.set_details_id("".into());
-            window.set_details_kind("".into());
-            window.set_details_title("".into());
-            window.set_details_text("".into());
-            window.set_track_selector_open(false);
-            window.set_delete_profile_confirm_open(false);
-            window.set_remove_transfer_confirm_open(false);
-            window.set_search_query("".into());
-            window.set_search_filter("All".into());
-            window.set_search_coverage("Search the cached catalog.".into());
-            window.set_catalog_filter("".into());
-            window.set_catalog_sort_index(0);
-            window.set_catalog_scroll_y(0.0);
-            window.set_autoplay_next(false);
-            window.set_artwork_preview(slint::Image::default());
-            window.set_artwork_preview_title("".into());
+            session_view::reset(window);
         })
     };
 
@@ -843,79 +795,6 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     let home_artwork_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let epg_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let connection_for_events = connection_ready.clone();
-    let transfers_for_events = transfers.clone();
-    std::thread::spawn(move || {
-        while let Some(event) = events_rx.blocking_recv() {
-            let (status, completed, online) = match event {
-                iptv_core::Event::Connected { account, .. } => {
-                    connection_for_events.store(true, std::sync::atomic::Ordering::Release);
-                    if let Some(transfers) = &transfers_for_events {
-                        transfers.connected(account);
-                    }
-                    ("Connected to portal.".to_owned(), true, true)
-                }
-                iptv_core::Event::ConnectFailed(error) => {
-                    connection_for_events.store(false, std::sync::atomic::Ordering::Release);
-                    if let Some(transfers) = &transfers_for_events {
-                        transfers.disconnected();
-                    }
-                    (format!("Offline — cached library available: {error}"), true, false)
-                }
-                iptv_core::Event::Error(error) => (error, false, false),
-                iptv_core::Event::Details(details) => (details, false, false),
-            };
-            let scope = profile_scope::Scope::capture();
-            let weak = weak.clone();
-            scope.post(move || {
-                if let Some(window) = weak.upgrade() {
-                    if completed {
-                        window.set_connection_pending(false);
-                        window.set_connection_label(if online { "Online".into() } else { "Offline".into() });
-                        if online && matches!(window.get_active_screen().as_str(), "Live TV" | "Movies" | "TV Series" | "Categories") {
-                            window.invoke_navigate(window.get_active_screen());
-                        }
-                    }
-                    window.set_status(status.into());
-                }
-            });
-        }
-    });
-    let profile_list_account = active_account.clone();
-    let profile_list_store = store.clone();
-    let profile_list_window = window.as_weak();
-    window.on_load_profiles(move || {
-        let Some(account) = profile_list_account.lock().ok().and_then(|value| value.clone()) else {
-            if let Some(window) = profile_list_window.upgrade() {
-                window.set_status("Configure a portal to manage its profiles.".into());
-            }
-            return;
-        };
-        let Some(store) = profile_list_store.clone() else { return; };
-        let weak = profile_list_window.clone();
-        let scope = profile_scope::Scope::capture();
-        std::thread::spawn(move || {
-            let result = tokio::runtime::Runtime::new()
-                .map_err(|error| error.to_string())
-                .and_then(|runtime| runtime.block_on(
-                    store.run(move |db| db.profiles(&account).map_err(|error| error.to_string()))
-                ));
-            scope.post(move || {
-                if let Some(window) = weak.upgrade() {
-                    match result {
-                        Ok(profiles) => {
-                            let rows = profiles.into_iter().map(|profile| ProfileRow {
-                                id: profile.id.to_string().into(),
-                                title: profile.name.into(),
-                            }).collect::<Vec<_>>();
-                            window.set_profiles(rows.as_slice().into());
-                        }
-                        Err(error) => window.set_status(format!("Could not load profiles: {error}").into()),
-                    }
-                }
-            });
-        });
-    });
     let weak = window.as_weak();
     let nav_portal = portal.clone();
     let nav_account = active_account.clone();
@@ -927,8 +806,21 @@ fn main() -> Result<(), slint::PlatformError> {
     let nav_artwork = artwork_cache.clone();
     let nav_settings = portal_path.clone();
     let nav_home_generation = home_artwork_generation.clone();
+    let nav_item_generation = item_generation.clone();
+    let nav_visible_rows = visible_rows.clone();
+    let nav_selected_category = selected_catalog_category.clone();
     window.on_navigate(move |page| {
         if let Some(window) = weak.upgrade() {
+            let previous = window.get_active_screen();
+            if previous != page && matches!(page.as_str(), "Live TV" | "Movies" | "TV Series" | "Categories") {
+                nav_item_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                if let Ok(mut rows) = nav_visible_rows.lock() { rows.clear(); }
+                if let Ok(mut category) = nav_selected_category.lock() { category.clear(); }
+                window.set_live_categories([].as_slice().into());
+                set_catalog_rows(&window, Vec::new());
+                window.set_catalog_scroll_y(0.0);
+                window.set_catalog_filter("".into());
+            }
             window.set_active_screen(page.clone());
         }
         if page == "Settings" {
@@ -1664,377 +1556,21 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         });
     });
-    let settings_path = portal_path.clone();
-    let editor = window.as_weak();
-    window.on_configure_portal(move || {
-        if editor.upgrade().is_some_and(|window| window.get_connection_pending() || window.get_profile_busy()) { return; }
-        let settings = match iptv_core::portal_settings::PortalSettings::load(&settings_path) {
-            Ok(Some(settings)) => settings,
-            Ok(None) => iptv_core::portal_settings::PortalSettings::default(),
-            Err(error) => {
-                if let Some(window) = editor.upgrade() {
-                    window.set_status(format!("Could not load portal settings: {error}").into());
-                }
-                return;
-            }
-        };
-        if let Some(window) = editor.upgrade() {
-            window.set_portal_endpoint(settings.endpoint.into());
-            window.set_portal_mac(settings.mac.into());
-            window.set_portal_profile(if settings.profile.is_empty() {
-                "Default".into()
-            } else {
-                settings.profile.into()
-            });
-            window.set_portal_serial(settings.serial.into());
-            window.set_portal_device_id(settings.device_id.into());
-            window.set_portal_device_id2(settings.device_id2.into());
-            window.set_portal_editor_open(true);
-        }
-    });
-    let save_path = portal_path.clone();
-    let save_window = window.as_weak();
-    window.on_save_portal(
-        move |endpoint, mac, profile, serial, device_id, device_id2| {
-            if save_window.upgrade().is_some_and(|window| window.get_connection_pending() || window.get_profile_busy()) { return; }
-            let mut settings = match iptv_core::portal_settings::PortalSettings::load(&save_path) {
-                Ok(Some(settings)) => settings,
-                Ok(None) => iptv_core::portal_settings::PortalSettings::default(),
-                Err(error) => {
-                    if let Some(window) = save_window.upgrade() {
-                        window.set_status(
-                            format!("Could not load existing settings: {error}").into(),
-                        );
-                    }
-                    return;
-                }
-            };
-            settings.endpoint = endpoint.to_string();
-            settings.mac = mac.to_string();
-            settings.profile = profile.to_string();
-            settings.serial = serial.to_string();
-            settings.device_id = device_id.to_string();
-            settings.device_id2 = device_id2.to_string();
-            if let Err(error) = settings.config().map_err(|error| error.to_string()).and_then(|config| config.portal_endpoint().map_err(|error| error.to_string())) {
-                if let Some(window) = save_window.upgrade() {
-                    window.set_status(format!("Invalid portal settings: {error}").into());
-                }
-                return;
-            }
-            match settings.save(&save_path) {
-                Ok(()) => {
-                    if let Some(window) = save_window.upgrade() {
-                        window.set_portal_editor_open(false);
-                        window.invoke_connect_portal();
-                    }
-                }
-                Err(error) => {
-                    if let Some(window) = save_window.upgrade() {
-                        window
-                            .set_status(format!("Could not save portal settings: {error}").into());
-                    }
-                }
-            }
+    session_controller::install(
+        &window,
+        session_controller::Context {
+            portal_path: portal_path.clone(),
+            store: store.clone(),
+            portal: portal.clone(),
+            player: player.clone(),
+            active_account: active_account.clone(),
+            active_profile: active_profile.clone(),
+            connection_ready: connection_ready.clone(),
+            transfers: transfers.clone(),
+            reset_scope: reset_scope.clone(),
         },
+        events_rx,
     );
-    let create_profile_store = store.clone();
-    let create_profile_account = active_account.clone();
-    let create_profile_window = window.as_weak();
-    window.on_create_profile(move |name| {
-        if create_profile_window.upgrade().is_none_or(|window| window.get_connection_pending() || window.get_profile_busy()) { return; }
-        if name.trim().is_empty() {
-            if let Some(window) = create_profile_window.upgrade() {
-                window.set_status("Profile name cannot be empty.".into());
-            }
-            return;
-        }
-        let Some(account) = create_profile_account
-            .lock()
-            .ok()
-            .and_then(|value| value.clone())
-        else {
-            return;
-        };
-        let Some(store) = create_profile_store.clone() else {
-            return;
-        };
-        let name = name.trim().to_owned();
-        let weak = create_profile_window.clone();
-        if let Some(window) = create_profile_window.upgrade() { window.set_profile_busy(true); }
-        let scope = profile_scope::Scope::capture();
-        std::thread::spawn(move || {
-            let result = tokio::runtime::Runtime::new()
-                .map_err(|e| e.to_string())
-                .and_then(|runtime| {
-                    runtime.block_on(
-                        store.run(move |db| db.profile(&account, &name).map_err(|e| e.to_string())),
-                    )
-                });
-            match result {
-                Ok(_) => {
-                    scope.post(move || {
-                        if let Some(window) = weak.upgrade() {
-                        window.set_profile_busy(false);
-                            window.set_profile_name("".into());
-                            window.invoke_navigate("Profiles".into());
-                            window.set_status("Profile created.".into());
-                        }
-                    });
-                }
-                Err(error) => {
-                    scope.post(move || {
-                        if let Some(window) = weak.upgrade() {
-                        window.set_profile_busy(false);
-                            window.set_status(format!("Could not create profile: {error}").into());
-                        }
-                    });
-                }
-            }
-        });
-    });
-    let switch_path = portal_path.clone();
-    let switch_window = window.as_weak();
-    let player_for_switch = player.clone();
-    let switch_account_state = active_account.clone();
-    let switch_profile_state = active_profile.clone();
-    let reset_for_switch = reset_scope.clone();
-    window.on_switch_profile(move |id, name| {
-        let Some(window) = switch_window.upgrade() else { return; };
-        if window.get_connection_pending() || window.get_profile_busy() { return; }
-        let Ok(profile) = id.parse::<i64>() else { return; };
-        if switch_profile_state.lock().ok().and_then(|value| *value) == Some(profile) {
-            window.set_profile_selector_open(false);
-            window.invoke_navigate("Home".into());
-            return;
-        }
-        // Only accept a row from the currently displayed account's profile list.
-        if !window.get_profiles().iter().any(|row| row.id == id && row.title == name) {
-            return;
-        }
-        let result = (|| {
-            let mut settings = iptv_core::portal_settings::PortalSettings::load(&switch_path)?
-                .ok_or("Portal settings are missing.")?;
-            let config = settings.config().map_err(|error| error.to_string())?;
-            let endpoint = config.portal_endpoint().map_err(|error| error.to_string())?;
-            let account = iptv_library::portal_account_key(endpoint.as_str(), &config.mac);
-            if switch_account_state.lock().ok().and_then(|value| value.clone()) != Some(account) {
-                return Err("Connect to the saved portal before switching profiles.".into());
-            }
-            settings.profile = name.to_string();
-            settings.save(&switch_path)
-        })();
-        if let Err(error) = result {
-            window.set_status(format!("Could not switch profile: {error}").into());
-            return;
-        }
-        if let Some(player) = &player_for_switch { player.stop(); }
-        reset_for_switch(&window);
-        if let Ok(mut current) = switch_profile_state.lock() { *current = Some(profile); }
-        window.set_active_profile_name(name);
-        window.set_active_profile_id(profile.to_string().into());
-        window.set_status("Profile switched.".into());
-        // The portal connection belongs to the account, not the local profile.
-        // Keep it (or the offline state) and reload the new profile immediately.
-        window.invoke_navigate("Home".into());
-    });
-    let rename_store = store.clone();
-    let rename_account = active_account.clone();
-    let rename_active = active_profile.clone();
-    let rename_path = portal_path.clone();
-    let rename_window = window.as_weak();
-    window.on_rename_profile(move |id, name| {
-        if rename_window.upgrade().is_none_or(|window| window.get_connection_pending() || window.get_profile_busy()) { return; }
-        let Some(account) = rename_account.lock().ok().and_then(|value| value.clone()) else {
-            return;
-        };
-        let Ok(id) = id.parse::<i64>() else { return };
-        if name.trim().is_empty() {
-            if let Some(window) = rename_window.upgrade() {
-                window.set_status("Profile name cannot be empty.".into());
-            }
-            return;
-        }
-        let Some(store) = rename_store.clone() else {
-            return;
-        };
-        let persist_active = rename_active.lock().ok().and_then(|value| *value) == Some(id);
-        let name = name.trim().to_owned();
-        let persisted_name = name.clone();
-        let path = rename_path.clone();
-        let weak = rename_window.clone();
-        if let Some(window) = rename_window.upgrade() { window.set_profile_busy(true); }
-        let scope = profile_scope::Scope::capture();
-        std::thread::spawn(move || {
-            let renamed = tokio::runtime::Runtime::new()
-                .map_err(|e| e.to_string())
-                .and_then(|runtime| {
-                    runtime.block_on(store.run(move |db| {
-                        db.rename_profile(&account, id, &name)
-                            .map_err(|e| e.to_string())
-                    }))
-                });
-            let result = if renamed.is_ok() && persist_active {
-                match iptv_core::portal_settings::PortalSettings::load(&path) {
-                    Ok(Some(mut settings)) => {
-                        settings.profile = persisted_name.clone();
-                        settings.save(&path)
-                    }
-                    Ok(None) => Err("Portal settings are missing after profile rename".into()),
-                    Err(error) => Err(error),
-                }
-            } else {
-                renamed
-            };
-            scope.post(move || {
-                if let Some(window) = weak.upgrade() {
-                        window.set_profile_busy(false);
-                    match result {
-                        Ok(()) => {
-                            if persist_active {
-                                window.set_active_profile_name(persisted_name.into());
-                            }
-                            window.set_profile_name("".into());
-                            window.invoke_navigate("Profiles".into());
-                            window.set_status("Profile renamed.".into());
-                        }
-                        Err(error) => {
-                            window.set_status(format!("Could not rename profile: {error}").into())
-                        }
-                    }
-                }
-            });
-        });
-    });
-    let confirm_delete_window = window.as_weak();
-    window.on_confirm_delete_profile(move |id| {
-        if let Some(window) = confirm_delete_window.upgrade() {
-            window.set_delete_profile_id(id);
-            window.set_delete_profile_confirm_open(true);
-        }
-    });
-    let delete_store = store.clone();
-    let delete_account = active_account.clone();
-    let delete_active = active_profile.clone();
-    let delete_window = window.as_weak();
-    window.on_delete_profile(move |id| {
-        if delete_window.upgrade().is_none_or(|window| window.get_connection_pending() || window.get_profile_busy()) { return; }
-        let Some(account) = delete_account.lock().ok().and_then(|value| value.clone()) else {
-            return;
-        };
-        let Some(active) = delete_active.lock().ok().and_then(|value| *value) else {
-            return;
-        };
-        let Ok(id) = id.parse::<i64>() else { return };
-        let Some(store) = delete_store.clone() else {
-            return;
-        };
-        let weak = delete_window.clone();
-        if let Some(window) = delete_window.upgrade() { window.set_profile_busy(true); }
-        let scope = profile_scope::Scope::capture();
-        std::thread::spawn(move || {
-            let result = tokio::runtime::Runtime::new()
-                .map_err(|e| e.to_string())
-                .and_then(|runtime| {
-                    runtime.block_on(store.run(move |db| {
-                        db.delete_profile(&account, id, active)
-                            .map_err(|e| e.to_string())
-                    }))
-                });
-            scope.post(move || {
-                if let Some(window) = weak.upgrade() {
-                        window.set_profile_busy(false);
-                    match result {
-                        Ok(()) => {
-                            window.invoke_navigate("Profiles".into());
-                            window.set_status("Profile deleted.".into());
-                        }
-                        Err(error) => {
-                            window.set_status(format!("Could not delete profile: {error}").into())
-                        }
-                    }
-                }
-            });
-        });
-    });
-    let path = portal_path.clone();
-    let status = window.as_weak();
-    let store_for_connect = store.clone();
-    let portal_for_connect = portal.clone();
-    let player_for_connect = player.clone();
-    let account_for_connect = active_account.clone();
-    let profile_for_connect = active_profile.clone();
-    let connection_for_connect = connection_ready.clone();
-    let transfers_for_connect = transfers.clone();
-    let reset_for_connect = reset_scope.clone();
-    window.on_connect_portal(move || {
-        let Some(window) = status.upgrade() else { return; };
-        if window.get_connection_pending() || window.get_profile_busy() { return; }
-        let result = (|| {
-            let settings = iptv_core::portal_settings::PortalSettings::load(&path)?
-                .ok_or("Portal settings are not configured")?;
-            let config = settings.config().map_err(|error| error.to_string())?;
-            let endpoint = config.portal_endpoint().map_err(|error| error.to_string())?;
-            let account = iptv_library::portal_account_key(endpoint.as_str(), &config.mac);
-            let profile_name = if settings.profile.trim().is_empty() {
-                "Default".to_owned()
-            } else {
-                settings.profile.trim().to_owned()
-            };
-            let account_label = endpoint.host_str().unwrap_or("Portal").to_owned();
-            let store = store_for_connect.clone().ok_or("Library unavailable")?;
-            Ok::<_, String>((config, account, account_label, profile_name, store))
-        })();
-        let (config, account, account_label, profile_name, store) = match result {
-            Ok(result) => result,
-            Err(error) => { window.set_status(error.into()); return; }
-        };
-        if let Some(player) = &player_for_connect { player.stop(); }
-        connection_for_connect.store(false, std::sync::atomic::Ordering::Release);
-        if let Some(transfers) = &transfers_for_connect { transfers.disconnected(); }
-        reset_for_connect(&window);
-        if let Ok(mut current) = account_for_connect.lock() { *current = None; }
-        if let Ok(mut current) = profile_for_connect.lock() { *current = None; }
-        window.set_active_profile_id("".into());
-        window.set_active_profile_name(profile_name.clone().into());
-        window.set_account_label(account_label.into());
-        window.set_connection_pending(true);
-        window.set_connection_label("Connecting…".into());
-        window.set_status("Opening cached profile…".into());
-        let portal = portal_for_connect.clone();
-        let weak = status.clone();
-        let account_state = account_for_connect.clone();
-        let profile_state = profile_for_connect.clone();
-        let scope = profile_scope::Scope::capture();
-        std::thread::spawn(move || {
-            let account_for_profile = account.clone();
-            let result = tokio::runtime::Runtime::new()
-                .map_err(|error| error.to_string())
-                .and_then(|runtime| runtime.block_on(
-                    store.run(move |db| db.profile(&account_for_profile, &profile_name))
-                ));
-            scope.post(move || {
-                let Some(window) = weak.upgrade() else { return; };
-                match result {
-                    Ok(profile) => {
-                        if let Ok(mut current) = account_state.lock() { *current = Some(account.clone()); }
-                        if let Ok(mut current) = profile_state.lock() { *current = Some(profile); }
-                        window.set_active_profile_id(profile.to_string().into());
-                        window.invoke_navigate(window.get_active_screen());
-                        if portal.send(iptv_core::Command::Connect { config, account, profile }).is_err() {
-                            window.set_connection_pending(false);
-                            window.set_connection_label("Offline".into());
-                            window.set_status("Portal worker is unavailable; cached library available.".into());
-                        }
-                    }
-                    Err(error) => {
-                        window.set_connection_pending(false);
-                        window.set_connection_label("Offline".into());
-                        window.set_status(error.into());
-                    }
-                }
-            });
-        });
-    });
     let portal_for_items = portal.clone();
     let account_for_items = active_account.clone();
     let profile_for_items = active_profile.clone();
@@ -3720,9 +3256,7 @@ fn main() -> Result<(), slint::PlatformError> {
         );
     }
     let run_result = window.run();
-    if let Err(error) = layout_preferences::save(&layout_path, window.get_sidebar_collapsed()) {
-        eprintln!("Could not save Slint layout preferences: {error}");
-    }
+    layout_timer.stop();
     profile_scope::Scope::invalidate();
     auto_connect_timer.stop();
     epg_progress_timer.stop();

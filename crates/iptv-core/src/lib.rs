@@ -96,6 +96,7 @@ pub enum Command {
         force: bool,
         reply: Reply<iptv_library::Guide>,
     },
+    Disconnect,
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -545,6 +546,11 @@ pub fn worker_with_store(
                 }
                 Command::Finish(mut session, position) => {
                     finish_playback(Some(&mut session.portal), &session.playback, position).await;
+                    continue;
+                }
+                Command::Disconnect => {
+                    portal = None;
+                    active_account = None;
                     continue;
                 }
                 Command::Shutdown(reply) => {

@@ -16,6 +16,7 @@ This project is a Stalker IPTV client. The Rust workspace contains a UI-independ
 | `crates/iptv-library/` | SQLite schema, migrations, and library queries |
 | `crates/iptv-core/` | Shared application services and typed commands and events |
 | `apps/desktop/` | GTK interface and GStreamer playback |
+| `apps/desktop-slint/` | Slint production desktop in progress; session controller, scoped models and video adapter |
 | `src/stalker_tui/` and `tests/` | Python/Textual client and its unit tests |
 
 Start with targeted searches and read the docs relevant to the change. Keep protocol and library logic UI-independent. Use the shared core interfaces for frontend behavior and keep GTK and GStreamer in the desktop app. Preserve existing user data across schema migrations. Use fixtures with redacted secrets and identifiers, and use authorized portal accounts for live verification.

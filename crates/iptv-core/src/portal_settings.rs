@@ -1,3 +1,6 @@
+mod accounts;
+pub use accounts::{PortalAccounts, SavedPortal};
+
 use iptv_providers::stalker::{ClientOptions, Config, Device, API_USER_AGENT};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -112,6 +115,9 @@ pub struct PortalSettings {
     pub hw_version_2: String,
     pub adid: String,
     pub profile: String,
+    /// Stable local profile selection; legacy GTK settings omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<i64>,
     pub mag520: bool,
     #[serde(default)]
     pub timezone: Option<String>,
@@ -152,6 +158,10 @@ impl PortalSettings {
     /// Save settings using the desktop keyring when available. Existing keyring
     /// references are never replaced by plaintext when keyring writes fail.
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        self.save_with_keyring_required(path, false)
+    }
+
+    fn save_with_keyring_required(&self, path: &Path, require_keyring: bool) -> Result<(), String> {
         let data = serde_json::to_vec(self).map_err(|error| error.to_string())?;
         let previous = fs::read(path)
             .ok()
@@ -172,7 +182,7 @@ impl PortalSettings {
             }
             return Ok(());
         }
-        if previous.is_some() {
+        if require_keyring || previous.is_some() {
             return Err("Could not update portal settings in the desktop keyring".into());
         }
         write_private_file(path, &data).map_err(|error| error.to_string())
