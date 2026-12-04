@@ -43,6 +43,18 @@ impl Library {
         tx.execute("DELETE FROM profiles WHERE id=?1",[id])?;
         tx.commit()
     }
+    /// Resume progress is known only when a positive playback duration was saved.
+    pub fn resume_progress(&self, profile: i64, kind: &str, id: &str) -> Result<Option<f32>> {
+        self.db.query_row(
+            "SELECT position, duration FROM watch WHERE profile=?1 AND kind=?2 AND id=?3 AND duration>0",
+            params![profile, kind, id],
+            |row| {
+                let position: i64 = row.get(0)?;
+                let duration: i64 = row.get(1)?;
+                Ok((position as f32 / duration as f32).clamp(0.0, 1.0))
+            },
+        ).optional()
+    }
     pub fn preference(&self,profile:i64,key:&str)->Result<Option<String>> {
         self.db.query_row("SELECT value FROM profile_preferences WHERE profile=?1 AND key=?2",params![profile,key],|r|r.get(0)).optional()
     }
@@ -217,6 +229,8 @@ mod tests {
         db.checkpoint_session(short,15,100,15,false,true).unwrap();
         assert!(db.personal_items(a,PersonalView::Recent,20).unwrap().is_empty());
         assert_eq!(db.personal_items(a,PersonalView::Resume,20).unwrap()[0].entry.position,15);
+        assert_eq!(db.resume_progress(a, "movie", "m").unwrap(), Some(0.15));
+        assert_eq!(db.resume_progress(b, "movie", "m").unwrap(), None);
         let session=db.begin_session(a,"movie","m","Movie").unwrap();
         db.checkpoint_session(session,55,100,40,false,false).unwrap();
         assert_eq!(db.personal_items(a,PersonalView::Recent,20).unwrap().len(),1);

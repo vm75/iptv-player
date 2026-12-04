@@ -435,14 +435,23 @@ fn load_home(
                             20,
                         )
                         .map_err(|error| error.to_string())?;
-                    entries.extend(
-                        db.personal_items(
-                            profile,
-                            iptv_library::PersonalView::ContinueSeries,
-                            20,
-                        )
-                        .map_err(|error| error.to_string())?,
-                    );
+                    let series = db.personal_items(
+                        profile,
+                        iptv_library::PersonalView::ContinueSeries,
+                        20,
+                    ).map_err(|error| error.to_string())?;
+                    for parent in series {
+                        if let Some(mut episode) = db.next_episode(profile, &parent.entry.item.id)
+                            .map_err(|error| error.to_string())? {
+                            if entries.iter().any(|item| item.entry.item.kind == episode.entry.item.kind &&
+                                item.entry.item.id == episode.entry.item.id) {
+                                continue;
+                            }
+                            episode.last_played = parent.last_played;
+                            episode.entry.item.title = parent.entry.item.title;
+                            entries.push(episode);
+                        }
+                    }
                     entries.sort_by_key(|item| std::cmp::Reverse(item.last_played));
                     entries.truncate(20);
                     Ok::<_, String>(
@@ -466,7 +475,9 @@ fn load_home(
                                             Some(item.entry.item.raw.clone()),
                                         )
                                     };
-                                (item, artwork_kind, artwork_id, raw)
+                                let progress = db.resume_progress(profile, &item.entry.item.kind, &item.entry.item.id)
+                                    .ok().flatten();
+                                (item, artwork_kind, artwork_id, raw, progress)
                             })
                             .collect::<Vec<_>>(),
                     )
@@ -478,7 +489,7 @@ fn load_home(
                 let rows = entries
                     .into_iter()
                     .enumerate()
-                    .map(|(index, (item, artwork_kind, artwork_id, raw))| {
+                    .map(|(index, (item, artwork_kind, artwork_id, raw, fraction))| {
                         let episode_label =
                             item.episode.as_ref().map(|(_, _, _, number)| {
                                 number
@@ -505,6 +516,7 @@ fn load_home(
                             subtitle,
                             artwork_kind,
                             artwork_id,
+                            fraction,
                         )
                     })
                     .collect::<Vec<_>>();
@@ -532,12 +544,15 @@ fn load_home(
                                     subtitle,
                                     artwork_kind,
                                     artwork_id,
+                                    fraction,
                                 )| {
                                     HomeRow {
                                         id: id.into(),
                                         kind: kind.into(),
                                         title: title.into(),
                                         subtitle: subtitle.into(),
+                                        progress: fraction.unwrap_or(0.0),
+                                        progress_known: fraction.is_some(),
                                         artwork_kind: artwork_kind.into(),
                                         artwork_id: artwork_id.into(),
                                         artwork: slint::Image::default(),
@@ -818,6 +833,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 if let Ok(mut rows) = nav_visible_rows.lock() { rows.clear(); }
                 if let Ok(mut filter) = nav_catalog_filter.lock() { filter.clear(); }
                 if let Ok(mut category) = nav_selected_category.lock() { category.clear(); }
+                window.set_active_category_id("".into());
                 window.set_live_categories([].as_slice().into());
                 set_catalog_rows(&window, Vec::new());
                 window.set_catalog_scroll_y(0.0);

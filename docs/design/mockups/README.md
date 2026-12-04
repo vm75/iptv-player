@@ -4,7 +4,7 @@ The user approved the minimal Home and Live TV designs individually and the two 
 
 ## Reference images
 
-The original PNGs were recovered from the design review and prepared in a repository-relative archive, `m7-approved-mockups.zip`. Binary image import is pending because the available repository connection cannot directly transfer the original generated files. Extract the archive at the repository root, then stage and commit the four PNGs.
+The original PNGs were recovered from the design review and prepared in a repository-relative archive, `m7-approved-mockups.zip`. The four images are present in the repository under `docs/design/mockups/docs/design/mockups/` (the original import retained an extra directory prefix). The individual Home and Live TV images were reopened for the M7.1 visual pass.
 
 | File in this directory | Resolution | Scope |
 | --- | --- | --- |

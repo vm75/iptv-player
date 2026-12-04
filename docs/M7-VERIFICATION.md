@@ -85,6 +85,14 @@ The user confirmed that `LIBGL_ALWAYS_SOFTWARE=1 cargo run --locked -p iptv-desk
 
 The user's local screenshot showed oversized/clipped Live TV content and stretched sidebar/category rows at a high display scale. The shell now bounds the sidebar and main viewport separately, uses fixed navigation row heights and elided labels, selects Fluent dark widgets, and switches Live TV between browsing and player/guide panes on narrow logical windows. Wide windows keep the three-pane arrangement. Playback and catalog behavior are unchanged. Recheck at the actual WSLg display scale; no local rendering was available when this fix was authored.
 
+### M7.1 visual foundation
+
+The approved individual Home and Live TV PNGs were inspected. Slint remains the frontend; no renderer or framework replacement is required to express these layouts. Production components now share a dark theme and custom keyboard/pointer-accessible controls. Navigation uses original line icons, a bottom connection badge, and an icon rail on narrow logical windows. Home renders only real Continue Watching items as an adaptive portrait-artwork grid; progress is obtained from saved playback duration and omitted if unknown. Live TV uses compact category and channel rows, selection states and a separate player/guide pane, with a narrow-window browse/player toggle.
+
+The target is the reference composition, not reproduction of illustrative mockup artwork or fabricated category counts. Existing playback and account data remain authoritative. The source changes are not a rendered acceptance result.
+
+Test logical window sizes 640×360, 800×450, 1024×600, 1280×720, 1600×900 and 1920×1080, including normal/150%/200% display scale where available. Check sidebar scrolling, focus/Enter activation, profile selection, Home grid wrapping, artwork aspect ratio, resume progress, channel selection, favorite/record actions, and player/guide visibility. Test using actual authorized catalog data, plus an empty profile. Verify the Home and Live screenshots against the approved reference files. For diagnosing WSLg scaling only, an explicit `SLINT_SCALE_FACTOR=1` run can be compared with the native scale; do not force global 1× scaling in production.
+
 ### Local M7.1 verification (required before acceptance)
 
 Run the backend and workspace checks; no new Cargo dependencies or lockfile changes are required.

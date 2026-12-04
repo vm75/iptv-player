@@ -73,3 +73,7 @@ cargo test --locked -p iptv-desktop plays_saved_episode_from_downloads_with_port
 ```
 
 The loopback fixture uses FFmpeg and FFprobe. The GTK test needs a display and GStreamer video plugins. For desktop verification with an authorized portal, queue a movie and an episode, then record and save a live channel while a download runs. Restart while a download is pending and check that the queue continues after reconnecting. With the portal offline, reopen the app and play all three saved files. Seek in the movie or episode, stop, and reopen it to verify resume. Remove a saved file and check that it disappears from the queue and disk.
+
+### Slint visual layout
+
+The production Slint frontend uses logical window dimensions, a compact icon rail on narrow windows, a responsive Continue Watching grid, and a browse/player toggle when Live TV cannot fit three panes. Display scaling is managed by Slint and the platform. For diagnosing high-DPI behavior, compare the normal launch with `SLINT_SCALE_FACTOR=1 LIBGL_ALWAYS_SOFTWARE=1 cargo run --locked -p iptv-desktop-slint`; the scale override is diagnostic only. See [M7 verification](M7-VERIFICATION.md) for the screen-size acceptance matrix.

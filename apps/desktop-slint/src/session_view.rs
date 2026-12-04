@@ -6,6 +6,7 @@ pub(super) fn reset(window: &AppWindow) {
     window.set_active_screen("Home".into());
     window.set_profile_selector_open(false);
     window.set_live_player_expanded(false);
+    window.set_active_category_id("".into());
     window.set_portal_editor_open(false);
     window.set_portal_endpoint("".into());
     window.set_portal_mac("".into());
