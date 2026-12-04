@@ -848,6 +848,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 set_catalog_rows(&window, Vec::new());
                 window.set_catalog_scroll_y(0.0);
                 window.set_catalog_filter("".into());
+                if page == "Live TV" {
+                    window.set_live_player_expanded(window.get_playback_kind() == "live");
+                }
             }
             window.set_active_screen(page.clone());
         }
@@ -2145,6 +2148,23 @@ fn main() -> Result<(), slint::PlatformError> {
     let select_epg_window = epg_window.clone();
     let select_epg_generation = epg_generation.clone();
     window.on_select_live_channel(move |channel| {
+        if channel.is_empty() {
+            select_epg_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            if let Some(window) = select_epg_window.upgrade() {
+                window.set_selected_channel_id("".into());
+                window.set_epg_state("Select a channel to load its guide.".into());
+                window.set_epg_current_title("".into());
+                window.set_epg_next_title("".into());
+                window.set_epg_progress(0.0);
+                window.set_epg_progress_step(0.0);
+                window.set_epg_progress_label("".into());
+                window.set_epg_programs([].as_slice().into());
+            }
+            return;
+        }
+        if let Some(window) = select_epg_window.upgrade() {
+            window.set_selected_channel_id(channel.clone());
+        }
         let Some(account) = select_epg_account
             .lock()
             .ok()
@@ -2299,7 +2319,9 @@ fn main() -> Result<(), slint::PlatformError> {
             .lock()
             .map(|kind| *kind)
             .unwrap_or(iptv_providers::stalker::Kind::Live);
-        if kind == iptv_providers::stalker::Kind::Live {
+        if kind == iptv_providers::stalker::Kind::Live
+            && category_epg_window.upgrade().is_some_and(|window| window.get_playback_kind() != "live")
+        {
             category_epg_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             if let Some(window) = category_epg_window.upgrade() {
                 window.set_selected_channel_id("".into());
