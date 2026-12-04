@@ -1,3 +1,3 @@
 [workspace]
-members = ["crates/iptv-providers"]
+members = ["crates/iptv-providers", "crates/iptv-library"]
 resolver = "2"

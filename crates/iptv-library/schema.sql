@@ -1,0 +1,12 @@
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS profiles(id INTEGER PRIMARY KEY, account TEXT NOT NULL,name TEXT NOT NULL,UNIQUE(account,name));
+CREATE TABLE IF NOT EXISTS categories(account TEXT,kind TEXT,id TEXT,name TEXT NOT NULL,PRIMARY KEY(account,kind,id));
+CREATE TABLE IF NOT EXISTS media(account TEXT,kind TEXT,id TEXT,parent TEXT,title TEXT NOT NULL,raw TEXT NOT NULL,added INTEGER,first_seen INTEGER NOT NULL DEFAULT (unixepoch()),PRIMARY KEY(account,kind,id));
+CREATE TABLE IF NOT EXISTS membership(account TEXT,kind TEXT,id TEXT,category TEXT,PRIMARY KEY(account,kind,id,category),FOREIGN KEY(account,kind,id) REFERENCES media(account,kind,id),FOREIGN KEY(account,kind,category) REFERENCES categories(account,kind,id));
+CREATE INDEX IF NOT EXISTS membership_category ON membership(account,kind,category);
+CREATE TABLE IF NOT EXISTS sync_state(account TEXT,kind TEXT,category TEXT,complete INTEGER,updated INTEGER,PRIMARY KEY(account,kind,category));
+CREATE TABLE IF NOT EXISTS exclusions(profile INTEGER REFERENCES profiles(id),kind TEXT,category TEXT,PRIMARY KEY(profile,kind,category));
+CREATE TABLE IF NOT EXISTS favorites(profile INTEGER REFERENCES profiles(id),kind TEXT,id TEXT,PRIMARY KEY(profile,kind,id));
+CREATE TABLE IF NOT EXISTS watch(profile INTEGER REFERENCES profiles(id),kind TEXT,id TEXT,position INTEGER NOT NULL,duration INTEGER NOT NULL,watched INTEGER NOT NULL,last_played INTEGER,PRIMARY KEY(profile,kind,id));
+CREATE TABLE IF NOT EXISTS collections(id INTEGER PRIMARY KEY,profile INTEGER REFERENCES profiles(id),name TEXT NOT NULL,UNIQUE(profile,name));
+CREATE TABLE IF NOT EXISTS collection_items(collection INTEGER REFERENCES collections(id),kind TEXT,id TEXT,PRIMARY KEY(collection,kind,id));
