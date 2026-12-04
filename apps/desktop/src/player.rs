@@ -16,7 +16,7 @@ struct Session {
     selection: Selection,
     link: Playback,
     started: Instant,
-    history_id: Rc<Cell<Option<i64>>>,
+    history_id: std::sync::Arc<std::sync::atomic::AtomicI64>,
     played: Duration,
     playing_since: Option<Instant>,
     retried: bool,
@@ -175,15 +175,13 @@ impl Player {
         let resume = (!selection.is_live() && entry.position > 0 && !entry.watched)
             .then(|| gst::ClockTime::from_seconds(entry.position as u64));
         self.info.set_text(&entry.item.title);
-        let history_id=Rc::new(Cell::new(None));
+        let history_id=std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
         // Allocate a session lazily on the GTK thread via the serialized DB worker.
         let history=history_id.clone();
         let store=self.store.clone();
         let (kind,id,title)=(entry.item.kind.clone(),entry.item.id.clone(),entry.item.title.clone());
-        let (reply,response)=oneshot::channel();
-        let _=store.post(move |db| {let _=reply.send(db.begin_session(profile,&kind,&id,&title));});
-        glib::MainContext::default().spawn_local(async move {
-            if let Ok(Ok(id))=response.await {history.set(Some(id));}
+        let _=store.post(move |db| {
+            if let Ok(id)=db.begin_session(profile,&kind,&id,&title){history.store(id,std::sync::atomic::Ordering::Relaxed);}
         });
         self.active.replace(Some(Session {
             profile,
@@ -309,10 +307,13 @@ impl Player {
         let position=pipeline.query_position::<gst::ClockTime>().map(|t|t.seconds());
         let duration=pipeline.query_duration::<gst::ClockTime>().map_or(0,|t|t.seconds());
         let played=session.played+session.playing_since.map_or(Duration::ZERO,|t|t.elapsed());
-        if let Some(history_id)=session.history_id.get(){
+        {
+            let history=session.history_id.clone();
             // Preserve a saved position if a resumed stream fails before seeking.
             let position=if session.resume.is_some(){session.selection.entry.position.max(0) as u64}else{position.unwrap_or(session.selection.entry.position.max(0) as u64)};
             let _=self.store.post(move |db|{
+                let history_id=history.load(std::sync::atomic::Ordering::Relaxed);
+                if history_id==0{return;}
                 if let Err(error)=db.checkpoint_session(history_id,position as i64,duration as i64,played.as_secs() as i64,finished,end){
                     eprintln!("Could not save playback history: {error}");
                 }
