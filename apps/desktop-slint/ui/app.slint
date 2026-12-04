@@ -403,6 +403,12 @@ export component AppWindow inherits Window {
             }
         }
         HorizontalLayout {
+        // Fill the viewport explicitly: adaptive child sizes must not feed
+        // back into the Window's implicit layout constraints.
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
         spacing: 0px;
         Sidebar {
             width: root.sidebar-collapsed ? 112px : (root.width < 1000px ? 184px : 216px);
