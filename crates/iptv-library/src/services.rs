@@ -233,3 +233,51 @@ impl Library {
         Ok(Some(rows.collect::<Result<Vec<_>>>()?))
     }
 }
+
+#[cfg(test)]
+mod catalog_v2_tests {
+    use super::*;
+    fn item(id:&str,kind:&str,title:&str)->Item {
+        Item{id:id.into(),kind:kind.into(),parent:None,title:title.into(),raw:"{}".into(),added:None}
+    }
+    #[test]
+    fn global_search_and_provider_order_respect_visibility() {
+        let mut db=Library::memory().unwrap();
+        let p=db.profile("a","p").unwrap();
+        db.category("a","movie","x","X").unwrap();
+        db.category("a","movie","y","Y").unwrap();
+        db.category("a","live","z","Z").unwrap();
+        let a=item("1","movie","Alpha");
+        let b=item("2","movie","Beta");
+        db.merge_category("a","movie","x",&[b.clone(),a.clone()],true).unwrap();
+        db.merge_category("a","movie","y",&[a],true).unwrap();
+        db.merge_category("a","live","z",&[item("1","live","Alpha channel")],true).unwrap();
+        assert_eq!(db.query(p,"movie",Some("x"),"",Sort::Provider,20,0).unwrap()[0].item.id,"2");
+        db.favorite(p,"movie","1",true).unwrap();
+        assert_eq!(db.query(p,"movie",Some("x"),"",Sort::Provider,20,0).unwrap()[0].item.id,"1");
+        assert_eq!(db.search(p,"alpha",20,0).unwrap().len(),2);
+        db.exclude(p,"movie","x",true).unwrap();
+        assert_eq!(db.search(p,"alpha",20,0).unwrap().len(),2);
+        db.exclude(p,"movie","y",true).unwrap();
+        assert_eq!(db.search(p,"alpha",20,0).unwrap().len(),1);
+    }
+    #[test]
+    fn series_cache_and_metadata_survive_reopen() {
+        let path=std::env::temp_dir().join(format!("iptv-m2-{}-{}.sqlite",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        {
+            let mut db=Library::open(&path).unwrap();
+            let nodes=[SeriesNode{id:"1".into(),title:"Season 1".into(),number:Some("1".into())}];
+            db.cache_series_nodes("a","s",None,&nodes).unwrap();
+            db.cache_series_nodes("a","s",Some("1"),&[]).unwrap();
+            db.cache_metadata("a","series","s",r#"{"plot":"test"}"#).unwrap();
+        }
+        {
+            let db=Library::open(&path).unwrap();
+            assert_eq!(db.cached_series_nodes("a","s",None).unwrap().unwrap()[0].title,"Season 1");
+            assert_eq!(db.cached_series_nodes("a","s",Some("1")).unwrap(),Some(vec![]));
+            assert_eq!(db.cached_series_nodes("b","s",None).unwrap(),None);
+            assert_eq!(db.cached_metadata("a","series","s").unwrap().as_deref(),Some(r#"{"plot":"test"}"#));
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+}
