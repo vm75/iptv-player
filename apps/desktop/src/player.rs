@@ -1,5 +1,6 @@
 use crate::{Command, PortalSender, Store};
 use gst::prelude::*;
+use iptv_core::playback::{PlaybackEngine,PlaybackStatus,Track,TrackKind,validate_rate};
 use gtk::glib;
 use iptv_providers::stalker::Playback;
 use std::{
@@ -32,6 +33,11 @@ pub struct Player {
     active: RefCell<Option<Session>>,
     pending: RefCell<Option<glib::JoinHandle<()>>>,
     paused: Cell<bool>,
+    volume: Cell<f64>,
+    muted: Cell<bool>,
+    rate: Cell<f64>,
+    autoplay: Cell<bool>,
+    generation: Cell<u64>,
     buffering: Cell<bool>,
     bus: RefCell<Option<gst::bus::BusWatchGuard>>,
     timer: RefCell<Option<glib::SourceId>>,
@@ -63,6 +69,11 @@ impl Player {
             active: RefCell::default(),
             pending: RefCell::default(),
             paused: Cell::default(),
+            volume: Cell::new(1.0),
+            muted: Cell::new(false),
+            rate: Cell::new(1.0),
+            autoplay: Cell::new(false),
+            generation: Cell::new(0),
             buffering: Cell::default(),
             bus: RefCell::default(),
             timer: RefCell::default(),
@@ -170,6 +181,9 @@ impl Player {
             }
         };
         pipeline.set_property("uri", link.url.as_str());
+        pipeline.set_property("volume",self.volume.get());
+        pipeline.set_property("mute",self.muted.get());
+        self.rate.set(1.0);
         self.pipeline.replace(Some(pipeline.clone()));
         let entry = &selection.entry;
         let resume = (!selection.is_live() && entry.position > 0 && !entry.watched)
@@ -260,8 +274,10 @@ impl Player {
                 self.failed("The live stream ended.");
             }
             gst::MessageView::Eos(_) => {
+                let next=self.active.borrow().as_ref().filter(|s|self.autoplay.get()&&s.selection.episode.is_some()).map(|s|(s.profile,s.selection.clone()));
                 self.end(true);
                 self.info.set_text("Playback finished.");
+                if let Some((profile,selection))=next{self.navigate_from(profile,selection,1);}
             }
             gst::MessageView::Error(error) => {
                 // GStreamer error strings can include the signed media URL.
@@ -287,9 +303,7 @@ impl Player {
             .borrow()
             .as_ref()
             .filter(|session| {
-                session.selection.is_live()
-                    && !session.retried
-                    && session.started.elapsed() < Duration::from_secs(15)
+                !session.retried && session.started.elapsed() < Duration::from_secs(15)
             })
             .map(|session| (session.profile, session.selection.clone()));
         self.end(false);
@@ -300,6 +314,32 @@ impl Player {
         }
     }
 
+    pub fn current(&self)->Option<(i64,Selection)>{
+        self.active.borrow().as_ref().map(|s|(s.profile,s.selection.clone()))
+    }
+    pub fn set_autoplay(&self,value:bool){self.autoplay.set(value);}
+    pub fn navigate(self:&Rc<Self>,direction:i32){
+        if let Some((profile,selection))=self.current(){self.navigate_from(profile,selection,direction);}
+    }
+    fn navigate_from(self:&Rc<Self>,profile:i64,selection:Selection,direction:i32){
+        let generation=self.generation.get().wrapping_add(1);
+        self.generation.set(generation);
+        let weak=Rc::downgrade(self);
+        let store=self.store.clone();
+        glib::MainContext::default().spawn_local(async move{
+            let result=store.run(move|db|db.adjacent_media(profile,&selection.entry.item.kind,&selection.entry.item.id,selection.episode.as_ref().map(|e|e.movie.as_str()),direction)).await;
+            let Some(player)=weak.upgrade()else{return;};
+            if player.generation.get()!=generation{return;}
+            match result{
+                Ok(Some(next))=>player.play(profile,next.into()),
+                Ok(None)=>player.info.set_text("No adjacent visible channel or episode."),
+                Err(e)=>player.info.set_text(&e),
+            }
+        });
+    }
+    pub fn retry(self:&Rc<Self>){
+        if let Some((profile,selection))=self.current(){self.play(profile,selection);}
+    }
     fn checkpoint(&self, finished: bool, end: bool) -> Option<u64> {
         let active=self.active.borrow();
         let session=active.as_ref()?;
@@ -339,6 +379,7 @@ impl Player {
     }
 
     pub fn stop(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
         let pending = self.pending.take();
         if pending.is_some() || self.active.borrow().is_some() {
             self.info.set_text("Playback stopped.");
@@ -349,6 +390,101 @@ impl Player {
         self.paused.set(false);
         self.end(false);
     }
+}
+
+impl PlaybackEngine for Player {
+    fn status(&self)->PlaybackStatus{
+        let mut status=PlaybackStatus{volume:self.volume.get(),muted:self.muted.get(),rate:self.rate.get(),buffering:self.buffering.get(),..Default::default()};
+        let Some(p)=self.pipeline.borrow().clone()else{return status;};
+        status.position=p.query_position::<gst::ClockTime>().map(|v|v.seconds());
+        status.duration=p.query_duration::<gst::ClockTime>().map(|v|v.seconds());
+        let mut query=gst::query::Seeking::new(gst::Format::Time);
+        if p.query(&mut query){status.seekable=query.result().0;}
+        status.playing=p.current_state()==gst::State::Playing;
+        if let Some(bin)=p.downcast_ref::<gst::Bin>(){
+            for element in bin.iterate_recurse().into_iter().flatten(){
+                if let Some(factory)=element.factory(){
+                    let klass=factory.metadata("klass").unwrap_or("");
+                    if klass.contains("Decoder")&&klass.contains("Video"){status.video_codec=Some(factory.name().to_string());}
+                    if klass.contains("Decoder")&&klass.contains("Audio"){status.audio_codec=Some(factory.name().to_string());}
+                }
+                for pad in element.src_pads(){
+                    if let Some(caps)=pad.current_caps(){
+                        if let Some(st)=caps.structure(0){
+                            if st.name()=="video/x-raw"{
+                                if let (Ok(w),Ok(h))=(st.get::<i32>("width"),st.get::<i32>("height")){status.resolution=Some((w,h));}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        status
+    }
+    fn pause(&self,paused:bool)->Result<(),String>{
+        if self.active.borrow().is_none(){return Err("No active playback".into());}
+        self.paused.set(paused);self.update_state();Ok(())
+    }
+    fn seek(&self,seconds:u64)->Result<(),String>{
+        let status=self.status();
+        if !status.seekable{return Err("Stream is not seekable".into());}
+        let p=self.pipeline.borrow().clone().ok_or("No active playback")?;
+        let target=status.duration.map_or(seconds,|d|seconds.min(d));
+        p.seek(self.rate.get(),gst::SeekFlags::FLUSH|gst::SeekFlags::ACCURATE,gst::SeekType::Set,gst::ClockTime::from_seconds(target),gst::SeekType::None,gst::ClockTime::NONE).map_err(|_|"Seek rejected".into())
+    }
+    fn rate(&self,rate:f64)->Result<(),String>{
+        let rate=validate_rate(rate)?;
+        if self.current().is_some_and(|(_,s)|s.is_live()){return Err("Speed adjustment is disabled for live TV".into());}
+        let old=self.rate.replace(rate);
+        let result=self.seek(self.status().position.unwrap_or(0));
+        if result.is_err(){self.rate.set(old);}
+        result
+    }
+    fn volume(&self,volume:f64)->Result<(),String>{
+        if !volume.is_finite()||!(0.0..=1.0).contains(&volume){return Err("Volume must be 0–100%".into());}
+        self.volume.set(volume);
+        if let Some(p)=self.pipeline.borrow().as_ref(){p.set_property("volume",volume);}
+        Ok(())
+    }
+    fn mute(&self,muted:bool)->Result<(),String>{
+        self.muted.set(muted);
+        if let Some(p)=self.pipeline.borrow().as_ref(){p.set_property("mute",muted);}
+        Ok(())
+    }
+    fn tracks(&self,kind:TrackKind)->Vec<Track>{
+        let Some(p)=self.pipeline.borrow().clone()else{return vec![];};
+        let (count,signal)=match kind{TrackKind::Audio=>("n-audio","get-audio-tags"),TrackKind::Subtitle=>("n-text","get-text-tags")};
+        if p.find_property(count).is_none(){return vec![];}
+        (0..p.property::<i32>(count)).map(|index|{
+            let tags=p.emit_by_name::<Option<gst::TagList>>(signal,&[&index]);
+            let label=tags.as_ref().and_then(|t|t.get::<gst::tags::LanguageCode>()).map(|v|v.get().to_owned()).unwrap_or_else(||format!("Track {}",index+1));
+            Track{index,label}
+        }).collect()
+    }
+    fn select_track(&self,kind:TrackKind,index:Option<i32>)->Result<(),String>{
+        let p=self.pipeline.borrow().clone().ok_or("No active playback")?;
+        let property=match kind{TrackKind::Audio=>"current-audio",TrackKind::Subtitle=>"current-text"};
+        if p.find_property(property).is_none(){return Err("Track selection is unavailable for this engine".into());}
+        if let Some(i)=index{
+            if !self.tracks(kind).iter().any(|t|t.index==i){return Err("Track unavailable".into());}
+            p.set_property(property,i);
+        }else if kind==TrackKind::Subtitle{
+            // playbin's text flag is bit 2. Use the flags value builder rather than casting the GType.
+            let flags=p.property_value("flags");
+            let class=glib::FlagsClass::with_type(flags.type_()).ok_or("Missing playback flags")?;
+            let value=class.unset(flags,4).map_err(|_|"Could not disable subtitles")?;
+            p.set_property_from_value("flags",&value);
+            return Ok(());
+        }else{return Err("Select an audio track".into());}
+        if kind==TrackKind::Subtitle{
+            let flags=p.property_value("flags");
+            let class=glib::FlagsClass::with_type(flags.type_()).ok_or("Missing playback flags")?;
+            let value=class.set(flags,4).map_err(|_|"Could not enable subtitles")?;
+            p.set_property_from_value("flags",&value);
+        }
+        Ok(())
+    }
+    fn stop(&self){Player::stop(self);}
 }
 
 impl Drop for Player {
