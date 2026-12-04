@@ -84,3 +84,25 @@ mod tests {
         assert_eq!(super::artwork_url(&serde_json::json!({"logo":"https://example.invalid/logo.png"})).as_deref(),Some("https://example.invalid/logo.png"));
     }
 }
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    #[test]
+    fn relative_urls_and_invalid_schemes() {
+        assert_eq!(resolve_artwork_url("https://example.invalid/stalker_portal/server/load.php","/images/logo.png").as_deref(),Some("https://example.invalid/images/logo.png"));
+        assert!(resolve_artwork_url("https://example.invalid/","file:///tmp/logo.png").is_none());
+        assert!(resolve_artwork_url("https://example.invalid/","http://user:secret@example.invalid/logo.png").is_none());
+    }
+    #[tokio::test]
+    async fn cache_hit_does_not_require_network() {
+        let root=std::env::temp_dir().join(format!("iptv-artwork-{}-{}",std::process::id(),SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&root).unwrap();
+        let url="https://example.invalid/logo.png";
+        let expected=root.join(format!("{:x}",Sha256::digest(url.as_bytes())));
+        std::fs::write(&expected,b"cached").unwrap();
+        let cache=ArtworkCache::new(&root,1024).unwrap();
+        assert_eq!(cache.get(url).await.unwrap(),expected);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
