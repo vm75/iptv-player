@@ -1726,6 +1726,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     if let Some(window) = save_window.upgrade() {
                         window.set_portal_editor_open(false);
                         window.invoke_connect_portal();
+                    }
                 }
                 Err(error) => {
                     if let Some(window) = save_window.upgrade() {
