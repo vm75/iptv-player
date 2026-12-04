@@ -666,7 +666,13 @@ async fn refresh_portal_favorites(
     response.await.map_err(|_| "Portal favorites request was cancelled".to_owned())?
 }
 
+mod visual_fixture;
+
 fn main() -> Result<(), slint::PlatformError> {
+    // Opt-in rendering fixture: no portal, database, credentials or playback.
+    if std::env::args().nth(1).as_deref() == Some("--visual-fixture") {
+        return visual_fixture::run();
+    }
     #[cfg(slint_gstreamer_egl)]
     {
         configure_wsl_renderer();
