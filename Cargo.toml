@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/iptv-providers"]
+resolver = "2"
