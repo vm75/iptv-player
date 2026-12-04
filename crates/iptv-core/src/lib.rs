@@ -299,15 +299,21 @@ async fn finish_playback(portal: Option<&mut Stalker>, link: &Playback, position
 
 async fn details(portal: Option<&mut Stalker>, store: Option<&Store>, account: Option<&str>, entry: Entry) -> Result<String, String> {
     let raw: Value = serde_json::from_str(&entry.item.raw).map_err(|_| "Invalid item")?;
-    let data = if entry.item.kind == "movie" {
-        portal
-            .ok_or("Connect first")?
-            .movie_details(&entry.item.id)
-            .await
-            .map_err(|error| error.to_string())?
-    } else {
-        raw
-    };
+    let cached = if let (Some(store),Some(account))=(store,account) {
+        let (a,k,id)=(account.to_owned(),entry.item.kind.clone(),entry.item.id.clone());
+        store.run(move |db|db.cached_metadata(&a,&k,&id)).await?
+            .and_then(|s|serde_json::from_str::<Value>(&s).ok())
+    } else {None};
+    let data = if entry.item.kind == "movie" || entry.item.kind == "series" {
+        let id=field(&raw,&["movie_id"]).filter(|id|id!="0").unwrap_or_else(||entry.item.id.clone());
+        match portal {
+            Some(portal)=>match portal.movie_details(&id).await {
+                Ok(value)=>value,
+                Err(_)=>cached.unwrap_or(raw),
+            },
+            None=>cached.unwrap_or(raw),
+        }
+    } else {raw};
     if let (Some(store),Some(account))=(store,account) {
         let (a,k,id,payload)=(account.to_owned(),entry.item.kind.clone(),entry.item.id.clone(),data.to_string());
         store.run(move |db|db.cache_metadata(&a,&k,&id,&payload)).await?;

@@ -67,6 +67,12 @@ impl ArtworkCache {
         for (_,size,path) in files {if total<=self.budget{break;}if path!=keep && std::fs::remove_file(path).is_ok(){total=total.saturating_sub(size);}}
     }
 }
+/// Resolve relative artwork against the configured portal endpoint, not the media URL.
+pub fn resolve_artwork_url(base:&str,value:&str)->Option<String>{
+    let url=reqwest::Url::parse(value).or_else(|_|reqwest::Url::parse(base).and_then(|base|base.join(value))).ok()?;
+    if !matches!(url.scheme(),"http"|"https") || !url.username().is_empty() || url.password().is_some(){return None;}
+    Some(url.to_string())
+}
 pub fn artwork_url(raw:&serde_json::Value)->Option<String>{
     ["screenshot_uri","logo","poster","cover","image","screenshot","logo_url"].iter()
         .filter_map(|k|raw[*k].as_str()).find(|s|!s.trim().is_empty()).map(str::to_owned)

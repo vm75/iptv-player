@@ -115,8 +115,7 @@ fn build(app: &gtk::Application) {
     let watched = gtk::Button::with_label("Watched");
     let details_button = gtk::Button::with_label("Details");
     let sync_series = gtk::Button::with_label("Sync episodes");
-    let artwork_button=gtk::Button::with_label("Test artwork");
-    for button in [&play, &pause, &stop, &favorite, &watched, &details_button, &sync_series, &artwork_button] {
+    for button in [&play, &pause, &stop, &favorite, &watched, &details_button, &sync_series] {
         controls.append(button);
     }
     right.append(&controls);
@@ -233,32 +232,46 @@ fn build(app: &gtk::Application) {
         });
     }
     {
-        let catalog=catalog.clone();
-        let (sender,mut receiver)=mpsc::unbounded_channel::<Result<std::path::PathBuf,String>>();
         let cache=iptv_core::artwork::ArtworkCache::new(path.join("artwork"),256*1024*1024);
-        let runtime=tokio::runtime::Runtime::new().expect("artwork runtime");
-        let runtime=std::rc::Rc::new(runtime);
-        let status=info.clone();
+        let runtime=std::rc::Rc::new(tokio::runtime::Runtime::new().expect("artwork runtime"));
         let preview=gtk::Picture::new();
         preview.set_size_request(160,100);
         preview.set_visible(false);
         right.append(&preview);
-        let status_clone=status.clone();
-        glib::MainContext::default().spawn_local(async move {
-            while let Some(result)=receiver.recv().await {
-                match result {
-                    Ok(file)=>{preview.set_filename(Some(file));preview.set_visible(true);status_clone.set_text("Artwork cached.");}
-                    Err(e)=>status_clone.set_text(&e),
+        let weak=std::rc::Rc::downgrade(&catalog);
+        let pending=std::rc::Rc::new(std::cell::RefCell::new(None::<glib::JoinHandle<()>>));
+        let fetch_pending=std::rc::Rc::new(std::cell::RefCell::new(None::<tokio::task::AbortHandle>));
+        let store=store.clone();
+        catalog.connect_selection_changed(move || {
+            if let Some(task)=pending.borrow_mut().take(){task.abort();}
+            if let Some(task)=fetch_pending.borrow_mut().take(){task.abort();}
+            preview.set_visible(false);
+            let Some(catalog)=weak.upgrade() else{return;};
+            let (Some(entry),Some(account))=(catalog.selected_entry(),catalog.account()) else{return;};
+            let Ok(cache)=&cache else{return;};
+            let cache=cache.clone();
+            let preview=preview.clone();
+            let store=store.clone();
+            let runtime=runtime.clone();
+            let fetch_pending=fetch_pending.clone();
+            let task=glib::MainContext::default().spawn_local(async move {
+                let raw:Value=serde_json::from_str(&entry.item.raw).unwrap_or_default();
+                let (a,k,id)=(account.clone(),entry.item.kind.clone(),entry.item.id.clone());
+                let cached=store.run(move |db|db.cached_metadata(&a,&k,&id)).await.ok().flatten()
+                    .and_then(|s|serde_json::from_str::<Value>(&s).ok());
+                let base=account.rsplit_once('|').map(|(url,_)|url).unwrap_or(&account);
+                let url=cached.as_ref().and_then(iptv_core::artwork::artwork_url)
+                    .or_else(||iptv_core::artwork::artwork_url(&raw))
+                    .and_then(|url|iptv_core::artwork::resolve_artwork_url(base,&url));
+                let Some(url)=url else{return;};
+                let request=runtime.spawn(async move {cache.get(&url).await});
+                fetch_pending.replace(Some(request.abort_handle()));
+                if let Ok(Ok(file))=request.await {
+                    preview.set_filename(Some(file));
+                    preview.set_visible(true);
                 }
-            }
-        });
-        artwork_button.connect_clicked(move |_| {
-            let Some(entry)=catalog.selected_entry() else{return;};
-            let raw:Value=serde_json::from_str(&entry.item.raw).unwrap_or_default();
-            let Some(url)=iptv_core::artwork::artwork_url(&raw) else {status.set_text("No artwork URL in catalog.");return;};
-            let Ok(cache)=&cache else {status.set_text("Artwork cache unavailable.");return;};
-            let cache=cache.clone();let sender=sender.clone();
-            runtime.spawn(async move {let _=sender.send(cache.get(&url).await);});
+            });
+            pending.replace(Some(task));
         });
     }
     for (button, is_favorite) in [(&favorite, true), (&watched, false)] {
