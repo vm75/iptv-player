@@ -41,6 +41,7 @@ pub struct Catalog {
     choices: RefCell<Vec<Selection>>,
     manage: gtk::Button,
     filter: gtk::SearchEntry,
+    global: gtk::SearchEntry,
     sort: gtk::SingleSelection,
     model: gtk::StringList,
     rows: gtk::SingleSelection,
@@ -71,9 +72,10 @@ impl Catalog {
             .placeholder_text("Quick filter")
             .hexpand(true)
             .build();
+        let global = gtk::SearchEntry::builder().placeholder_text("Global search (cached)").hexpand(true).build();
         let sort = Picker::new(
             "Sort titles",
-            &gtk::StringList::new(&["Name A–Z", "Name Z–A", "Recently added", "Recently watched"]),
+            &gtk::StringList::new(&["Name A–Z", "Name Z–A", "Recently added", "Recently watched", "Provider order"]),
             false,
         );
         let refresh = gtk::Button::with_label("Refresh catalog");
@@ -83,6 +85,7 @@ impl Catalog {
         controls.append(&menu.button);
         controls.append(&manage);
         controls.append(&filter);
+        controls.append(&global);
         controls.append(&sort.button);
         controls.append(&refresh);
         toolbar.append(&controls);
@@ -110,6 +113,7 @@ impl Catalog {
             choices: RefCell::new(vec![Selection::None]),
             manage,
             filter,
+            global,
             sort: sort.selection,
             model,
             rows,
@@ -153,6 +157,10 @@ impl Catalog {
             }
         });
         let weak = Rc::downgrade(&catalog);
+        catalog.global.connect_search_changed(move |_| {
+            if let Some(catalog)=weak.upgrade() { catalog.refresh_rows(); }
+        });
+        let weak = Rc::downgrade(&catalog);
         catalog.sort.connect_selected_notify(move |_| {
             if let Some(catalog) = weak.upgrade() {
                 catalog.refresh_rows();
@@ -163,6 +171,8 @@ impl Catalog {
             if let Some(catalog) = weak.upgrade() {
                 if let Selection::Category(id) = catalog.selection() {
                     catalog.load_items(id, true);
+                } else if catalog.selection() == Selection::Everything {
+                    catalog.sync_everything(true);
                 } else {
                     catalog.load_categories(false);
                 }
@@ -229,7 +239,7 @@ impl Catalog {
         let mut choices = vec![Selection::None];
         let categories = self.categories.borrow();
         if categories.iter().any(|category| !category.hidden) {
-            names.push("Everything (cached)");
+            names.push("Everything");
             choices.push(Selection::Everything);
         }
         for category in categories.iter().filter(|category| !category.hidden) {
@@ -335,6 +345,8 @@ impl Catalog {
         self.refresh_rows();
         if let Selection::Category(id) = self.selection() {
             self.load_items(id, false);
+        } else if self.selection() == Selection::Everything {
+            self.sync_everything(false);
         }
     }
 
@@ -386,6 +398,42 @@ impl Catalog {
         self.item_task.replace(Some(task));
     }
 
+    fn sync_everything(self: &Rc<Self>, force: bool) {
+        let Some(scope)=self.scope.borrow().clone() else {return;};
+        cancel(&self.item_task);
+        let catalog=self.clone();
+        let kind=self.kind();
+        let task=glib::MainContext::default().spawn_local(async move {
+            let profile=scope.profile;
+            let result: Result<(),String>=async {
+                let ids=catalog.store.run(move |db|db.visible_categories(profile,kind_name(kind))).await?;
+                let total=ids.len();
+                let mut failed=0;
+                for (index,id) in ids.into_iter().enumerate() {
+                    let (a,c)=(scope.account.clone(),id.clone());
+                    if !force && catalog.store.run(move |db|db.category_synced(&a,kind_name(kind),&c)).await? {continue;}
+                    catalog.activity.set_text(&format!("Syncing category {} / {}",index+1,total));
+                    let (reply,response)=oneshot::channel();
+                    catalog.portal.send(Command::CategoryItems(kind,id.clone(),reply)).map_err(|_|"Portal worker unavailable")?;
+                    match response.await.map_err(|_|"Portal worker unavailable")? {
+                        Ok(items)=>{
+                            let account=scope.account.clone();
+                            catalog.store.run(move |db|db.merge_category(&account,kind_name(kind),&id,&items,true)).await?;
+                            catalog.refresh_rows();
+                        }
+                        Err(_)=>{failed+=1;}
+                    }
+                }
+                let (total,complete)=catalog.store.run(move |db|db.catalog_coverage(profile,kind_name(kind))).await?;
+                catalog.activity.set_text(&format!("Catalog coverage: {complete}/{total} categories; {failed} refresh failures"));
+                Ok(())
+            }.await;
+            if let Err(error)=result {catalog.activity.set_text(&format!("Synchronization interrupted: {error}"));}
+            catalog.refresh_rows();
+        });
+        self.item_task.replace(Some(task));
+    }
+
     fn clear_rows(&self) {
         cancel(&self.query_task);
         self.entries.borrow_mut().clear();
@@ -398,8 +446,10 @@ impl Catalog {
         let Some(profile) = self.profile() else {
             return;
         };
+        let global = self.global.text().to_string();
         let category = match self.selection() {
-            Selection::None => return self.clear_rows(),
+            Selection::None if global.is_empty() => return self.clear_rows(),
+            Selection::None => None,
             Selection::Everything => None,
             Selection::Category(id) => Some(id),
         };
@@ -409,6 +459,7 @@ impl Catalog {
             1 => Sort::NameDescending,
             2 => Sort::Added,
             3 => Sort::Watched,
+            4 => Sort::Provider,
             _ => Sort::Name,
         };
         let catalog = self.clone();
@@ -416,6 +467,7 @@ impl Catalog {
             match catalog
                 .store
                 .run(move |db| {
+                    if !global.is_empty() { return db.search(profile,&global,TITLE_LIMIT+1,0); }
                     db.query(
                         profile,
                         kind,
