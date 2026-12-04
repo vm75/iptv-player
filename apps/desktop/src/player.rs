@@ -1,7 +1,6 @@
 use crate::{Command, PortalSender, Store};
 use gst::prelude::*;
 use gtk::glib;
-use iptv_library::Entry;
 use iptv_providers::stalker::Playback;
 use std::{
     cell::{Cell, RefCell},
@@ -10,25 +9,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-#[derive(Clone)]
-pub struct Episode {
-    pub movie: String,
-    pub season: String,
-    pub id: String,
-    pub number: Option<String>,
-}
-
-#[derive(Clone)]
-pub struct Selection {
-    pub entry: Entry,
-    pub episode: Option<Episode>,
-}
-
-impl Selection {
-    fn is_live(&self) -> bool {
-        self.entry.item.kind == "live"
-    }
-}
+pub use iptv_core::{Episode, Selection};
 
 struct Session {
     profile: i64,

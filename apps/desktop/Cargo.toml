@@ -3,6 +3,7 @@ name = "iptv-desktop"
 version = "0.1.0"
 edition = "2021"
 [dependencies]
+iptv-core = { path = "../../crates/iptv-core" }
 iptv-providers = { path = "../../crates/iptv-providers" }
 iptv-library = { path = "../../crates/iptv-library" }
 gtk = { package = "gtk4", version = "0.9" }
