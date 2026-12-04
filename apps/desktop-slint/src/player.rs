@@ -7,7 +7,7 @@ use std::{
 
 use gst::prelude::*;
 use iptv_core::{Command, Episode, PlaybackSession, PortalSender, Selection, Store};
-use slint::{ComponentHandle, TimerMode};
+use slint::{ComponentHandle, Model, TimerMode};
 
 use crate::AppWindow;
 
@@ -31,47 +31,23 @@ pub struct PlayerHandle {
     last_selection: Rc<RefCell<Option<(String, String)>>>,
 }
 
-fn step_live_channel(
-    window: slint::Weak<AppWindow>,
-    active: Rc<RefCell<Option<ActiveSession>>>,
-    store: Store,
-    profile: Arc<Mutex<Option<i64>>>,
-    generation: Rc<Cell<u64>>,
-    direction: i32,
-) {
-    let Some(profile) = profile.lock().ok().and_then(|value| *value) else {
-        return;
-    };
-    let Some(current) = active
-        .borrow()
-        .as_ref()
-        .filter(|session| session.entry.item.kind == "live")
-        .map(|session| session.entry.item.id.clone())
-    else {
-        return;
-    };
-    let current_generation = generation.get();
-    let _ = slint::spawn_local(async move {
-        let result = store
-            .run(move |db| db.adjacent_media(profile, "live", &current, None, direction))
-            .await;
-        if generation.get() != current_generation {
-            return;
-        }
-        if let Some(window) = window.upgrade() {
-            match result {
-                Ok(Some(item)) => {
-                    window.invoke_play_media("live".into(), item.entry.item.id.into())
-                }
-                Ok(None) => {
-                    window.set_playback_status("No adjacent cached channel is available.".into())
-                }
-                Err(error) => window.set_playback_status(
-                    format!("Could not load adjacent channel: {error}").into(),
-                ),
-            }
-        }
+// Channel stepping follows the same filtered/sorted model the user sees.
+fn step_live_channel(window: slint::Weak<AppWindow>, direction: i32) {
+    let Some(window) = window.upgrade() else { return; };
+    if window.get_playback_kind() != "live" { return; }
+    let selected = window.get_selected_channel_id();
+    let rows = window.get_live_items();
+    let current = (0..rows.row_count()).find(|&index| {
+        rows.row_data(index).is_some_and(|row| row.id == selected)
     });
+    let next = current.and_then(|index| {
+        if direction < 0 { index.checked_sub(1) } else { index.checked_add(1) }
+    }).and_then(|index| rows.row_data(index));
+    if let Some(row) = next {
+        window.invoke_play_media("live".into(), row.id);
+    } else {
+        window.set_playback_status("No adjacent channel in the current list.".into());
+    }
 }
 
 impl PlayerHandle {
@@ -614,36 +590,13 @@ impl PlayerHandle {
             }
         });
 
-        let previous_active = active.clone();
-        let previous_store = store.clone();
-        let previous_profile = profile.clone();
-        let previous_generation = generation.clone();
         let previous_window = weak.clone();
         window.on_previous_channel(move || {
-            step_live_channel(
-                previous_window.clone(),
-                previous_active.clone(),
-                previous_store.clone(),
-                previous_profile.clone(),
-                previous_generation.clone(),
-                -1,
-            );
+            step_live_channel(previous_window.clone(), -1);
         });
-
-        let next_active = active.clone();
-        let next_store = store.clone();
-        let next_profile = profile.clone();
-        let next_generation = generation.clone();
         let next_window = weak.clone();
         window.on_next_channel(move || {
-            step_live_channel(
-                next_window.clone(),
-                next_active.clone(),
-                next_store.clone(),
-                next_profile.clone(),
-                next_generation.clone(),
-                1,
-            );
+            step_live_channel(next_window.clone(), 1);
         });
 
         let seek_pipeline = pipeline.clone();
