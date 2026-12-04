@@ -107,14 +107,14 @@ impl Library {
             LEFT JOIN series_nodes n ON n.account=e.account AND n.series=e.series AND n.season=e.season AND n.id=e.id
             WHERE v.kind='series' OR (v.kind='movie' AND CASE WHEN json_valid(v.raw) THEN CAST(json_extract(v.raw,'$.is_series') AS TEXT)='1' ELSE 0 END)
             GROUP BY e.account,e.series,e.season,e.id,i.watch_id,e.title,n.number),
-          recent AS (SELECT kind,media_id,MAX(started) AS last FROM watch_sessions WHERE profile=?1 AND (played>=30 OR finished=1) GROUP BY kind,media_id)
+          recent AS (SELECT kind,media_id,MAX(CASE WHEN played>=30 OR finished=1 THEN started END) AS last,MAX(CASE WHEN played>0 OR finished=1 THEN started END) AS latest FROM watch_sessions WHERE profile=?1 GROUP BY kind,media_id)
           SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0),m.series,m.season,m.episode,m.number,COALESCE(r.last,w.last_played,0)
           FROM items m LEFT JOIN watch w ON w.profile=?1 AND w.kind=m.kind AND w.id=m.id
           LEFT JOIN favorites f ON f.profile=?1 AND f.kind=m.kind AND f.id=m.id
           LEFT JOIN recent r ON r.kind=m.kind AND r.media_id=m.id";
         let (condition,order,collection)=match view{
             PersonalView::Recent=>("m.kind IN('movie','episode') AND (r.last IS NOT NULL OR w.last_played IS NOT NULL)","COALESCE(r.last,w.last_played,0) DESC",0),
-            PersonalView::Resume=>("m.kind IN('movie','episode') AND w.position>0 AND w.watched=0","w.last_played DESC",0),
+            PersonalView::Resume=>("m.kind IN('movie','episode') AND w.position>0 AND w.watched=0","COALESCE(r.latest,w.last_played,0) DESC",0),
             PersonalView::LiveHistory=>("m.kind='live' AND r.last IS NOT NULL","r.last DESC",0),
             PersonalView::Favorites=>("f.id IS NOT NULL","m.title COLLATE NOCASE",0),
             PersonalView::PortalFavorites=>("m.kind='live' AND EXISTS(SELECT 1 FROM portal_favorites pf WHERE pf.account=m.account AND pf.id=m.id)","m.title COLLATE NOCASE",0),
@@ -136,5 +136,107 @@ impl Library {
         let Some(e)=status.next_unwatched() else{return Ok(None);};
         let number=self.db.query_row("SELECT n.number FROM profiles p JOIN series_nodes n ON n.account=p.account WHERE p.id=?1 AND n.series=?2 AND n.season=?3 AND n.id=?4",params![profile,series,e.episode.season,e.episode.id],|r|r.get::<_,Option<String>>(0)).optional()?.flatten();
         Ok(Some(PersonalItem{entry:Entry{item:Item{id:e.episode.watch_id.clone(),kind:"episode".into(),parent:Some(series.into()),title:e.episode.title.clone(),raw:"{}".into(),added:None},favorite:false,watched:false,position:e.position},episode:Some((series.into(),e.episode.season.clone(),e.episode.id.clone(),number)),last_played:0}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn item(kind:&str,id:&str,title:&str)->Item {Item{id:id.into(),kind:kind.into(),title:title.into(),parent:None,raw:"{}".into(),added:None}}
+    fn fixture()->(Library,i64,i64) {
+        let mut db=Library::memory().unwrap();
+        let a=db.profile("portal","A").unwrap();
+        let b=db.profile("portal","B").unwrap();
+        for (kind,id,title) in [("movie","m","Movie"),("live","l","Channel"),("series","s","Show")] {
+            db.category("portal",kind,"c","Category").unwrap();
+            db.merge_category("portal",kind,"c",&[item(kind,id,title)],true).unwrap();
+        }
+        (db,a,b)
+    }
+    fn node(id:&str,title:&str)->SeriesNode {SeriesNode{id:id.into(),title:title.into(),number:Some(id.into())}}
+    #[test]
+    fn history_resume_and_live_are_separate_and_scoped(){
+        let (mut db,a,b)=fixture();
+        let short=db.begin_session(a,"movie","m","Movie").unwrap();
+        db.checkpoint_session(short,15,100,15,false,true).unwrap();
+        assert!(db.personal_items(a,PersonalView::Recent,20).unwrap().is_empty());
+        assert_eq!(db.personal_items(a,PersonalView::Resume,20).unwrap()[0].entry.position,15);
+        let session=db.begin_session(a,"movie","m","Movie").unwrap();
+        db.checkpoint_session(session,55,100,40,false,false).unwrap();
+        assert_eq!(db.personal_items(a,PersonalView::Recent,20).unwrap().len(),1);
+        db.checkpoint_session(session,91,100,70,false,true).unwrap();
+        assert!(db.personal_items(a,PersonalView::Resume,20).unwrap().is_empty());
+        assert_eq!(db.watch_state(a,"movie","m").unwrap(),Some((91,true)));
+        db.checkpoint_session(session,0,100,80,false,true).unwrap();
+        assert_eq!(db.watch_state(a,"movie","m").unwrap(),Some((91,true)));
+        let live=db.begin_session(a,"live","l","Channel").unwrap();
+        db.checkpoint_session(live,0,0,35,false,true).unwrap();
+        assert_eq!(db.personal_items(a,PersonalView::LiveHistory,20).unwrap().len(),1);
+        assert_eq!(db.personal_items(a,PersonalView::Recent,20).unwrap().len(),1);
+        assert!(db.personal_items(b,PersonalView::Recent,20).unwrap().is_empty());
+        assert!(db.personal_items(b,PersonalView::LiveHistory,20).unwrap().is_empty());
+        assert!(db.watch_state(a,"live","l").unwrap().is_none());
+        db.exclude(a,"movie","c",true).unwrap();
+        assert!(db.personal_items(a,PersonalView::Recent,20).unwrap().is_empty());
+        db.exclude(a,"movie","c",false).unwrap();
+        assert_eq!(db.personal_items(a,PersonalView::Recent,20).unwrap().len(),1);
+    }
+    #[test]
+    fn next_episode_and_bulk_marks_cross_seasons_and_new_episodes_reopen(){
+        let (mut db,a,b)=fixture();
+        db.cache_series_nodes("portal","s",None,&[node("1","Season 1"),node("2","Season 2")]).unwrap();
+        db.cache_series_nodes("portal","s",Some("1"),&[node("1","Episode 1"),node("2","Episode 2")]).unwrap();
+        db.cache_series_nodes("portal","s",Some("2"),&[node("1","Episode 1")]).unwrap();
+        let known:Vec<_>=db.series_status(a,"s").unwrap().episodes.into_iter().map(|e|e.episode).collect();
+        db.merge_series("portal","s",&known,true).unwrap();
+        let through=serde_json::json!(["s","1","2"]).to_string();
+        assert_eq!(db.mark_series(a,"s",None,Some(&through),true).unwrap(),2);
+        let next=db.next_episode(a,"s").unwrap().unwrap();
+        assert_eq!(next.episode,Some(("s".into(),"2".into(),"1".into(),Some("1".into()))));
+        assert_eq!(db.next_episode(b,"s").unwrap().unwrap().episode.unwrap().1,"1");
+        db.mark_series(a,"s",None,None,true).unwrap();
+        assert!(db.series_status(a,"s").unwrap().caught_up());
+        assert!(db.personal_items(a,PersonalView::ContinueSeries,20).unwrap().is_empty());
+        db.cache_series_nodes("portal","s",Some("2"),&[node("1","Episode 1"),node("2","New")]).unwrap();
+        assert!(!db.series_status(a,"s").unwrap().caught_up());
+        assert_eq!(db.next_episode(a,"s").unwrap().unwrap().episode.unwrap().2,"2");
+        assert_eq!(db.personal_items(a,PersonalView::ContinueSeries,20).unwrap().len(),1);
+        let id=serde_json::json!(["s","2","2"]).to_string();
+        let session=db.begin_session(a,"episode",&id,"New").unwrap();
+        db.checkpoint_session(session,45,100,45,false,true).unwrap();
+        assert_eq!(db.personal_items(a,PersonalView::Resume,20).unwrap()[0].episode.as_ref().unwrap().2,"2");
+        db.exclude(a,"series","c",true).unwrap();
+        assert!(db.next_episode(a,"s").unwrap().is_none());
+        assert!(db.personal_items(a,PersonalView::Resume,20).unwrap().is_empty());
+        assert_eq!(db.watch_state(a,"episode",&id).unwrap(),Some((45,false)));
+    }
+    #[test]
+    fn local_and_portal_favorites_collections_preferences_and_deletion_are_isolated(){
+        let (mut db,a,b)=fixture();
+        db.favorite(a,"movie","m",true).unwrap();
+        db.replace_portal_favorites("portal",&["l".into()]).unwrap();
+        assert_eq!(db.personal_items(a,PersonalView::Favorites,20).unwrap().len(),1);
+        assert!(db.personal_items(b,PersonalView::Favorites,20).unwrap().is_empty());
+        assert_eq!(db.personal_items(b,PersonalView::PortalFavorites,20).unwrap().len(),1);
+        let c=db.collection(a,"My list").unwrap();
+        db.set_collection_member(a,c,"movie","m",true).unwrap();
+        db.set_collection_member(a,c,"live","l",true).unwrap();
+        assert!(db.set_collection_member(b,c,"series","s",true).is_err());
+        db.move_collection_item(a,c,"live","l",true).unwrap();
+        assert_eq!(db.personal_items(a,PersonalView::Collection(c),20).unwrap()[0].entry.item.id,"l");
+        assert!(db.personal_items(b,PersonalView::Collection(c),20).unwrap().is_empty());
+        db.rename_collection(a,c,"Renamed").unwrap();
+        assert_eq!(db.collections(a).unwrap()[0].name,"Renamed");
+        db.set_preference(a,"catalog_sort","4").unwrap();
+        assert_eq!(db.preference(a,"catalog_sort").unwrap().as_deref(),Some("4"));
+        assert!(db.preference(b,"catalog_sort").unwrap().is_none());
+        db.rename_profile("portal",b,"Other").unwrap();
+        assert!(db.delete_profile("portal",a,a).is_err());
+        db.delete_profile("portal",b,a).unwrap();
+        assert_eq!(db.profiles("portal").unwrap().len(),1);
+        db.delete_collection(a,c).unwrap();
+        assert!(db.collections(a).unwrap().is_empty());
+        assert_eq!(db.personal_items(a,PersonalView::Favorites,20).unwrap().len(),1);
+        assert_eq!(db.personal_items(a,PersonalView::PortalFavorites,20).unwrap().len(),1);
     }
 }
