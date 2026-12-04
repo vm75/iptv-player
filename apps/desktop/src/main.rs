@@ -1,17 +1,20 @@
 mod catalog;
 mod diagnostics;
 mod picker;
+mod player;
 mod portal_settings;
+mod series;
 mod store;
 
 use catalog::Catalog;
-use gst::prelude::*;
 use gtk::{glib, prelude::*};
 use iptv_library::{Entry, Item, Library};
-use iptv_providers::stalker::{field, Config, Kind, Playback, Stalker};
+use iptv_providers::stalker::{field, Config, Kind, Playback, SeriesEntry, Stalker};
+use player::{Player, Selection};
 use portal_settings::PortalSettings;
 use serde_json::Value;
-use std::{cell::RefCell, future::Future, rc::Rc, time::Duration};
+use series::SeriesBrowser;
+use std::future::Future;
 use store::Store;
 use tokio::sync::{mpsc, oneshot};
 
@@ -26,7 +29,8 @@ enum Command {
     },
     Categories(Kind, Reply<Vec<(String, String)>>),
     CategoryItems(Kind, String, Reply<Vec<Item>>),
-    Play(Entry),
+    SeriesEntries(String, Option<String>, Reply<Vec<SeriesEntry>>),
+    Play(Selection, Reply<Playback>),
     Details(Entry),
     Finish(Playback, Option<u64>),
 }
@@ -34,7 +38,6 @@ enum Command {
 enum Event {
     Connected { account: String, profile: i64 },
     ConnectFailed(String),
-    Playing(Entry, Playback),
     Details(String),
     Error(String),
 }
@@ -104,9 +107,35 @@ fn worker(mut commands: mpsc::UnboundedReceiver<Command>, events: mpsc::Unbounde
                     .await;
                     continue;
                 }
-                command => playback_command(&mut portal, command)
+                Command::SeriesEntries(movie, season, reply) => {
+                    respond(reply, async {
+                        portal
+                            .as_mut()
+                            .ok_or("Connect first")?
+                            .series_entries(&movie, season.as_deref())
+                            .await
+                            .map_err(|error| error.to_string())
+                    })
+                    .await;
+                    continue;
+                }
+                Command::Play(selection, reply) => {
+                    if reply.is_closed() {
+                        continue;
+                    }
+                    let result = resolve_playback(portal.as_mut(), &selection).await;
+                    if let Err(Ok(link)) = reply.send(result) {
+                        finish_playback(portal.as_mut(), &link, None).await;
+                    }
+                    continue;
+                }
+                Command::Finish(link, position) => {
+                    finish_playback(portal.as_mut(), &link, position).await;
+                    continue;
+                }
+                Command::Details(entry) => details(portal.as_mut(), entry)
                     .await
-                    .unwrap_or_else(Event::Error),
+                    .map_or_else(Event::Error, Event::Details),
             };
             if events.send(event).is_err() {
                 break;
@@ -162,66 +191,81 @@ async fn category_items(
     }
 }
 
-async fn playback_command(portal: &mut Option<Stalker>, command: Command) -> Result<Event, String> {
-    let portal = portal.as_mut().ok_or("Connect first")?;
-    match command {
-        Command::Play(entry) => {
-            let raw: Value = serde_json::from_str(&entry.item.raw).map_err(|_| "Invalid item")?;
-            let link = match entry.item.kind.as_str() {
-                "live" => {
-                    portal
-                        .resolve_channel(
-                            &entry.item.id,
-                            raw["cmd"].as_str().ok_or("Missing channel command")?,
-                        )
-                        .await
-                }
-                "movie" => portal.resolve_video(&entry.item.id, None, None, None).await,
-                _ => return Err("Series navigation is not implemented yet".into()),
-            }
-            .map_err(|error| error.to_string())?;
-            Ok(Event::Playing(entry, link))
-        }
-        Command::Details(entry) => {
-            let raw: Value = serde_json::from_str(&entry.item.raw).map_err(|_| "Invalid item")?;
-            let data = if entry.item.kind == "movie" {
-                portal
-                    .movie_details(&entry.item.id)
-                    .await
-                    .map_err(|error| error.to_string())?
-            } else {
-                raw
-            };
-            let text = [
-                "name",
-                "title",
-                "description",
-                "plot",
-                "year",
-                "director",
-                "actors",
-            ]
-            .iter()
-            .filter_map(|key| field(&data, &[*key]).map(|value| format!("{key}: {value}")))
-            .collect::<Vec<_>>()
-            .join("\n");
-            Ok(Event::Details(text))
-        }
-        Command::Finish(link, position) => {
+async fn resolve_playback(
+    portal: Option<&mut Stalker>,
+    selection: &Selection,
+) -> Result<Playback, String> {
+    let portal = portal.ok_or("Connect first")?;
+    if let Some(episode) = &selection.episode {
+        return portal
+            .resolve_video(
+                &episode.movie,
+                Some(&episode.season),
+                Some(&episode.id),
+                episode.number.as_deref(),
+            )
+            .await
+            .map_err(|error| error.to_string());
+    }
+
+    let item = &selection.entry.item;
+    let raw: Value = serde_json::from_str(&item.raw).map_err(|_| "Invalid item")?;
+    let cmd = raw["cmd"].as_str().filter(|cmd| !cmd.trim().is_empty());
+    match item.kind.as_str() {
+        "live" => {
             portal
-                .finish_playback(&link, position)
+                .resolve_channel(&item.id, cmd.ok_or("Missing channel command")?)
                 .await
-                .map_err(|error| error.to_string())?;
-            Ok(Event::Details("Playback stopped".into()))
         }
-        _ => unreachable!("handled in the portal worker"),
+        "movie" => {
+            let movie = field(&raw, &["movie_id", "id", "video_id"]).filter(|id| id != "0");
+            portal
+                .resolve_video_with_command(
+                    movie.as_deref().unwrap_or(&item.id),
+                    None,
+                    None,
+                    None,
+                    cmd,
+                )
+                .await
+        }
+        _ => return Err("Select a channel, movie, or episode.".into()),
+    }
+    .map_err(|error| error.to_string())
+}
+
+async fn finish_playback(portal: Option<&mut Stalker>, link: &Playback, position: Option<u64>) {
+    if let Some(portal) = portal {
+        if let Err(error) = portal.finish_playback(link, position).await {
+            diagnostics::log(format_args!("Could not finish portal playback: {error}"));
+        }
     }
 }
 
-struct ActivePlayback {
-    profile: i64,
-    entry: Entry,
-    link: Playback,
+async fn details(portal: Option<&mut Stalker>, entry: Entry) -> Result<String, String> {
+    let raw: Value = serde_json::from_str(&entry.item.raw).map_err(|_| "Invalid item")?;
+    let data = if entry.item.kind == "movie" {
+        portal
+            .ok_or("Connect first")?
+            .movie_details(&entry.item.id)
+            .await
+            .map_err(|error| error.to_string())?
+    } else {
+        raw
+    };
+    Ok([
+        "name",
+        "title",
+        "description",
+        "plot",
+        "year",
+        "director",
+        "actors",
+    ]
+    .iter()
+    .filter_map(|key| field(&data, &[*key]).map(|value| format!("{key}: {value}")))
+    .collect::<Vec<_>>()
+    .join("\n"))
 }
 
 fn main() {
@@ -313,13 +357,13 @@ fn build(app: &gtk::Application) {
     picture.set_can_shrink(true);
     right.append(&picture);
     let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let play = gtk::Button::with_label("Play / resume");
+    let play = gtk::Button::with_label("Play / Browse series");
     let pause = gtk::Button::with_label("Pause");
     let stop = gtk::Button::with_label("Stop");
     let favorite = gtk::Button::with_label("Favorite");
     let watched = gtk::Button::with_label("Watched");
-    let details = gtk::Button::with_label("Details");
-    for button in [&play, &pause, &stop, &favorite, &watched, &details] {
+    let details_button = gtk::Button::with_label("Details");
+    for button in [&play, &pause, &stop, &favorite, &watched, &details_button] {
         controls.append(button);
     }
     right.append(&controls);
@@ -332,15 +376,24 @@ fn build(app: &gtk::Application) {
     footer.append(&catalog.count);
     root.append(&footer);
 
-    let player = setup_player(&picture, &info);
-    let active = Rc::new(RefCell::new(None));
+    let player = Player::new(&picture, &info, portal.clone(), store.clone());
+    let series = SeriesBrowser::new(portal.clone(), {
+        let player = player.clone();
+        let catalog = catalog.clone();
+        move |episode| {
+            if let (Some(player), Some(profile)) = (&player, catalog.profile()) {
+                player.play(profile, episode);
+            }
+        }
+    });
+    right.prepend(&series.panel);
     {
         let portal = portal.clone();
         let status = portal_status.clone();
         let catalog = catalog.clone();
         let player = player.clone();
         let controls = controls.clone();
-        let active = active.clone();
+        let series = series.clone();
         let store = store.clone();
         let window = window.downgrade();
         connect.connect_clicked(move |button| {
@@ -361,8 +414,9 @@ fn build(app: &gtk::Application) {
             };
             let account = format!("{}|{}", endpoint, config.mac);
             catalog.cancel_loads();
+            series.close();
             if let Some(player) = &player {
-                finish(&active, player, &portal, &store, false);
+                player.stop();
             }
 
             button.set_sensitive(false);
@@ -435,89 +489,62 @@ fn build(app: &gtk::Application) {
             });
         });
     }
-    for (button, action) in [
-        (&details, Command::Details as fn(Entry) -> Command),
-        (&play, Command::Play),
-    ] {
+    {
         let catalog = catalog.clone();
         let portal = portal.clone();
-        button.connect_clicked(move |_| {
+        details_button.connect_clicked(move |_| {
             if let Some(entry) = catalog.selected_entry() {
-                let _ = portal.send(action(entry));
+                let _ = portal.send(Command::Details(entry));
             }
         });
     }
-
-    let playback_sources = player.as_ref().map(|player| {
+    {
+        let catalog = catalog.clone();
         let player = player.clone();
-        {
-            let player = player.clone();
-            pause.connect_clicked(move |_| {
-                let next = if player.current_state() == gst::State::Playing {
-                    gst::State::Paused
-                } else {
-                    gst::State::Playing
-                };
-                let _ = player.set_state(next);
-            });
-        }
-        {
-            let (player, active, portal, store) = (
-                player.clone(),
-                active.clone(),
-                portal.clone(),
-                store.clone(),
-            );
-            stop.connect_clicked(move |_| finish(&active, &player, &portal, &store, false));
-        }
-        let guard = {
-            let (player, active, portal, store, info) = (
-                player.clone(),
-                active.clone(),
-                portal.clone(),
-                store.clone(),
-                info.clone(),
-            );
-            player
-                .bus()
-                .expect("bus")
-                .add_watch_local(move |_, message| {
-                    match message.view() {
-                        gst::MessageView::Eos(..) => {
-                            finish(&active, &player, &portal, &store, true)
-                        }
-                        gst::MessageView::Error(..) => {
-                            info.set_text("Playback failed");
-                            finish(&active, &player, &portal, &store, false);
-                        }
-                        _ => {}
-                    }
-                    glib::ControlFlow::Continue
-                })
-                .expect("bus watch")
-        };
-        let (active, store) = (active.clone(), store.clone());
-        let checkpoint = glib::timeout_add_local(Duration::from_secs(10), move || {
-            checkpoint(&active, &player, &store, false);
-            glib::ControlFlow::Continue
+        let series = series.clone();
+        play.connect_clicked(move |_| {
+            let (Some(entry), Some(profile)) = (catalog.selected_entry(), catalog.profile()) else {
+                return;
+            };
+            let raw: Value = serde_json::from_str(&entry.item.raw).unwrap_or_default();
+            let series_flag = &raw["is_series"];
+            if entry.item.kind == "series"
+                || series_flag == true
+                || series_flag == 1
+                || series_flag == "1"
+            {
+                let movie = field(&raw, &["movie_id"])
+                    .filter(|id| id != "0")
+                    .unwrap_or(entry.item.id);
+                series.open(movie, entry.item.title);
+            } else if let Some(player) = &player {
+                series.close();
+                player.play(
+                    profile,
+                    Selection {
+                        entry,
+                        episode: None,
+                    },
+                );
+            }
         });
-        (guard, checkpoint)
-    });
-    if player.is_none() {
-        for button in [&play, &pause, &stop] {
-            button.set_sensitive(false);
-        }
+    }
+    if let Some(player) = &player {
+        pause.connect_clicked({
+            let player = player.clone();
+            move |_| player.toggle_pause()
+        });
+        stop.connect_clicked({
+            let player = player.clone();
+            move |_| player.stop()
+        });
+    } else {
+        pause.set_sensitive(false);
+        stop.set_sensitive(false);
     }
 
     let event_task = {
-        let (catalog, portal, store, player, active, connect) = (
-            catalog.clone(),
-            portal.clone(),
-            store.clone(),
-            player.clone(),
-            active.clone(),
-            connect.clone(),
-        );
+        let (catalog, player, connect) = (catalog.clone(), player.clone(), connect.clone());
         glib::MainContext::default().spawn_local(async move {
             while let Some(event) = events.recv().await {
                 match event {
@@ -538,119 +565,22 @@ fn build(app: &gtk::Application) {
                         controls.set_sensitive(true);
                     }
                     Event::Error(error) | Event::Details(error) => info.set_text(&error),
-                    Event::Playing(entry, link) => {
-                        if !connect.is_sensitive() {
-                            continue;
-                        }
-                        let (Some(player), Some(profile)) = (&player, catalog.profile()) else {
-                            continue;
-                        };
-                        finish(&active, player, &portal, &store, false);
-                        player.set_property("uri", link.url.as_str());
-                        let _ = player.set_state(gst::State::Playing);
-                        if entry.position > 0 && !entry.watched {
-                            let player = player.clone();
-                            let position = gst::ClockTime::from_seconds(entry.position as u64);
-                            glib::timeout_add_local_once(Duration::from_secs(2), move || {
-                                let _ = player.seek_simple(
-                                    gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
-                                    position,
-                                );
-                            });
-                        }
-                        info.set_text(&entry.item.title);
-                        active.replace(Some(ActivePlayback {
-                            profile,
-                            entry,
-                            link,
-                        }));
-                    }
                 }
             }
         })
     };
 
-    let playback_sources = RefCell::new(playback_sources);
     window.connect_close_request(move |_| {
         catalog.cancel_loads();
+        series.close();
         event_task.abort();
         if let Some(player) = &player {
-            finish(&active, player, &portal, &store, false);
-        }
-        if let Some((_, checkpoint)) = playback_sources.take() {
-            checkpoint.remove();
+            player.stop();
         }
         glib::Propagation::Proceed
     });
     window.present();
     if auto_connect {
         connect.emit_clicked();
-    }
-}
-
-fn setup_player(picture: &gtk::Picture, info: &gtk::Label) -> Option<gst::Element> {
-    let player = match gst::ElementFactory::make("playbin").build() {
-        Ok(player) => player,
-        Err(_) => {
-            info.set_text("GStreamer playbin is missing");
-            return None;
-        }
-    };
-    let sink = match gst::ElementFactory::make("gtk4paintablesink").build() {
-        Ok(sink) => sink,
-        Err(_) => {
-            info.set_text("Install GStreamer gtk4paintablesink plugin");
-            return None;
-        }
-    };
-    let paintable = sink.property::<gtk::gdk::Paintable>("paintable");
-    picture.set_paintable(Some(&paintable));
-    player.set_property("video-sink", &sink);
-    Some(player)
-}
-
-fn checkpoint(
-    active: &RefCell<Option<ActivePlayback>>,
-    player: &gst::Element,
-    store: &Store,
-    finished: bool,
-) -> Option<u64> {
-    let active = active.borrow();
-    let ActivePlayback { profile, entry, .. } = active.as_ref()?;
-    let position = player
-        .query_position::<gst::ClockTime>()
-        .map(|time| time.seconds())
-        .unwrap_or(0);
-    let duration = player
-        .query_duration::<gst::ClockTime>()
-        .map(|time| time.seconds())
-        .unwrap_or(0);
-    let (profile, kind, id) = (*profile, entry.item.kind.clone(), entry.item.id.clone());
-    let _ = store.post(move |db| {
-        if let Err(error) = db.progress(
-            profile,
-            &kind,
-            &id,
-            position as i64,
-            duration as i64,
-            finished && kind != "live",
-        ) {
-            eprintln!("Could not save playback progress: {error}");
-        }
-    });
-    Some(position)
-}
-
-fn finish(
-    active: &RefCell<Option<ActivePlayback>>,
-    player: &gst::Element,
-    portal: &PortalSender,
-    store: &Store,
-    finished: bool,
-) {
-    let position = checkpoint(active, player, store, finished);
-    let _ = player.set_state(gst::State::Null);
-    if let Some(playback) = active.take() {
-        let _ = portal.send(Command::Finish(playback.link, position));
     }
 }

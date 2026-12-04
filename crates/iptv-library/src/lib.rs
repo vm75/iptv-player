@@ -96,6 +96,13 @@ impl Library {
     pub fn mark(&self,profile:i64,kind:&str,id:&str,watched:bool)->Result<()>{
         self.db.execute("INSERT INTO watch(profile,kind,id,position,duration,watched) VALUES(?1,?2,?3,0,0,?4) ON CONFLICT(profile,kind,id) DO UPDATE SET watched=excluded.watched,position=CASE WHEN excluded.watched=0 THEN 0 ELSE watch.position END",params![profile,kind,id,watched])?;Ok(())
     }
+    pub fn watch_state(&self, profile: i64, kind: &str, id: &str) -> Result<Option<(i64, bool)>> {
+        self.db.query_row(
+            "SELECT position, watched FROM watch WHERE profile=?1 AND kind=?2 AND id=?3",
+            params![profile, kind, id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()
+    }
     pub fn collection(&self,profile:i64,name:&str)->Result<i64>{
         self.db.execute("INSERT OR IGNORE INTO collections(profile,name) VALUES(?1,?2)",params![profile,name])?;
         self.db.query_row("SELECT id FROM collections WHERE profile=?1 AND name=?2",params![profile,name],|r|r.get(0))

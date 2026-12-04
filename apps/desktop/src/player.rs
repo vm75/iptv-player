@@ -1,0 +1,389 @@
+use crate::{Command, PortalSender, Store};
+use gst::prelude::*;
+use gtk::glib;
+use iptv_library::Entry;
+use iptv_providers::stalker::Playback;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+use tokio::sync::oneshot;
+
+#[derive(Clone)]
+pub struct Episode {
+    pub movie: String,
+    pub season: String,
+    pub id: String,
+    pub number: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct Selection {
+    pub entry: Entry,
+    pub episode: Option<Episode>,
+}
+
+impl Selection {
+    fn is_live(&self) -> bool {
+        self.entry.item.kind == "live"
+    }
+}
+
+struct Session {
+    profile: i64,
+    selection: Selection,
+    link: Playback,
+    started: Instant,
+    retried: bool,
+    resume: Option<gst::ClockTime>,
+}
+
+pub struct Player {
+    pipeline: gst::Element,
+    info: gtk::Label,
+    portal: PortalSender,
+    store: Store,
+    active: RefCell<Option<Session>>,
+    pending: RefCell<Option<glib::JoinHandle<()>>>,
+    paused: Cell<bool>,
+    buffering: Cell<bool>,
+    bus: RefCell<Option<gst::bus::BusWatchGuard>>,
+    timer: RefCell<Option<glib::SourceId>>,
+}
+
+impl Player {
+    pub fn new(
+        picture: &gtk::Picture,
+        info: &gtk::Label,
+        portal: PortalSender,
+        store: Store,
+    ) -> Option<Rc<Self>> {
+        let pipeline = match gst::ElementFactory::make("playbin3").build() {
+            Ok(player) => player,
+            Err(_) => {
+                info.set_text("GStreamer playbin3 is missing.");
+                return None;
+            }
+        };
+        let sink = match gst::ElementFactory::make("gtk4paintablesink").build() {
+            Ok(sink) => sink,
+            Err(_) => {
+                info.set_text("Install the GStreamer gtk4paintablesink plugin.");
+                return None;
+            }
+        };
+        picture.set_paintable(Some(&sink.property::<gtk::gdk::Paintable>("paintable")));
+        pipeline.set_property("video-sink", &sink);
+        if let Some(sink) = wslg_audio_fallback() {
+            pipeline.set_property("audio-sink", &sink);
+        }
+        pipeline
+            .downcast_ref::<gst::Bin>()
+            .expect("playbin3 is a bin")
+            .connect_deep_element_added(|_, _, element| configure_http(element));
+
+        let player = Rc::new(Self {
+            pipeline,
+            info: info.clone(),
+            portal,
+            store,
+            active: RefCell::default(),
+            pending: RefCell::default(),
+            paused: Cell::default(),
+            buffering: Cell::default(),
+            bus: RefCell::default(),
+            timer: RefCell::default(),
+        });
+        let weak = Rc::downgrade(&player);
+        player.bus.replace(Some(
+            player
+                .pipeline
+                .bus()
+                .expect("bus")
+                .add_watch_local(move |_, message| {
+                    if let Some(player) = weak.upgrade() {
+                        player.on_message(message);
+                    }
+                    glib::ControlFlow::Continue
+                })
+                .expect("bus watch"),
+        ));
+        let weak = Rc::downgrade(&player);
+        player.timer.replace(Some(glib::timeout_add_local(
+            Duration::from_secs(10),
+            move || {
+                if let Some(player) = weak.upgrade() {
+                    player.checkpoint(false);
+                }
+                glib::ControlFlow::Continue
+            },
+        )));
+        Some(player)
+    }
+
+    pub fn play(self: &Rc<Self>, profile: i64, selection: Selection) {
+        self.stop();
+        self.resolve(profile, selection, false);
+    }
+
+    fn resolve(self: &Rc<Self>, profile: i64, mut selection: Selection, retried: bool) {
+        let title = &selection.entry.item.title;
+        if retried {
+            self.info.set_text(&format!("Reconnecting to {title}…"));
+        } else {
+            self.info.set_text(&format!("Opening {title}…"));
+        }
+        let weak = Rc::downgrade(self);
+        let store = self.store.clone();
+        let portal = self.portal.clone();
+        let task = glib::MainContext::default().spawn_local(async move {
+            if selection.episode.is_some() {
+                let id = selection.entry.item.id.clone();
+                if let Ok(Some((position, watched))) = store
+                    .run(move |db| db.watch_state(profile, "episode", &id))
+                    .await
+                {
+                    selection.entry.position = position;
+                    selection.entry.watched = watched;
+                }
+            }
+
+            let (reply, response) = oneshot::channel();
+            let result = if portal.send(Command::Play(selection.clone(), reply)).is_ok() {
+                response
+                    .await
+                    .unwrap_or_else(|_| Err("The portal worker is unavailable.".into()))
+            } else {
+                Err("The portal worker is unavailable.".into())
+            };
+            let Some(player) = weak.upgrade() else {
+                if let Ok(link) = result {
+                    let _ = portal.send(Command::Finish(link, None));
+                }
+                return;
+            };
+            player.pending.take();
+            match result {
+                Ok(link) => player.start(profile, selection, link, retried),
+                Err(error) => player.info.set_text(&format!(
+                    "Could not open {}: {error}",
+                    selection.entry.item.title
+                )),
+            }
+        });
+        self.pending.replace(Some(task));
+    }
+
+    fn start(self: &Rc<Self>, profile: i64, selection: Selection, link: Playback, retried: bool) {
+        self.buffering.set(false);
+        self.pipeline.set_property("uri", link.url.as_str());
+        let entry = &selection.entry;
+        let resume = (!selection.is_live() && entry.position > 0 && !entry.watched)
+            .then(|| gst::ClockTime::from_seconds(entry.position as u64));
+        self.info.set_text(&entry.item.title);
+        self.active.replace(Some(Session {
+            profile,
+            selection,
+            link,
+            started: Instant::now(),
+            retried,
+            resume,
+        }));
+        if self.pipeline.set_state(gst::State::Playing).is_err() {
+            self.failed("GStreamer could not start the stream.");
+        }
+    }
+
+    pub fn toggle_pause(&self) {
+        if self.active.borrow().is_none() {
+            return;
+        }
+        self.paused.set(!self.paused.get());
+        self.update_state();
+    }
+
+    fn update_state(&self) {
+        let state = if self.paused.get() || self.buffering.get() {
+            gst::State::Paused
+        } else {
+            gst::State::Playing
+        };
+        let _ = self.pipeline.set_state(state);
+    }
+
+    fn on_message(self: &Rc<Self>, message: &gst::Message) {
+        let Some(is_live) = self
+            .active
+            .borrow()
+            .as_ref()
+            .map(|session| session.selection.is_live())
+        else {
+            return;
+        };
+        match message.view() {
+            gst::MessageView::Buffering(buffering) => {
+                if buffering.buffering_stats().0 == gst::BufferingMode::Live {
+                    return;
+                }
+                let buffering = buffering.percent() < 100;
+                if self.buffering.replace(buffering) != buffering {
+                    self.update_state();
+                }
+            }
+            gst::MessageView::AsyncDone(_) if message.src() == Some(self.pipeline.upcast_ref()) => {
+                let resume = self
+                    .active
+                    .borrow_mut()
+                    .as_mut()
+                    .and_then(|session| session.resume.take());
+                if let Some(position) = resume {
+                    let _ = self
+                        .pipeline
+                        .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, position);
+                }
+            }
+            gst::MessageView::Eos(_) if is_live => {
+                self.failed("The live stream ended.");
+            }
+            gst::MessageView::Eos(_) => {
+                self.end(true);
+                self.info.set_text("Playback finished.");
+            }
+            gst::MessageView::Error(error) => {
+                // GStreamer error strings can include the signed media URL.
+                let error = error.error();
+                let reason = if let Some(kind) = error.kind::<gst::ResourceError>() {
+                    format!("Stream resource error ({kind:?}).")
+                } else if let Some(kind) = error.kind::<gst::StreamError>() {
+                    format!("Stream error ({kind:?}).")
+                } else if let Some(kind) = error.kind::<gst::CoreError>() {
+                    format!("Player error ({kind:?}).")
+                } else {
+                    "GStreamer could not play the stream.".into()
+                };
+                self.failed(&reason);
+            }
+            _ => {}
+        }
+    }
+
+    fn failed(self: &Rc<Self>, reason: &str) {
+        let retry = self
+            .active
+            .borrow()
+            .as_ref()
+            .filter(|session| {
+                session.selection.is_live()
+                    && !session.retried
+                    && session.started.elapsed() < Duration::from_secs(15)
+            })
+            .map(|session| (session.profile, session.selection.clone()));
+        self.end(false);
+        if let Some((profile, selection)) = retry {
+            self.resolve(profile, selection, true);
+        } else {
+            self.info.set_text(reason);
+        }
+    }
+
+    fn checkpoint(&self, finished: bool) -> Option<u64> {
+        let active = self.active.borrow();
+        let session = active.as_ref()?;
+        if session.resume.is_some() {
+            return None;
+        }
+        let entry = &session.selection.entry;
+        let position = self.pipeline.query_position::<gst::ClockTime>()?.seconds();
+        if session.selection.is_live() || (position == 0 && !finished) {
+            return Some(position);
+        }
+        let duration = self
+            .pipeline
+            .query_duration::<gst::ClockTime>()
+            .map_or(0, |time| time.seconds());
+        let (profile, kind, id) = (
+            session.profile,
+            entry.item.kind.clone(),
+            entry.item.id.clone(),
+        );
+        let _ = self.store.post(move |db| {
+            if let Err(error) = db.progress(
+                profile,
+                &kind,
+                &id,
+                position as i64,
+                duration as i64,
+                finished,
+            ) {
+                eprintln!("Could not save playback progress: {error}");
+            }
+        });
+        Some(position)
+    }
+
+    fn end(&self, finished: bool) {
+        let position = self.checkpoint(finished);
+        let _ = self.pipeline.set_state(gst::State::Null);
+        if let Some(session) = self.active.take() {
+            let _ = self.portal.send(Command::Finish(session.link, position));
+        }
+    }
+
+    pub fn stop(&self) {
+        let pending = self.pending.take();
+        if pending.is_some() || self.active.borrow().is_some() {
+            self.info.set_text("Playback stopped.");
+        }
+        if let Some(task) = pending {
+            task.abort();
+        }
+        self.paused.set(false);
+        self.end(false);
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.stop();
+        if let Some(timer) = self.timer.take() {
+            timer.remove();
+        }
+    }
+}
+
+fn configure_http(element: &gst::Element) {
+    if !element
+        .factory()
+        .is_some_and(|factory| factory.name() == "souphttpsrc")
+    {
+        return;
+    }
+    element.set_property("user-agent", "Lavf53.32.100");
+    // Typefinding and VOD seeks need byte offsets in the uncompressed stream.
+    let headers = gst::Structure::builder("headers")
+        .field("Accept-Encoding", "identity")
+        .build();
+    element.set_property("extra-headers", headers);
+}
+
+fn wslg_audio_fallback() -> Option<gst::Element> {
+    const SOCKET: &str = "/mnt/wslg/PulseServer";
+    if !std::path::Path::new(SOCKET).exists() {
+        return None;
+    }
+
+    let sink = gst::ElementFactory::make("pulsesink").build().ok()?;
+    // WSLg can provide a local audio socket even when PULSE_SERVER points to
+    // an unavailable TCP endpoint. Keep normal sink selection if it works.
+    let available = sink.set_state(gst::State::Ready).is_ok();
+    let _ = sink.set_state(gst::State::Null);
+    if available {
+        return None;
+    }
+
+    sink.set_property("server", format!("unix:{SOCKET}"));
+    let available = sink.set_state(gst::State::Ready).is_ok();
+    let _ = sink.set_state(gst::State::Null);
+    available.then_some(sink)
+}

@@ -91,6 +91,11 @@ impl Page {
     pub fn total_pages(&self) -> usize { self.total_items.div_ceil(self.page_size.max(1)).max(1) }
 }
 pub struct Playback { pub url: Url, pub command: String, pub video_id: Option<String>, pub file_id: Option<String>, pub series: String }
+pub struct SeriesEntry {
+    pub id: String,
+    pub title: String,
+    pub number: Option<String>,
+}
 pub struct Stalker {
     config: Config,
     client: Client,
@@ -123,6 +128,35 @@ fn page(v: Value) -> Result<Page> {
     let page_size = number(&v["max_page_items"]).filter(|x| *x > 0).unwrap_or(rows.len().max(1));
     Ok(Page { rows, total_items, page_size })
 }
+fn media_file_id(command: &str) -> Option<&str> {
+    command.strip_prefix("/media/file_")?.strip_suffix(".mpg")
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+}
+
+fn enabled(value: &Value) -> bool {
+    value == true || value == 1 || value.as_str().is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+}
+
+fn series_entry(row: &Value, episode: bool) -> Option<SeriesEntry> {
+    if enabled(&row["is_file"]) || (episode && enabled(&row["is_season"])) {
+        return None;
+    }
+    let (id_key, title_key, number_keys, label) = if episode {
+        ("episode_id", "series_name", &["series_number", "episode_number"][..], "Episode")
+    } else {
+        if enabled(&row["is_episode"]) {
+            return None;
+        }
+        ("season_id", "season_name", &["season_number"][..], "Season")
+    };
+    let id = [id_key, "id"].into_iter()
+        .find_map(|key| field(row, &[key]).filter(|id| id != "0"))?;
+    let number = field(row, number_keys).filter(|n| n != "0");
+    let title = field(row, &["name", "title", title_key])
+        .unwrap_or_else(|| format!("{label} {}", number.as_deref().unwrap_or(&id)));
+    Some(SeriesEntry { id, title, number })
+}
+
 fn playback(v: Value) -> Result<Playback> {
     if v.get("error").is_some_and(|e| !e.is_null() && e != false && e != "" && e != 0) {
         return Err(Error::Response("create_link rejected"));
@@ -130,7 +164,9 @@ fn playback(v: Value) -> Result<Playback> {
     for field in ["cmd", "url"] {
         if let Some(command) = v[field].as_str() {
             let s = command.trim();
-            let s = s.strip_prefix("ffmpeg ").or_else(|| s.strip_prefix("ffrt ")).unwrap_or(s);
+            let s = s.split_once(char::is_whitespace)
+                .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("ffmpeg") || prefix.eq_ignore_ascii_case("ffrt"))
+                .map_or(s, |(_, url)| url.trim_start());
             if let Ok(url) = Url::parse(s) {
                 if matches!(url.scheme(), "http" | "https") && url.host_str().is_some() && url.username().is_empty() && url.password().is_none() {
                     return Ok(Playback { url, command: command.into(), video_id: None, file_id: None, series: String::new() });
@@ -216,7 +252,7 @@ impl Stalker {
         let result = self.call(module,action,params.clone(),true,true).await;
         if matches!(&result, Err(Error::Unauthorized)) {
             self.token = None; self.authenticated = None;
-            if action.starts_with("get_") {
+            if action.starts_with("get_") || action == "create_link" {
                 self.authenticate().await?;
                 let retry = self.call(module,action,params,true,true).await;
                 if matches!(&retry, Err(Error::Unauthorized)) { self.token = None; self.authenticated = None; }
@@ -300,6 +336,25 @@ impl Stalker {
         if movie.is_empty() || p == 0 { return Err(Error::Configuration); }
         page(self.request("vod","get_ordered_list",vec![("movie_id",movie.into()),("season_id",season.unwrap_or("0").into()),("episode_id","0".into()),("p",p.to_string())]).await?)
     }
+    pub async fn series_entries(&mut self, movie: &str, season: Option<&str>) -> Result<Vec<SeriesEntry>> {
+        let mut entries = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut pages = 1;
+        let mut p = 1;
+        while p <= pages {
+            let data = self.series_page(movie, season, p).await?;
+            if p == 1 {
+                pages = data.total_pages();
+            }
+            if pages > 10_000 || (data.rows.is_empty() && p < pages) {
+                return Err(Error::Response("incomplete series listing"));
+            }
+            entries.extend(data.rows.iter().filter_map(|row| series_entry(row, season.is_some()))
+                .filter(|entry| seen.insert(entry.id.clone())));
+            p += 1;
+        }
+        Ok(entries)
+    }
     pub async fn file_page(&mut self, movie: &str, season: Option<&str>, episode: Option<&str>) -> Result<Page> {
         let mut args = vec![("movie_id",movie.into()),("p","1".into())];
         if let Some(s) = season { args.push(("season_id",s.into())); }
@@ -316,13 +371,22 @@ impl Stalker {
         Ok(link)
     }
     pub async fn resolve_video(&mut self, movie: &str, season: Option<&str>, episode: Option<&str>, number: Option<&str>) -> Result<Playback> {
-        let rows = self.file_page(movie,season,episode).await?.rows;
+        self.resolve_video_with_command(movie, season, episode, number, None).await
+    }
+    pub async fn resolve_video_with_command(&mut self, movie: &str, season: Option<&str>, episode: Option<&str>, number: Option<&str>, catalog_cmd: Option<&str>) -> Result<Playback> {
+        let mut rows = self.file_page(movie,season,episode).await?.rows;
+        if rows.is_empty() {
+            if let Some(cmd) = catalog_cmd.filter(|cmd| media_file_id(cmd).is_some()) {
+                rows.push(json!({"cmd": cmd}));
+            }
+        }
         let series = if episode.is_some() { number.unwrap_or("1") } else { "" };
         let mut attempted = std::collections::HashSet::new();
         for row in rows {
-            let id = field(&row,&["file_id","id"]);
+            let cmd = row["cmd"].as_str().filter(|s| !s.is_empty());
+            let id = cmd.and_then(media_file_id).map(str::to_owned).or_else(|| field(&row,&["file_id","id"]));
             let mut commands = Vec::new();
-            if let Some(cmd) = row["cmd"].as_str().filter(|s|!s.is_empty()) { commands.push(cmd.to_owned()); }
+            if let Some(cmd) = cmd { commands.push(cmd.to_owned()); }
             if let Some(id) = &id { commands.push(format!("/media/file_{id}.mpg")); }
             for cmd in commands {
                 if !attempted.insert(cmd.clone()) { continue; }
@@ -431,5 +495,18 @@ mod tests {
     #[test] fn links() {
         assert_eq!(playback(json!({"cmd":"ffmpeg https://example.test/video"})).unwrap().url.host_str(),Some("example.test"));
         assert!(playback(json!({"cmd":"file:///etc/passwd"})).is_err());
+        let link = playback(json!({"cmd": "FFRT\thttps://example.test/live.m3u8?token=one%2Ftwo"})).unwrap();
+        assert_eq!(link.url.query(), Some("token=one%2Ftwo"));
+    }
+
+    #[test]
+    fn series_rows_keep_portal_ids_separate_from_episode_numbers() {
+        let season = series_entry(&json!({"id": "999", "season_id": 42, "season_number": 2}), false).unwrap();
+        assert_eq!(season.id, "42");
+        assert_eq!(season.title, "Season 2");
+        let episode = series_entry(&json!({"id": "51", "episode_id": "0", "series_number": 3}), true).unwrap();
+        assert_eq!(episode.id, "51");
+        assert_eq!(episode.number.as_deref(), Some("3"));
+        assert!(series_entry(&json!({"id": "90", "is_file": "1"}), true).is_none());
     }
 }
