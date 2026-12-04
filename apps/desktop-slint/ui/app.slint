@@ -17,6 +17,25 @@ export struct PortalRow { id: string, title: string, active: bool }
 
 component SidebarLink inherits NavItem { }
 
+// A narrow layout participant, not an overlay: the adjacent pane owns its size.
+component SplitHandle inherits Rectangle {
+    callback drag(length);
+    callback reset();
+    width: 8px;
+    min-height: 0px;
+    vertical-stretch: 1;
+    Rectangle {
+        width: hit.has-hover || hit.pressed ? 3px : 1px;
+        height: parent.height;
+        background: hit.has-hover || hit.pressed ? Theme.accent : Theme.border;
+    }
+    hit := TouchArea {
+        mouse-cursor: col-resize;
+        moved => { if self.pressed { root.drag(self.mouse-x - self.pressed-x); } }
+        double-clicked => { root.reset(); }
+    }
+}
+
 component Sidebar inherits Rectangle {
     in property <string> active-screen;
     in property <string> active-profile-name;
@@ -208,7 +227,7 @@ component ContinueWatching inherits Rectangle {
     clip: true;
     private property <length> grid-width: max(1px, root.width - 12px);
     private property <length> card-gap: root.grid-width >= 850px ? 18px : 12px;
-    private property <int> columns: max(1, min(5, Math.floor((root.grid-width + root.card-gap) / (148px + root.card-gap))));
+    private property <int> columns: max(1, min(8, Math.floor((root.grid-width + root.card-gap) / (175px + root.card-gap))));
     private property <length> card-width: min(260px, max(1px, (root.grid-width - (root.columns - 1) * root.card-gap) / root.columns));
     private property <length> card-height: root.card-width * 1.5 + 86px;
     private property <length> grid-height: Math.ceil(root.items.length * 1.0 / root.columns) * (root.card-height + root.card-gap);
@@ -364,19 +383,23 @@ export component AppWindow inherits Window {
     background: Theme.canvas;
     private property <bool> narrow-window: root.width < 900px;
     private property <length> content-padding: root.narrow-window ? 10px : 24px;
-    private property <length> content-width: max(0px, root.width - root.shell-sidebar-width - 2 * root.content-padding);
+    private property <length> content-width: max(0px, root.width - root.shell-sidebar-width - (root.effective-compact-sidebar ? 0px : 8px) - 2 * root.content-padding);
     private property <bool> compact-live: root.content-width < 850px;
-    private property <length> catalog-category-width: root.narrow-window ? 130px : min(224px, max(174px, root.content-width * 0.20));
-    private property <length> live-category-width: root.compact-live ? min(180px, root.content-width * 0.30) : min(260px, max(170px, root.content-width * 0.20));
-    private property <length> live-player-width: max(300px, root.content-width * 0.44);
+    private property <float> sidebar-ratio: 0.20;
+    private property <float> category-ratio: 0.20;
+    private property <float> player-ratio: 0.44;
+    private property <length> category-min: root.narrow-window ? 104px : 144px;
+    private property <length> catalog-category-width: min(root.content-width * 0.42, max(root.category-min, root.content-width * root.category-ratio));
+    private property <length> live-category-width: min(root.content-width * (root.compact-live ? 0.42 : 0.27), max(root.category-min, root.content-width * root.category-ratio));
+    private property <length> live-player-width: min(root.content-width - root.live-category-width - 220px, max(300px, root.content-width * root.player-ratio));
     private property <bool> live-session-visible: root.playback-kind == "live" && root.selected-channel-id != "";
-    out property <int> catalog-columns: max(1, min(8, Math.floor((root.content-width - root.catalog-category-width - 12px) / 156px)));
+    out property <int> catalog-columns: max(1, min(8, Math.floor((root.content-width - root.catalog-category-width - 20px) / 156px)));
     in-out property <bool> catalog-list-mode: false;
     callback reflow-catalog();
     changed catalog-columns => { root.reflow-catalog(); }
     private property <bool> narrow-sidebar-open: false;
     private property <bool> effective-compact-sidebar: root.narrow-window ? !root.narrow-sidebar-open : root.sidebar-collapsed;
-    private property <length> shell-sidebar-width: root.effective-compact-sidebar ? 60px : (root.narrow-window ? 168px : min(320px, max(204px, root.width * 0.20)));
+    private property <length> shell-sidebar-width: root.effective-compact-sidebar ? 60px : (root.narrow-window ? min(192px, root.width * 0.27) : min(root.width * 0.36, max(168px, root.width * root.sidebar-ratio)));
     in-out property <bool> live-player-expanded: false;
     in-out property <string> active-category-id: "";
 
@@ -575,19 +598,18 @@ export component AppWindow inherits Window {
                 reject
             }
         }
-        Rectangle {
-        // Independently bound panes: child minimum sizes cannot expand the
-        // outer viewport or push the content past the window edge.
+        HorizontalLayout {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
-        clip: true;
+        spacing: 0px;
+        min-width: 0px;
+        min-height: 0px;
         Sidebar {
-            x: 0px;
-            y: 0px;
             width: root.shell-sidebar-width;
-            height: parent.height;
+            min-height: 0px;
+            vertical-stretch: 1;
             active-screen: root.active-screen;
             active-profile-name: root.active-profile-name;
             active-profile-id: root.active-profile-id;
@@ -605,13 +627,19 @@ export component AppWindow inherits Window {
             switch-profile(id, name) => { root.switch-profile(id, name); }
             connect => { root.connect-portal(); }
         }
+        if !root.effective-compact-sidebar: SplitHandle {
+            drag(delta) => { root.sidebar-ratio = min(0.36, max(0.12, (root.shell-sidebar-width + delta) / max(1px, root.width))); }
+            reset => { root.sidebar-ratio = 0.20; }
+        }
         Rectangle {
-            x: root.shell-sidebar-width;
-            y: 0px;
-            width: max(0px, parent.width - self.x);
-            height: parent.height;
+            min-width: 0px;
+            min-height: 0px;
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
             clip: true;
         VerticalLayout {
+            width: parent.width;
+            height: parent.height;
             padding: root.content-padding;
             spacing: root.narrow-window ? 6px : 12px;
             min-width: 0px;
@@ -619,9 +647,11 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 height: root.narrow-window ? 36px : 44px;
                 spacing: 8px;
-                Text { text: root.active-screen == "Home" ? "Continue Watching" : root.active-screen; color: Theme.text; font-size: root.narrow-window ? 20px : Theme.heading-size; font-weight: 700; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                Text { text: root.active-screen == "Home" ? "Continue Watching" : root.active-screen; color: Theme.text; font-size: root.narrow-window ? 20px : Theme.heading-size; font-weight: 700; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; }
                 if root.active-screen == "Live TV" || root.active-screen == "Movies" || root.active-screen == "TV Series": LineEdit {
-                    width: root.narrow-window ? 155px : min(320px, root.content-width * 0.35);
+                    preferred-width: min(320px, root.content-width * 0.35);
+                    min-width: 80px;
+                    horizontal-stretch: 0;
                     placeholder-text: root.active-screen == "Live TV" ? "Filter channels..." : (root.active-screen == "Movies" ? "Filter movies..." : "Filter series...");
                     text <=> root.catalog-filter;
                     edited(text) => { root.catalog-scroll-y = 0px; root.filter-catalog(text); }
@@ -703,6 +733,8 @@ export component AppWindow inherits Window {
                 background: Theme.canvas;
                 border-width: 0px;
                 VerticalLayout {
+                    width: parent.width;
+                    height: parent.height;
                     padding: 0px;
                     spacing: 8px;
                     min-height: 0px;
@@ -853,7 +885,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     if root.active-screen == "Live TV" || root.active-screen == "Movies" || root.active-screen == "TV Series": HorizontalLayout {
-                        spacing: 12px;
+                        spacing: 0px;
                         min-width: 0px;
                         min-height: 0px;
                         vertical-stretch: 1;
@@ -877,6 +909,12 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
+                            }
+                            if root.active-screen != "Live TV" || !root.compact-live || !root.live-player-expanded: SplitHandle {
+                                drag(delta) => {
+                                    root.category-ratio = min(0.42, max(0.10, ((root.active-screen == "Live TV" ? root.live-category-width : root.catalog-category-width) + delta) / max(1px, root.content-width)));
+                                }
+                                reset => { root.category-ratio = 0.20; }
                             }
                             if root.active-screen == "Live TV" && (!root.compact-live || !root.live-player-expanded): Rectangle {
                                 min-width: 0px; min-height: 0px; horizontal-stretch: 1;
@@ -933,12 +971,16 @@ export component AppWindow inherits Window {
                                     Button { text: item.favorite ? "♥" : "♡"; primary: item.favorite; clicked => { root.toggle-favorite(item.kind, item.id); } }
                                 }
                             }
-                            if root.active-screen == "Live TV" && (!root.compact-live || root.live-player-expanded): Rectangle {
-                                preferred-width: root.live-player-width;
+                            if root.active-screen == "Live TV" && !root.compact-live: SplitHandle {
+                                drag(delta) => { root.player-ratio = min(0.65, max(0.25, (root.live-player-width - delta) / max(1px, root.content-width))); }
+                                reset => { root.player-ratio = 0.44; }
+                            }
+                            if root.active-screen == "Live TV" && (!root.compact-live || root.live-player-expanded): live-pane := Rectangle {
+                                preferred-width: root.compact-live ? root.content-width : root.live-player-width;
                                 max-width: root.compact-live ? 10000px : root.live-player-width;
-                                min-width: 0px;
+                                min-width: root.compact-live ? 0px : root.live-player-width;
                                 min-height: 0px;
-                                horizontal-stretch: root.compact-live ? 1 : 0;
+                                horizontal-stretch: 1;
                                 background: Theme.canvas;
                                 border-width: 0px;
                                 clip: true;
@@ -952,7 +994,7 @@ export component AppWindow inherits Window {
                                         padding: 0px;
                                         spacing: 10px;
                                         Rectangle {
-                                            height: self.width * 9 / 16;
+                                            height: min(self.width * 9 / 16, max(96px, live-pane.height * 0.58));
                                             background: #08080a; border-radius: Theme.radius; border-width: 1px; border-color: Theme.border; clip: true;
                                             if root.live-session-visible: Image { source: root.video-frame; image-fit: root.playback-aspect == "stretch" ? ImageFit.fill : (root.playback-aspect == "fill" ? ImageFit.cover : ImageFit.contain); width: parent.width; height: parent.height; }
                                         }
