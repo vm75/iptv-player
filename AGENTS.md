@@ -1,0 +1,44 @@
+# Repository guide
+
+This project is a Stalker IPTV client. The Rust workspace contains a UI-independent backend and a GTK/GStreamer desktop prototype. The Python/Textual client remains runnable and serves as a migration reference.
+
+## Required engineering principles
+
+- **KISS (Keep It Simple).** Use the simplest design that meets the current requirements. Follow existing conventions and keep changes focused. Introduce abstractions, dependencies, or configuration only when they solve a concrete problem in the current task.
+- **YAGNI (You Aren’t Gonna Need It).** Implement only what the task and current requirements call for. Leave speculative features, extension points, and unrelated refactors out of the change.
+- **DRY (Don’t Repeat Yourself).** Give each shared rule, invariant, and documented fact one authoritative home. Search for existing logic before adding any. Reuse code when it represents the same behavior and can change for the same reason. Keep coincidentally similar behavior independent when sharing would add coupling or complexity.
+
+## Repository map
+
+| Path | Responsibility |
+| --- | --- |
+| `crates/iptv-providers/` | Stalker transport and request profiles |
+| `crates/iptv-library/` | SQLite schema, migrations, and library queries |
+| `crates/iptv-core/` | Shared application services and typed commands and events |
+| `apps/desktop/` | GTK interface and GStreamer playback |
+| `src/stalker_tui/` and `tests/` | Python/Textual client and its unit tests |
+
+Start with targeted searches and read the docs relevant to the change. Keep protocol and library logic UI-independent. Use the shared core interfaces for frontend behavior and keep GTK and GStreamer in the desktop app. Preserve existing user data across schema migrations. Use fixtures with redacted secrets and identifiers, and use authorized portal accounts for live verification.
+
+## Development and verification
+
+- Run Rust backend tests with `cargo test --locked -p iptv-core -p iptv-library -p iptv-providers`.
+- Run `cargo test --locked --workspace` for desktop or cross-workspace changes. See the native prerequisites and launch instructions in [Desktop](docs/DESKTOP.md).
+- Run the Python client with `uv run stalker-tui`. With its environment synced, run the unit tests with `uv run --no-sync python -m unittest discover -s tests -q`.
+
+Before finishing, run the checks relevant to the change, review the diff for scope and unintended effects, and report any checks you could not complete.
+
+## Keep documentation in sync
+
+For every change, check whether it affects documented behavior, commands, configuration, requirements, or status. Update the affected documentation in the same change. Verify commands, examples, and links against the resulting implementation and configuration. Link to the authoritative document when several pages need the same information. Keep docs unchanged when their contents remain accurate.
+
+| What changed | Where to update it |
+| --- | --- |
+| Project overview or basic usage | [README](README.md) |
+| Agent workflow, commands, or repository layout | [AGENTS.md](AGENTS.md) |
+| Component boundaries or data flow | [Architecture](docs/ARCHITECTURE.md) |
+| SQLite schema, migrations, or persistence behavior | [Database](docs/DATABASE.md) |
+| Stalker compatibility or provider behavior | [Protocol](docs/PROTOCOL.md) |
+| Desktop setup or behavior | [Desktop](docs/DESKTOP.md) |
+| CI setup or test scopes | [CI](docs/CI.md) |
+| Product requirements, milestone status, or acceptance steps | [Requirements](docs/REQUIREMENTS.md), [Roadmap](docs/ROADMAP.md), or the relevant milestone verification document in `docs/` |
