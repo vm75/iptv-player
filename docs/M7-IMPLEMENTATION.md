@@ -150,7 +150,7 @@ Complete in order; each phase is a production increment with tests, reviewable c
 
 ### M7.1 — Design and framework baseline (approved)
 - Record Slint selection, desktop-first scope, approved screens and later TV/TUI independence (this document).
-- Locate and retain approved references where available; mockups were reviewed in conversation, not verified as files in this repo. Do not fabricate assets. Textual contracts above are sufficient to begin.
+- Use the [approved mockup index](design/mockups/README.md) and its four original design images once imported; the individual Home and Live TV mocks take precedence over storyboard panels. The index documents the pending binary import. Textual contracts remain authoritative for behavior; do not fabricate assets.
 - Exit: user-approved direction and Slint selection; documentation committed.
 
 ### M7.2 — Audit and shared application API
