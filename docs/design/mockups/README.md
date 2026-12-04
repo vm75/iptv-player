@@ -8,10 +8,10 @@ The original PNGs were recovered from the design review and prepared in a reposi
 
 | File in this directory | Resolution | Scope |
 | --- | --- | --- |
-| `01-home-continue-watching.png` | 1672 × 941 | Approved minimal Home and profile selector |
-| `02-live-tv.png` | 1672 × 941 | Approved categories, channels, live player and EPG layout |
-| `03-desktop-storyboard.png` | 1536 × 1024 | All 14 reviewed screens |
-| `04-desktop-storyboard-alternate.png` | 1536 × 1024 | Alternate approved overview of the same screens |
+| [01-home-continue-watching.png](docs/design/mockups/01-home-continue-watching.png) | 1672 × 941 | Approved minimal Home and profile selector |
+| [02-live-tv.png](docs/design/mockups/02-live-tv.png) | 1672 × 941 | Approved categories, channels, live player and EPG layout |
+| [03-desktop-storyboard.png](docs/design/mockups/03-desktop-storyboard.png) | 1536 × 1024 | All 14 reviewed screens |
+| [04-desktop-storyboard-alternate.png](docs/design/mockups/04-desktop-storyboard-alternate.png) | 1536 × 1024 | Alternate approved overview of the same screens |
 
 ## Implementation precedence
 

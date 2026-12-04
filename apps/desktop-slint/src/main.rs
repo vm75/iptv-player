@@ -441,8 +441,18 @@ fn load_home(
                         20,
                     ).map_err(|error| error.to_string())?;
                     for parent in series {
-                        if let Some(mut episode) = db.next_episode(profile, &parent.entry.item.id)
-                            .map_err(|error| error.to_string())? {
+                        let series_id = serde_json::from_str::<serde_json::Value>(&parent.entry.item.raw)
+                            .ok().and_then(|raw| iptv_providers::stalker::video_id(&raw))
+                            .unwrap_or_else(|| parent.entry.item.id.clone());
+                        let episode = db.next_episode(profile, &series_id)
+                            .map_err(|error| error.to_string())?;
+                        let episode = match episode {
+                            Some(episode) => Some(episode),
+                            None if series_id != parent.entry.item.id => db.next_episode(profile, &parent.entry.item.id)
+                                .map_err(|error| error.to_string())?,
+                            None => None,
+                        };
+                        if let Some(mut episode) = episode {
                             if entries.iter().any(|item| item.entry.item.kind == episode.entry.item.kind &&
                                 item.entry.item.id == episode.entry.item.id) {
                                 continue;
@@ -2275,6 +2285,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         if let Some(window) = items_window.upgrade() {
             window.set_catalog_filter("".into());
+            window.set_active_category_id(category_id.clone());
         }
         let account = account_for_items
             .lock()

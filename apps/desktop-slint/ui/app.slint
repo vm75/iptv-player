@@ -25,10 +25,11 @@ component Sidebar inherits Rectangle {
     in property <string> connection-label;
     in property <bool> busy;
     in property <bool> auto-compact;
+    callback toggle-compact();
     in property <[ProfileRow]> profiles;
     in-out property <bool> collapsed: false;
     in-out property <bool> selector-open: false;
-    private property <bool> compact: root.auto-compact || root.collapsed;
+    private property <bool> compact: root.auto-compact;
     callback navigate(string);
     callback configure-portal();
     callback load-profiles();
@@ -64,8 +65,7 @@ component Sidebar inherits Rectangle {
                 width: 30px; height: 30px; icon: @image-url("icons/menu.svg");
                 text: "Toggle sidebar"; compact: true;
                 clicked => {
-                    if root.auto-compact { root.selector-open = !root.selector-open; if root.selector-open { root.load-profiles(); } }
-                    else { root.collapsed = !root.collapsed; }
+                    root.toggle-compact();
                 }
             }
         }
@@ -82,29 +82,6 @@ component Sidebar inherits Rectangle {
                 clicked => {
                     root.selector-open = !root.selector-open;
                     if root.selector-open { root.load-profiles(); }
-                }
-            }
-        }
-        if root.selector-open: Rectangle {
-            height: min(210px, 82px + root.profiles.length * 34px);
-            border-radius: Theme.radius; background: Theme.surface;
-            ScrollView {
-                min-width: 0px; min-height: 0px;
-                content-width: self.visible-width;
-                content-height: selector.height;
-                selector := VerticalLayout {
-                    width: parent.width;
-                    height: 72px + root.profiles.length * 34px;
-                    spacing: 2px;
-                    alignment: start;
-                    for profile in root.profiles: NavItem {
-                        text: profile.title;
-                        selected: profile.id == root.active-profile-id;
-                        enabled: !root.busy;
-                        clicked => { root.switch-profile(profile.id, profile.title); }
-                    }
-                    NavItem { text: "Manage profiles"; clicked => { root.selector-open = false; root.navigate("Profiles"); } }
-                    NavItem { text: "Switch portal"; clicked => { root.selector-open = false; root.configure-portal(); } }
                 }
             }
         }
@@ -172,7 +149,7 @@ component ContinueCard inherits Rectangle {
         background: Theme.raised; border-radius: Theme.radius; clip: true;
         Image { source: root.item.artwork; image-fit: contain; width: parent.width; height: parent.height; }
         if root.item.artwork.width == 0: Image { source: @image-url("icons/movies.svg"); width: 28px; height: 28px; }
-        if art_hit.has-hover || focus.has-focus: Rectangle {
+        if art_hit.has-hover || card_keys.has-focus: Rectangle {
             width: parent.width; height: parent.height;
             background: #00000055;
             Rectangle {
@@ -180,7 +157,7 @@ component ContinueCard inherits Rectangle {
                 Image { source: @image-url("icons/play.svg"); width: 20px; height: 20px; }
             }
         }
-        art_hit := TouchArea { clicked => { focus.focus(); root.resume(); } }
+        art_hit := TouchArea { clicked => { card_keys.focus(); root.resume(); } }
     }
     if root.item.progress-known: Rectangle {
         x: 0px; y: root.art-height + 4px; width: parent.width; height: 3px;
@@ -205,8 +182,8 @@ component ContinueCard inherits Rectangle {
     accessible-role: button;
     accessible-label: "Resume " + root.item.title;
     accessible-action-default => { root.resume(); }
-    forward-focus: focus;
-    focus := FocusScope {
+    forward-focus: card_keys;
+    card_keys := FocusScope {
         key-pressed(event) => {
             if event.text == Key.Return || event.text == " " { root.resume(); accept } else { reject }
         }
@@ -223,6 +200,11 @@ component ContinueWatching inherits Rectangle {
     callback inspect(string, string);
     min-width: 0px; min-height: 0px; vertical-stretch: 1;
     clip: true;
+    private property <length> grid-width: max(1px, root.width - 12px);
+    private property <int> columns: root.grid-width >= 1180px ? 6 : (root.grid-width >= 850px ? 5 : (root.grid-width >= 680px ? 4 : (root.grid-width >= 490px ? 3 : (root.grid-width >= 300px ? 2 : 1))));
+    private property <length> card-width: min(220px, max(1px, (root.grid-width - (root.columns - 1) * Theme.gap) / root.columns));
+    private property <length> card-height: root.card-width * 1.5 + 58px;
+    private property <length> grid-height: Math.ceil(root.items.length * 1.0 / root.columns) * (root.card-height + Theme.gap);
     if root.items.length == 0: Text {
         x: 0px; y: 12px; width: parent.width; height: 22px;
         text: "Nothing to continue watching yet."; color: Theme.muted; font-size: Theme.body-size;
@@ -230,17 +212,14 @@ component ContinueWatching inherits Rectangle {
     }
     if root.items.length > 0: ScrollView {
         min-width: 0px; min-height: 0px;
-        content-width: self.visible-width;
-        content-height: Math.ceil(root.items.length / grid.columns) * (grid.card-height + Theme.gap);
-        grid := Rectangle {
-            width: parent.width; height: parent.height;
-            property <int> columns: self.width >= 1180px ? 6 : (self.width >= 850px ? 5 : (self.width >= 680px ? 4 : (self.width >= 490px ? 3 : (self.width >= 300px ? 2 : 1))));
-            property <length> card-width: min(220px, max(1px, (self.width - (columns - 1) * Theme.gap) / columns));
-            property <length> card-height: card-width * 1.5 + 58px;
+        content-width: root.grid-width;
+        content-height: root.grid-height;
+        Rectangle {
+            x: 0px; y: 0px; width: root.grid-width; height: root.grid-height;
             for item[index] in root.items: ContinueCard {
-                x: Math.mod(index, grid.columns) * (grid.card-width + Theme.gap);
-                y: Math.floor(index / grid.columns) * (grid.card-height + Theme.gap);
-                width: grid.card-width; height: grid.card-height;
+                x: Math.mod(index, root.columns) * (root.card-width + Theme.gap);
+                y: Math.floor(index * 1.0 / root.columns) * (root.card-height + Theme.gap);
+                width: root.card-width; height: root.card-height;
                 item: item;
                 resume => { root.resume(item.kind, item.id); }
                 inspect => { root.inspect(item.artwork-kind, item.artwork-id); }
@@ -381,10 +360,13 @@ export component AppWindow inherits Window {
     preferred-height: 760px;
     min-width: 640px;
     min-height: 360px;
+    default-font-size: Theme.body-size;
     background: Theme.canvas;
     private property <bool> narrow-window: root.width < 900px;
     private property <bool> compact-live: root.width - root.shell-sidebar-width < 830px;
-    private property <length> shell-sidebar-width: root.sidebar-collapsed || root.narrow-window ? 60px : 204px;
+    private property <bool> narrow-sidebar-open: false;
+    private property <bool> effective-compact-sidebar: root.narrow-window ? !root.narrow-sidebar-open : root.sidebar-collapsed;
+    private property <length> shell-sidebar-width: root.effective-compact-sidebar ? 60px : (root.narrow-window ? 168px : 204px);
     in-out property <bool> live-player-expanded: false;
     in-out property <string> active-category-id: "";
 
@@ -571,11 +553,12 @@ export component AppWindow inherits Window {
             account-label: root.account-label;
             connection-label: root.connection-label;
             busy: root.active-profile-id == "" || root.profile-busy;
-            auto-compact: root.narrow-window;
+            auto-compact: root.effective-compact-sidebar;
+            toggle-compact => { if root.narrow-window { root.narrow-sidebar-open = !root.narrow-sidebar-open; } else { root.sidebar-collapsed = !root.sidebar-collapsed; } }
             profiles: root.profiles;
             collapsed <=> root.sidebar-collapsed;
             selector-open <=> root.profile-selector-open;
-            navigate(page) => { root.navigate(page); }
+            navigate(page) => { root.narrow-sidebar-open = false; root.navigate(page); }
             configure-portal => { root.configure-portal(); }
             load-profiles => { root.load-profiles(); }
             switch-profile(id, name) => { root.switch-profile(id, name); }
@@ -700,8 +683,13 @@ export component AppWindow inherits Window {
                     }
                     if root.active-screen == "Player": Text { text: root.playback-status; color: Theme.muted; }
                     if root.active-screen == "Player": Text { text: root.playback-title; color: Theme.text; font-size: 18px; }
-                    if root.active-screen == "Player": HorizontalLayout {
-                        Button { text: "−10 s"; enabled: root.playback-seekable; clicked => { root.skip-playback(-10); } }
+                    if root.active-screen == "Player": ScrollView {
+                            height: 40px;
+                            min-width: 0px;
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 4px;
+                                Button { text: "−10 s"; enabled: root.playback-seekable; clicked => { root.skip-playback(-10); } }
                         Button { text: root.playback-playing ? "Pause" : "Play"; clicked => { root.toggle-playback(); } }
                         Button { text: "+30 s"; enabled: root.playback-seekable; clicked => { root.skip-playback(30); } }
                         Button { text: "Stop"; clicked => { root.stop-playback(); } }
@@ -721,11 +709,17 @@ export component AppWindow inherits Window {
                         Button { text: root.playback-muted ? "Unmute" : "Mute"; clicked => { root.toggle-playback-mute(); } }
                         Button { text: "Audio tracks"; enabled: root.playback-title != ""; clicked => { root.show-playback-tracks("audio"); } }
                         Button { text: "Subtitles"; enabled: root.playback-title != ""; clicked => { root.show-playback-tracks("subtitle"); } }
-                    }
+                            }
+                        }
                     if root.active-screen == "Collection" || root.active-screen == "Series Details": Text { height: 26px; text: root.active-screen == "Collection" ? root.collection-title : root.series-title; color: Theme.text; font-size: 20px; overflow: elide; }
                     if root.active-screen == "Series Details": VerticalLayout {
-                        HorizontalLayout {
-                            Button { text: "Back to series"; clicked => { root.navigate("TV Series"); } }
+                        ScrollView {
+                            height: 40px;
+                            min-width: 0px;
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 4px;
+                                Button { text: "Back to series"; clicked => { root.navigate("TV Series"); } }
                             Rectangle { horizontal-stretch: 1; }
                             Button { text: "Refresh episodes"; clicked => { root.refresh-series(root.series-id, root.series-title); } }
                             Button { text: "Artwork"; clicked => { root.preview-media("series", root.series-id); } }
@@ -736,13 +730,20 @@ export component AppWindow inherits Window {
                             Button { text: "Mark all watched"; clicked => { root.mark-series-watched(root.series-id, true); } }
                             Button { text: "Mark all unwatched"; clicked => { root.mark-series-watched(root.series-id, false); } }
                             Button { text: "Play next"; enabled: root.next-episode-id != ""; clicked => { root.play-media("episode", root.next-episode-id); } }
+                            }
                         }
-                        HorizontalLayout {
-                            Button { text: "All seasons"; clicked => { root.selected-season = "All"; root.selected-season-title = "All seasons"; } }
+                        ScrollView {
+                            height: 40px;
+                            min-width: 0px;
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 4px;
+                                Button { text: "All seasons"; clicked => { root.selected-season = "All"; root.selected-season-title = "All seasons"; } }
                             for season in root.series-seasons: Button {
                                 text: season.title;
                                 primary: root.selected-season == season.id;
                                 clicked => { root.selected-season = season.id; root.selected-season-title = season.title; }
+                            }
                             }
                         }
                         if root.selected-season != "All": HorizontalLayout {
@@ -845,10 +846,10 @@ export component AppWindow inherits Window {
                                             init => { root.request-catalog-artwork(item.kind, item.id); }
                                             height: 39px; clip: true;
                                             border-radius: 5px;
-                                            background: root.selected-channel-id == item.id ? Theme.selection : (index % 2 == 0 ? Theme.raised : Theme.surface);
+                                            background: root.selected-channel-id == item.id ? Theme.selection : (Math.mod(index, 2) == 0 ? Theme.raised : Theme.surface);
                                             HorizontalLayout {
                                                 padding: 4px; spacing: 4px;
-                                                if !root.narrow-window: Text { width: 25px; text: (index + 1); color: Theme.subtle; font-size: 10px; vertical-alignment: center; }
+                                                if !root.narrow-window: Text { width: 25px; text: "" + (index + 1); color: Theme.subtle; font-size: 10px; vertical-alignment: center; }
                                                 Image { width: 30px; height: 25px; source: item.artwork; image-fit: contain; }
                                                 NavItem {
                                                     height: 30px; text: item.title; selected: root.selected-channel-id == item.id;
@@ -1012,6 +1013,37 @@ export component AppWindow inherits Window {
         }
         }
         }
+    if root.profile-selector-open: Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        TouchArea { clicked => { root.profile-selector-open = false; } }
+        Rectangle {
+            x: root.shell-sidebar-width > 100px ? 12px : 66px;
+            y: 96px;
+            width: min(260px, parent.width - self.x - 12px);
+            height: min(330px, min(parent.height - self.y - 12px, 122px + root.profiles.length * 36px));
+            background: Theme.surface;
+            border-width: 1px; border-color: Theme.border; border-radius: Theme.radius;
+            clip: true;
+            TouchArea { }
+            VerticalLayout {
+                padding: 8px; spacing: 3px;
+                Text { height: 21px; text: "Switch profile"; color: Theme.text; font-weight: 600; font-size: 13px; vertical-alignment: center; }
+                ListView {
+                    min-height: 0px; min-width: 0px;
+                    vertical-stretch: 1;
+                    for profile in root.profiles: NavItem {
+                        text: profile.title;
+                        icon: @image-url("icons/profile.svg");
+                        selected: profile.id == root.active-profile-id;
+                        enabled: !root.profile-busy;
+                        clicked => { root.switch-profile(profile.id, profile.title); }
+                    }
+                }
+                NavItem { text: "Manage profiles"; icon: @image-url("icons/profile.svg"); clicked => { root.profile-selector-open = false; root.navigate("Profiles"); } }
+                NavItem { text: "Switch portal"; icon: @image-url("icons/portals.svg"); clicked => { root.profile-selector-open = false; root.configure-portal(); } }
+            }
+        }
+    }
     if root.portal-editor-open: Rectangle {
         width: root.width;
         height: root.height;
