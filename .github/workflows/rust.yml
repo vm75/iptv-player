@@ -8,6 +8,7 @@ on:
         options:
           - backend
           - workspace
+          - windows
         default: backend
 permissions:
   contents: read
@@ -16,6 +17,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
+    if: inputs.scope != 'windows'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -23,7 +25,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install desktop build dependencies
         if: inputs.scope == 'workspace'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-4-dev libgstreamer1.0-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libegl-dev libgl-dev libxkbcommon-dev
       - name: Restore Rust build cache
         uses: Swatinem/rust-cache@v2
         with:
@@ -35,3 +37,52 @@ jobs:
       - name: Full workspace tests
         if: inputs.scope == 'workspace'
         run: cargo test --locked --workspace
+  windows:
+    if: inputs.scope == 'windows' || inputs.scope == 'workspace'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Install GStreamer MSVC SDK and runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '1.26.11'
+          $url = "https://gstreamer.freedesktop.org/pkg/windows/$version/msvc"
+          foreach ($name in @("gstreamer-1.0-msvc-x86_64-$version.msi", "gstreamer-1.0-devel-msvc-x86_64-$version.msi")) {
+            $file = Join-Path $env:RUNNER_TEMP $name
+            Invoke-WebRequest "$url/$name" -OutFile $file
+            $expected = ((Invoke-RestMethod "$url/$name.sha256sum").Trim() -split '\s+')[0]
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $expected) { throw "Invalid checksum for $name" }
+            $p = Start-Process msiexec.exe -ArgumentList "/i `"$file`" /qn /norestart ALLUSERS=1 ADDLOCAL=ALL" -PassThru -Wait
+            if ($p.ExitCode -notin 0, 3010) { throw "GStreamer installer failed: $($p.ExitCode)" }
+          }
+          $roots = @(
+            "$env:ProgramFiles\gstreamer\1.0\msvc_x86_64",
+            "$env:LOCALAPPDATA\Programs\gstreamer\1.0\msvc_x86_64",
+            'C:\gstreamer\1.0\msvc_x86_64'
+          )
+          $gst = $roots | Where-Object { Test-Path "$_\lib\pkgconfig\gstreamer-1.0.pc" } | Select-Object -First 1
+          if (!$gst) { throw 'GStreamer MSVC SDK installation was not found' }
+          "$gst\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "PKG_CONFIG_PATH=$gst\lib\pkgconfig" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Verify GStreamer SDK and plugins
+        shell: pwsh
+        run: |
+          pkg-config --modversion gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0
+          if ($LASTEXITCODE -ne 0) { throw 'Missing GStreamer development libraries' }
+          foreach ($plugin in @('playbin', 'appsink', 'videoconvert', 'videoscale')) {
+            gst-inspect-1.0 $plugin
+            if ($LASTEXITCODE -ne 0) { throw "Missing GStreamer plugin: $plugin" }
+          }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-msvc
+          cache-on-failure: true
+      - name: Build native Slint desktop
+        run: cargo build --locked -p iptv-desktop-slint --target x86_64-pc-windows-msvc
+      - name: Test Slint and shared Rust services
+        run: cargo test --locked -p iptv-desktop-slint -p iptv-core -p iptv-library -p iptv-providers --target x86_64-pc-windows-msvc
