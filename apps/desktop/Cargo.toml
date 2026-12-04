@@ -1,0 +1,12 @@
+[package]
+name = "iptv-desktop"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+iptv-providers = { path = "../../crates/iptv-providers" }
+iptv-library = { path = "../../crates/iptv-library" }
+gtk = { package = "gtk4", version = "0.9" }
+gst = { package = "gstreamer", version = "0.23" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros"] }
+serde_json = "1"
+url = "2"
