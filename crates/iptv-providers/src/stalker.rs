@@ -8,6 +8,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("invalid portal configuration")] Configuration,
+    #[error("portal URL must be an HTTP or HTTPS URL without embedded credentials, a query, or a fragment")]
+    PortalUrl,
     #[error("portal transport failed")] Transport,
     #[error("portal authorization failed")] Unauthorized,
     #[error("portal returned HTTP {0}")] Http(StatusCode),
@@ -23,7 +25,7 @@ pub enum Device {
 }
 #[derive(Clone)]
 pub struct Config {
-    /// Explicit load.php endpoint, no credentials or query.
+    /// Portal base URL, client page, or explicit load.php endpoint.
     pub endpoint: Url,
     pub mac: String,
     pub serial: String,
@@ -32,6 +34,55 @@ pub struct Config {
     pub timezone: String,
     pub user_agent: String,
     pub device: Device,
+}
+struct PortalUrls {
+    endpoint: Url,
+    referer: Url,
+    entry: Url,
+}
+
+impl Config {
+    /// Canonical API URL before any same-origin discovery during authentication.
+    pub fn portal_endpoint(&self) -> Result<Url> {
+        Ok(self.portal_urls()?.endpoint)
+    }
+
+    fn portal_urls(&self) -> Result<PortalUrls> {
+        let url = &self.endpoint;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none()
+            || !url.username().is_empty() || url.password().is_some()
+            || url.query().is_some() || url.fragment().is_some()
+        {
+            return Err(Error::PortalUrl);
+        }
+
+        let path = url.path().trim_end_matches('/');
+        let (root, entry_path) = if let Some(root) = path.strip_suffix("/server/load.php") {
+            (root.to_owned(), format!("{root}/c/index.html"))
+        } else if let Some(root) = path.strip_suffix("/c") {
+            (root.to_owned(), format!("{root}/c/"))
+        } else if let Some((root, _)) = path.rsplit_once("/c/") {
+            (root.to_owned(), url.path().to_owned())
+        } else if path.is_empty() {
+            ("/stalker_portal".into(), "/".into())
+        } else {
+            let root = if matches!(self.device, Device::Generic) && !path.ends_with("/stalker_portal") {
+                format!("{path}/stalker_portal")
+            } else {
+                path.to_owned()
+            };
+            let entry_path = format!("{root}/c/");
+            (root, entry_path)
+        };
+
+        let mut endpoint = url.clone();
+        endpoint.set_path(&format!("{root}/server/load.php"));
+        let mut referer = url.clone();
+        referer.set_path(&format!("{root}/c/index.html"));
+        let mut entry = url.clone();
+        entry.set_path(&entry_path);
+        Ok(PortalUrls { endpoint, referer, entry })
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind { Live, Movie, Series }
@@ -44,6 +95,7 @@ pub struct Stalker {
     config: Config,
     client: Client,
     referer: Url,
+    entry: Url,
     token: Option<String>,
     authenticated: Option<Instant>,
     bootstrapped: bool,
@@ -89,16 +141,11 @@ fn playback(v: Value) -> Result<Playback> {
     Err(Error::Response("playback URL"))
 }
 impl Stalker {
-    pub fn new(config: Config) -> Result<Self> {
-        let u = &config.endpoint;
-        if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() || !u.username().is_empty() || u.password().is_some() || u.query().is_some() || u.fragment().is_some() || !u.path().ends_with("/server/load.php") {
-            return Err(Error::Configuration);
-        }
-        let mut referer = u.clone();
-        let path = u.path().trim_end_matches("/server/load.php").to_owned();
-        referer.set_path(&format!("{path}/c/index.html"));
+    pub fn new(mut config: Config) -> Result<Self> {
+        let PortalUrls { endpoint, referer, entry } = config.portal_urls()?;
+        config.endpoint = endpoint;
         let client = Client::builder().timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_| Error::Transport)?;
-        Ok(Self { config, client, referer, token: None, authenticated: None, bootstrapped: false })
+        Ok(Self { config, client, referer, entry, token: None, authenticated: None, bootstrapped: false })
     }
     async fn call(&self, module: &str, action: &str, mut params: Params, auth: bool, token_cookie: bool) -> Result<Value> {
         if matches!(&self.config.device, Device::Mag520 { .. }) && module == "vod" && action == "get_ordered_list" {
@@ -180,12 +227,14 @@ impl Stalker {
     }
     async fn bootstrap(&mut self) -> Result<()> {
         let origin = self.config.endpoint.origin();
-        let mut url = self.referer.clone();
+        let mut url = self.entry.clone();
         for _ in 0..6 {
-            if url.origin() != origin || !url.username().is_empty() || url.password().is_some() { return Err(Error::Configuration); }
+            if url.origin() != origin || !url.username().is_empty() || url.password().is_some() {
+                return Err(Error::Response("portal page redirected outside the configured origin or to a URL with embedded credentials"));
+            }
             let r = self.client.get(url.clone()).header("User-Agent", &self.config.user_agent).header("Accept","text/html,application/xhtml+xml").send().await.map_err(|_|Error::Transport)?;
             if r.status().is_redirection() {
-                url = url.join(r.headers().get("Location").and_then(|v|v.to_str().ok()).ok_or(Error::Response("redirect"))?).map_err(|_|Error::Configuration)?;
+                url = url.join(r.headers().get("Location").and_then(|v|v.to_str().ok()).ok_or(Error::Response("redirect"))?).map_err(|_|Error::Response("invalid portal page redirect URL"))?;
                 continue;
             }
             if r.status().is_success() {
@@ -318,6 +367,62 @@ impl Stalker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn config(url: &str, device: Device) -> Config {
+        Config {
+            endpoint: Url::parse(url).unwrap(),
+            mac: String::new(),
+            serial: String::new(),
+            device_id: String::new(),
+            device_id2: String::new(),
+            timezone: String::new(),
+            user_agent: String::new(),
+            device,
+        }
+    }
+
+    #[test]
+    fn accepts_python_portal_urls_and_explicit_api_urls() {
+        let mag520 = Device::Mag520 {
+            signature: String::new(),
+            prehash: String::new(),
+            hw_version_2: String::new(),
+            adid: String::new(),
+        };
+        for (device, input, endpoint, entry) in [
+            (Device::Generic, "/", "/stalker_portal/server/load.php", "/"),
+            (Device::Generic, "/prefix/", "/prefix/stalker_portal/server/load.php", "/prefix/stalker_portal/c/"),
+            (Device::Generic, "/stalker_portal/", "/stalker_portal/server/load.php", "/stalker_portal/c/"),
+            (mag520.clone(), "/", "/stalker_portal/server/load.php", "/"),
+            (mag520.clone(), "/custom/", "/custom/server/load.php", "/custom/c/"),
+            (mag520.clone(), "/custom/c/", "/custom/server/load.php", "/custom/c/"),
+            (mag520.clone(), "/c/index.html", "/server/load.php", "/c/index.html"),
+            (mag520.clone(), "/custom/c/shell.html", "/custom/server/load.php", "/custom/c/shell.html"),
+            (mag520, "/custom/server/load.php", "/custom/server/load.php", "/custom/c/index.html"),
+        ] {
+            let config = config(&format!("https://example.test:8080{input}"), device);
+            let canonical = config.portal_endpoint().unwrap();
+            let portal = Stalker::new(config).unwrap();
+            let root = endpoint.strip_suffix("/server/load.php").unwrap();
+            assert_eq!(canonical.as_str(), format!("https://example.test:8080{endpoint}"));
+            assert_eq!(portal.config.endpoint, canonical);
+            assert_eq!(portal.referer.path(), format!("{root}/c/index.html"));
+            assert_eq!(portal.entry.path(), entry);
+        }
+    }
+
+    #[test]
+    fn rejects_unsupported_portal_urls_before_connecting() {
+        for url in [
+            "ftp://example.test/stalker_portal",
+            "https://user:pass@example.test/stalker_portal",
+            "https://example.test/stalker_portal?token=value",
+            "https://example.test/stalker_portal#fragment",
+        ] {
+            assert!(matches!(config(url, Device::Generic).portal_endpoint(), Err(Error::PortalUrl)));
+        }
+    }
+
     #[test] fn page_counts() {
         let p = page(json!({"data":[{}],"total_items":"15","max_page_items":"7"})).unwrap();
         assert_eq!(p.total_pages(),3);

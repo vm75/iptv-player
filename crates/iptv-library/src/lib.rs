@@ -1,10 +1,16 @@
-use rusqlite::{params,Connection,Result};
-use std::path::Path;
+use rusqlite::{params, Connection, OptionalExtension, Result};
+use std::{collections::HashSet, path::Path};
 pub struct Library { db: Connection }
 #[derive(Clone,Debug)]
 pub struct Item { pub id:String,pub kind:String,pub parent:Option<String>,pub title:String,pub raw:String,pub added:Option<i64> }
 #[derive(Clone,Debug)]
 pub struct Entry { pub item:Item,pub favorite:bool,pub watched:bool,pub position:i64 }
+#[derive(Clone, Debug)]
+pub struct Category {
+    pub id: String,
+    pub name: String,
+    pub hidden: bool,
+}
 #[derive(Clone,Copy)]
 pub enum Sort { Name, NameDescending, Added, Watched }
 impl Library {
@@ -21,19 +27,63 @@ impl Library {
     pub fn category(&self,account:&str,kind:&str,id:&str,name:&str)->Result<()>{
         self.db.execute("INSERT INTO categories VALUES(?1,?2,?3,?4) ON CONFLICT(account,kind,id) DO UPDATE SET name=excluded.name",params![account,kind,id,name])?;Ok(())
     }
+    pub fn register_categories(
+        &mut self,
+        account: &str,
+        profile: i64,
+        kind: &str,
+        names: Vec<(String, String)>,
+    ) -> Result<Vec<Category>> {
+        let tx = self.db.transaction()?;
+        let categories = {
+            let mut excluded = tx.prepare("SELECT category FROM exclusions WHERE profile=?1 AND kind=?2")?;
+            let hidden: HashSet<String> = excluded.query_map(params![profile, kind], |row| row.get(0))?
+                .collect::<Result<_>>()?;
+            let mut insert = tx.prepare("INSERT INTO categories VALUES(?1,?2,?3,?4) ON CONFLICT(account,kind,id) DO UPDATE SET name=excluded.name")?;
+            let mut seen = HashSet::new();
+            let mut categories = Vec::new();
+            for (id, name) in names {
+                if seen.insert(id.clone()) {
+                    insert.execute(params![account, kind, id, name])?;
+                    categories.push(Category { hidden: hidden.contains(&id), id, name });
+                }
+            }
+            categories
+        };
+        tx.commit()?;
+        Ok(categories)
+    }
+    pub fn category_synced(&self, account: &str, kind: &str, category: &str) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT complete FROM sync_state WHERE account=?1 AND kind=?2 AND category=?3",
+            params![account, kind, category],
+            |row| row.get(0),
+        ).optional()?.unwrap_or(false))
+    }
     pub fn merge_category(&mut self,account:&str,kind:&str,category:&str,items:&[Item],complete:bool)->Result<()>{
         let tx=self.db.transaction()?;
         if complete {tx.execute("DELETE FROM membership WHERE account=?1 AND kind=?2 AND category=?3",params![account,kind,category])?;}
-        for i in items {
-            if i.kind!=kind {return Err(rusqlite::Error::InvalidQuery);}
-            tx.execute("INSERT INTO media(account,kind,id,parent,title,raw,added) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(account,kind,id) DO UPDATE SET parent=excluded.parent,title=excluded.title,raw=excluded.raw,added=COALESCE(excluded.added,media.added)",params![account,i.kind,i.id,i.parent,i.title,i.raw,i.added])?;
-            tx.execute("INSERT OR IGNORE INTO membership VALUES(?1,?2,?3,?4)",params![account,kind,i.id,category])?;
+        {
+            let mut upsert = tx.prepare("INSERT INTO media(account,kind,id,parent,title,raw,added) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(account,kind,id) DO UPDATE SET parent=excluded.parent,title=excluded.title,raw=excluded.raw,added=COALESCE(excluded.added,media.added)")?;
+            let mut membership = tx.prepare("INSERT OR IGNORE INTO membership VALUES(?1,?2,?3,?4)")?;
+            for i in items {
+                if i.kind != kind { return Err(rusqlite::Error::InvalidQuery); }
+                upsert.execute(params![account, i.kind, i.id, i.parent, i.title, i.raw, i.added])?;
+                membership.execute(params![account, kind, i.id, category])?;
+            }
         }
         tx.execute("INSERT INTO sync_state VALUES(?1,?2,?3,?4,unixepoch()) ON CONFLICT(account,kind,category) DO UPDATE SET complete=excluded.complete,updated=excluded.updated",params![account,kind,category,complete])?;
         tx.commit()
     }
     pub fn exclude(&self,profile:i64,kind:&str,category:&str,hide:bool)->Result<()>{
-        if hide {self.db.execute("INSERT OR IGNORE INTO exclusions VALUES(?1,?2,?3)",params![profile,kind,category])?;}else{self.db.execute("DELETE FROM exclusions WHERE profile=?1 AND kind=?2 AND category=?3",params![profile,kind,category])?;}Ok(())
+        set_exclusion(&self.db, profile, kind, category, hide)
+    }
+    pub fn set_exclusions(&mut self, profile: i64, kind: &str, changes: &[(String, bool)]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (id, hidden) in changes {
+            set_exclusion(&tx, profile, kind, id, *hidden)?;
+        }
+        tx.commit()
     }
     pub fn favorite(&self,profile:i64,kind:&str,id:&str,value:bool)->Result<()>{
         if value{self.db.execute("INSERT OR IGNORE INTO favorites VALUES(?1,?2,?3)",params![profile,kind,id])?;}else{self.db.execute("DELETE FROM favorites WHERE profile=?1 AND kind=?2 AND id=?3",params![profile,kind,id])?;}Ok(())
@@ -55,15 +105,73 @@ impl Library {
     }
     pub fn query(&self,profile:i64,kind:&str,category:Option<&str>,filter:&str,sort:Sort,limit:u32,offset:u32)->Result<Vec<Entry>>{
         let order=match sort{Sort::Name=>"m.title COLLATE NOCASE",Sort::NameDescending=>"m.title COLLATE NOCASE DESC",Sort::Added=>"COALESCE(m.added,m.first_seen) DESC",Sort::Watched=>"w.last_played DESC"};
-        let sql=format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0) FROM media m JOIN profiles p ON p.account=m.account AND p.id=?1 LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id WHERE m.kind=?2 AND instr(lower(m.title),lower(?4))>0 AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND (?3 IS NULL OR c.category=?3) AND NOT EXISTS(SELECT 1 FROM exclusions e WHERE e.profile=p.id AND e.kind=c.kind AND e.category=c.category)) ORDER BY (f.id IS NOT NULL) DESC,{order},m.id LIMIT ?5 OFFSET ?6");
+        let (source, visibility) = if category.is_some() {
+            (
+                "profiles p JOIN membership c ON c.account=p.account AND c.kind=?2 AND c.category=?3
+                 JOIN media m ON m.account=c.account AND m.kind=c.kind AND m.id=c.id",
+                "NOT EXISTS(SELECT 1 FROM exclusions e WHERE e.profile=p.id AND e.kind=c.kind AND e.category=c.category)",
+            )
+        } else {
+            // Legacy caches can contain the provider's wildcard category. Its membership cannot
+            // establish visibility because that would bypass a profile's category exclusions.
+            (
+                "profiles p JOIN media m ON m.account=p.account AND m.kind=?2",
+                "EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id
+                 AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions e
+                  WHERE e.profile=p.id AND e.kind=c.kind AND e.category=c.category))",
+            )
+        };
+        let sql = format!(
+            "SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0)
+             FROM {source}
+             LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
+             LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
+             WHERE p.id=?1 AND instr(lower(m.title),lower(?4))>0 AND {visibility}
+             ORDER BY (f.id IS NOT NULL) DESC,{order},m.id LIMIT ?5 OFFSET ?6"
+        );
         let mut stmt=self.db.prepare(&sql)?;
         let rows=stmt.query_map(params![profile,kind,category,filter,limit,offset],|r|Ok(Entry{item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?}))?;
         rows.collect()
     }
 }
+
+fn set_exclusion(db: &Connection, profile: i64, kind: &str, category: &str, hidden: bool) -> Result<()> {
+    let sql = if hidden {
+        "INSERT OR IGNORE INTO exclusions VALUES(?1,?2,?3)"
+    } else {
+        "DELETE FROM exclusions WHERE profile=?1 AND kind=?2 AND category=?3"
+    };
+    db.execute(sql, params![profile, kind, category])?;
+    Ok(())
+}
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn category_visibility_stays_profile_scoped_and_catch_all_does_not_unhide_titles() {
+        let mut library = Library::memory().unwrap();
+        let a = library.profile("portal", "A").unwrap();
+        let b = library.profile("portal", "B").unwrap();
+        let names = || vec![("news".into(), "News".into()), ("sports".into(), "Sports".into())];
+        library.register_categories("portal", a, "live", names()).unwrap();
+        library.category("portal", "live", "*", "All channels").unwrap();
+        let item = Item { id: "1".into(), kind: "live".into(), parent: None, title: "News channel".into(), raw: "{}".into(), added: None };
+        assert!(!library.category_synced("portal", "live", "news").unwrap());
+        for id in ["news", "*"] {
+            library.merge_category("portal", "live", id, std::slice::from_ref(&item), true).unwrap();
+        }
+        assert!(library.category_synced("portal", "live", "news").unwrap());
+        library.set_exclusions(a, "live", &[("news".into(), true)]).unwrap();
+        assert!(library.register_categories("portal", a, "live", names()).unwrap()[0].hidden);
+        assert!(!library.register_categories("portal", b, "live", names()).unwrap()[0].hidden);
+        for category in [None, Some("news")] {
+            assert!(library.query(a, "live", category, "", Sort::Name, 100, 0).unwrap().is_empty());
+            assert_eq!(library.query(b, "live", category, "", Sort::Name, 100, 0).unwrap().len(), 1);
+        }
+        library.set_exclusions(a, "live", &[("news".into(), false)]).unwrap();
+        assert_eq!(library.query(a, "live", None, "", Sort::Name, 100, 0).unwrap().len(), 1);
+    }
+
     #[test] fn visibility_and_profiles(){
         let mut l=Library::memory().unwrap();
         let a=l.profile("account","A").unwrap();let b=l.profile("account","B").unwrap();
