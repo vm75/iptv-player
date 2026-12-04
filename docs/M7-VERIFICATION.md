@@ -132,3 +132,34 @@ Status: consolidated M7.1 implementation is present in production code. These ch
 - Expose remaining language, sorting, window and diagnostics preferences; verify keyboard/focus behavior, large catalogs, offline operation, existing databases and keyring entries.
 - Complete the dependency/license review, Debian and Arch setup documentation, and manual verification checklist required by [the implementation plan](M7-IMPLEMENTATION.md).
 - Keep GTK available until parity and user verification are complete; no cutover has occurred.
+
+## Portal configuration parity (M7.1)
+
+The Slint portal editor must expose all user-editable fields in the shared
+`PortalSettings` model. Local `profile_id` is managed by the profile selector,
+not entered as a credential.
+
+| Group | Settings |
+| --- | --- |
+| General | Portal URL, MAC, profile, serial, device ID, device ID 2 |
+| Device emulation | MAG520 / STBEmu, signature, prehash, HW version 2, ADID |
+| Protocol and compatibility | Timezone, portal user agent, HW version, image version, portal version, media user agent |
+
+Manual acceptance (use a test account and non-production fixture values):
+
+- Open Portal settings; expand Advanced settings. Verify all fields are visible,
+  scrolling works in a small window, and device credentials are masked.
+- Save and reconnect a portal using MAG520 and non-default overrides. Reopen
+  settings and verify every entered value is retained.
+- Edit only the profile name, then reopen and check all other settings remain.
+- Disable MAG520, save, reopen and re-enable it; provisioning fields remain.
+- Clear a nonempty optional override and verify the provider default is restored.
+- Add a new portal; advanced credentials and overrides start blank. Cancel;
+  reopen the current portal and confirm its stored settings are intact.
+- Switch between saved portals, restart the app and check each account has its
+  own saved values. Check the active portal is still readable by GTK.
+- Submit an invalid URL or MAC and verify the existing validation error is
+  shown without replacing the saved portal.
+
+Run `cargo test --locked -p iptv-desktop-slint` and
+`cargo test --locked -p iptv-core` before marking this gate verified.

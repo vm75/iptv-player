@@ -25,7 +25,97 @@ fn profile_busy(window: &AppWindow) -> bool {
     window.get_profile_busy() || window.get_active_profile_id().is_empty()
 }
 
-fn show_settings(window: &AppWindow, settings: PortalSettings, new: bool) {
+// Keep the editable representation separate from the persisted model; optional
+// overrides are blank in the editor when provider defaults are requested.
+#[derive(Default)]
+struct AdvancedPortalFields {
+    mag520: bool,
+    signature: String,
+    prehash: String,
+    hw_version_2: String,
+    adid: String,
+    timezone: String,
+    user_agent: String,
+    hw_version: String,
+    image_version: String,
+    portal_version: String,
+    media_user_agent: String,
+}
+
+impl AdvancedPortalFields {
+    fn from_settings(settings: &PortalSettings) -> Self {
+        Self {
+            mag520: settings.mag520,
+            signature: settings.signature.clone(),
+            prehash: settings.prehash.clone(),
+            hw_version_2: settings.hw_version_2.clone(),
+            adid: settings.adid.clone(),
+            timezone: settings.timezone.clone().unwrap_or_default(),
+            user_agent: settings.user_agent.clone().unwrap_or_default(),
+            hw_version: settings.hw_version.clone().unwrap_or_default(),
+            image_version: settings.image_version.clone().unwrap_or_default(),
+            portal_version: settings.portal_version.clone().unwrap_or_default(),
+            media_user_agent: settings.media_user_agent.clone().unwrap_or_default(),
+        }
+    }
+
+    fn show(self, window: &AppWindow) {
+        window.set_portal_mag520(self.mag520);
+        window.set_portal_signature(self.signature.into());
+        window.set_portal_prehash(self.prehash.into());
+        window.set_portal_hw_version_2(self.hw_version_2.into());
+        window.set_portal_adid(self.adid.into());
+        window.set_portal_timezone(self.timezone.into());
+        window.set_portal_user_agent(self.user_agent.into());
+        window.set_portal_hw_version(self.hw_version.into());
+        window.set_portal_image_version(self.image_version.into());
+        window.set_portal_portal_version(self.portal_version.into());
+        window.set_portal_media_user_agent(self.media_user_agent.into());
+    }
+
+    fn read(window: &AppWindow) -> Self {
+        Self {
+            mag520: window.get_portal_mag520(),
+            signature: window.get_portal_signature().to_string(),
+            prehash: window.get_portal_prehash().to_string(),
+            hw_version_2: window.get_portal_hw_version_2().to_string(),
+            adid: window.get_portal_adid().to_string(),
+            timezone: window.get_portal_timezone().to_string(),
+            user_agent: window.get_portal_user_agent().to_string(),
+            hw_version: window.get_portal_hw_version().to_string(),
+            image_version: window.get_portal_image_version().to_string(),
+            portal_version: window.get_portal_portal_version().to_string(),
+            media_user_agent: window.get_portal_media_user_agent().to_string(),
+        }
+    }
+
+    fn apply(self, settings: &mut PortalSettings) {
+        // Preserve a legacy explicitly empty override on an unchanged edit.
+        // Clearing a nonempty override restores the provider default.
+        fn optional(value: String, previous: &Option<String>) -> Option<String> {
+            if value.is_empty() && previous.as_deref() != Some("") {
+                None
+            } else {
+                Some(value)
+            }
+        }
+        settings.mag520 = self.mag520;
+        settings.signature = self.signature;
+        settings.prehash = self.prehash;
+        settings.hw_version_2 = self.hw_version_2;
+        settings.adid = self.adid;
+        settings.timezone = optional(self.timezone, &settings.timezone);
+        settings.user_agent = optional(self.user_agent, &settings.user_agent);
+        settings.hw_version = optional(self.hw_version, &settings.hw_version);
+        settings.image_version = optional(self.image_version, &settings.image_version);
+        settings.portal_version = optional(self.portal_version, &settings.portal_version);
+        settings.media_user_agent = optional(self.media_user_agent, &settings.media_user_agent);
+    }
+}
+
+pub(super) fn show_settings(window: &AppWindow, settings: PortalSettings, new: bool) {
+    AdvancedPortalFields::from_settings(&settings).show(window);
+    window.set_portal_advanced_open(false);
     window.set_portal_new(new);
     window.set_portal_endpoint(settings.endpoint.into());
     window.set_portal_mac(settings.mac.into());
@@ -193,6 +283,7 @@ pub(super) fn install(window: &AppWindow, context: Context, mut events_rx: tokio
         let path = save_path.clone();
         let accounts = accounts_for_save.clone();
         let new = window.get_portal_new();
+        let advanced = AdvancedPortalFields::read(&window);
         let active_id = window.get_active_profile_id().parse::<i64>().ok();
         let active_name = window.get_active_profile_name().to_string();
         let fields = (endpoint.to_string(), mac.to_string(), profile.to_string(),
@@ -213,6 +304,7 @@ pub(super) fn install(window: &AppWindow, context: Context, mut events_rx: tokio
             settings.serial = fields.3;
             settings.device_id = fields.4;
             settings.device_id2 = fields.5;
+            advanced.apply(&mut settings);
             accounts.activate(&settings)
         }, |window, result| match result {
             Ok(()) => {
@@ -635,4 +727,63 @@ pub(super) fn install(window: &AppWindow, context: Context, mut events_rx: tokio
         });
     });
 
+}
+
+#[cfg(test)]
+mod portal_editor_tests {
+    use super::*;
+
+    #[test]
+    fn advanced_fields_round_trip_without_changing_existing_settings() {
+        let mut settings = PortalSettings {
+            endpoint: "https://portal.invalid/stalker_portal/".into(),
+            mac: "02:00:00:00:00:01".into(),
+            profile: "Family".into(),
+            profile_id: Some(42),
+            mag520: true,
+            signature: "fixture-signature".into(),
+            prehash: "fixture-prehash".into(),
+            hw_version_2: "fixture-hw_version_2".into(),
+            adid: "fixture-adid".into(),
+            timezone: Some("fixture-timezone".into()),
+            user_agent: Some("fixture-user_agent".into()),
+            hw_version: Some("fixture-hw_version".into()),
+            image_version: Some("fixture-image_version".into()),
+            portal_version: Some("fixture-portal_version".into()),
+            media_user_agent: Some("fixture-media_user_agent".into()),
+            ..Default::default()
+        };
+        let before = serde_json::to_value(&settings).unwrap();
+        AdvancedPortalFields::from_settings(&settings).apply(&mut settings);
+        assert_eq!(serde_json::to_value(&settings).unwrap(), before);
+
+        // New accounts must not inherit credentials or overrides.
+        let mut new_settings = PortalSettings::default();
+        AdvancedPortalFields::default().apply(&mut new_settings);
+        assert_eq!(
+            serde_json::to_value(new_settings).unwrap(),
+            serde_json::to_value(PortalSettings::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn advanced_edits_clear_overrides_and_preserve_disabled_device_credentials() {
+        let mut settings = PortalSettings {
+            mag520: true,
+            signature: "fixture-signature".into(),
+            timezone: Some("America/Los_Angeles".into()),
+            user_agent: Some(String::new()),
+            ..Default::default()
+        };
+        let mut fields = AdvancedPortalFields::from_settings(&settings);
+        fields.mag520 = false;
+        fields.timezone.clear();
+        fields.media_user_agent = "fixture-media-agent".into();
+        fields.apply(&mut settings);
+        assert!(!settings.mag520);
+        assert_eq!(settings.signature, "fixture-signature");
+        assert_eq!(settings.timezone, None);
+        assert_eq!(settings.user_agent.as_deref(), Some(""));
+        assert_eq!(settings.media_user_agent.as_deref(), Some("fixture-media-agent"));
+    }
 }

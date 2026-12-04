@@ -1,4 +1,4 @@
-import { LineEdit, ListView, ScrollView, Slider } from "std-widgets.slint";
+import { CheckBox, LineEdit, ListView, ScrollView, Slider } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Button, NavItem } from "controls.slint";
 
@@ -460,6 +460,18 @@ export component AppWindow inherits Window {
     in-out property <string> portal-serial: "";
     in-out property <string> portal-device-id: "";
     in-out property <string> portal-device-id2: "";
+    in-out property <bool> portal-advanced-open: false;
+    in-out property <bool> portal-mag520: false;
+    in-out property <string> portal-signature: "";
+    in-out property <string> portal-prehash: "";
+    in-out property <string> portal-hw-version-2: "";
+    in-out property <string> portal-adid: "";
+    in-out property <string> portal-timezone: "";
+    in-out property <string> portal-user-agent: "";
+    in-out property <string> portal-hw-version: "";
+    in-out property <string> portal-image-version: "";
+    in-out property <string> portal-portal-version: "";
+    in-out property <string> portal-media-user-agent: "";
     callback navigate(string);
     callback configure-portal();
     callback new-portal();
@@ -1110,17 +1122,47 @@ export component AppWindow inherits Window {
                         Rectangle { height: 1px; background: Theme.border; }
                         Text { text: root.portal-new ? "New account" : "Edit active account"; color: Theme.text; font-size: 15px; }
                         Text { text: "Portal URL"; color: Theme.muted; }
-                        LineEdit { text <=> root.portal-endpoint; }
+                        LineEdit { text <=> root.portal-endpoint; enabled: !root.profile-busy; }
                         Text { text: "MAC address"; color: Theme.muted; }
-                        LineEdit { text <=> root.portal-mac; }
+                        LineEdit { text <=> root.portal-mac; input-type: password; enabled: !root.profile-busy; }
                         Text { text: "Profile"; color: Theme.muted; }
-                        LineEdit { text <=> root.portal-profile; }
+                        LineEdit { text <=> root.portal-profile; enabled: !root.profile-busy; }
                         Text { text: "Serial"; color: Theme.muted; }
-                        LineEdit { text <=> root.portal-serial; }
+                        LineEdit { text <=> root.portal-serial; input-type: password; enabled: !root.profile-busy; }
                         Text { text: "Device ID"; color: Theme.muted; }
-                        LineEdit { text <=> root.portal-device-id; }
+                        LineEdit { text <=> root.portal-device-id; input-type: password; enabled: !root.profile-busy; }
                         Text { text: "Device ID 2"; color: Theme.muted; }
-                        LineEdit { text <=> root.portal-device-id2; }
+                        LineEdit { text <=> root.portal-device-id2; input-type: password; enabled: !root.profile-busy; }
+                        Button { text: root.portal-advanced-open ? "Hide advanced settings" : "Show advanced settings"; enabled: !root.profile-busy; clicked => { root.portal-advanced-open = !root.portal-advanced-open; } }
+                        if root.portal-advanced-open: VerticalLayout {
+                            spacing: 8px;
+                            Text { text: "Device emulation"; color: Theme.text; font-size: 15px; }
+                            CheckBox { text: "MAG520 / STBEmu"; checked <=> root.portal-mag520; enabled: !root.profile-busy; }
+                            Text { text: "Provisioning fields are used in MAG520 mode. Values are retained if the mode is disabled."; color: Theme.subtle; wrap: word-wrap; }
+                            Text { text: "Signature"; color: Theme.muted; }
+                            LineEdit { text <=> root.portal-signature; placeholder-text: "MAG520 signature"; enabled: !root.profile-busy; input-type: password; }
+                            Text { text: "Prehash"; color: Theme.muted; }
+                            LineEdit { text <=> root.portal-prehash; placeholder-text: "MAG520 prehash"; enabled: !root.profile-busy; input-type: password; }
+                            Text { text: "HW version 2"; color: Theme.muted; }
+                            LineEdit { text <=> root.portal-hw-version-2; placeholder-text: "MAG520 hardware hash"; enabled: !root.profile-busy; input-type: password; }
+                            Text { text: "ADID"; color: Theme.muted; }
+                            LineEdit { text <=> root.portal-adid; placeholder-text: "Optional ADID"; enabled: !root.profile-busy; input-type: password; }
+                            Rectangle { height: 1px; background: Theme.border; }
+                            Text { text: "Protocol and compatibility"; color: Theme.text; font-size: 15px; }
+                            Text { text: "Leave overrides empty to use the shared provider defaults."; color: Theme.subtle; wrap: word-wrap; }
+                            Text { text: "Timezone"; color: Theme.muted; }
+                            LineEdit { text <=> root.portal-timezone; placeholder-text: "Default: Europe/Paris"; enabled: !root.profile-busy; }
+                            Text { text: "Portal user agent"; color: Theme.muted; }
+                            LineEdit { text <=> root.portal-user-agent; placeholder-text: "Default portal user agent"; enabled: !root.profile-busy; }
+                            Text { text: "HW version"; color: Theme.muted; }
+                            LineEdit { text <=> root.portal-hw-version; placeholder-text: "Default hardware version"; enabled: !root.profile-busy; }
+                            Text { text: "Image version"; color: Theme.muted; }
+                            LineEdit { text <=> root.portal-image-version; placeholder-text: "Default image version"; enabled: !root.profile-busy; }
+                            Text { text: "Portal version"; color: Theme.muted; }
+                            LineEdit { text <=> root.portal-portal-version; placeholder-text: "Default portal version"; enabled: !root.profile-busy; }
+                            Text { text: "Media user agent"; color: Theme.muted; }
+                            LineEdit { text <=> root.portal-media-user-agent; placeholder-text: "Default media user agent"; enabled: !root.profile-busy; }
+                        }
                     }
                 }
                 if root.portal-error != "": Text { text: root.portal-error; color: #e4b7b7; wrap: word-wrap; }

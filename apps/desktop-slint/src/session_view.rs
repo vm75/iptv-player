@@ -8,13 +8,11 @@ pub(super) fn reset(window: &AppWindow) {
     window.set_live_player_expanded(false);
     window.set_active_category_id("".into());
     window.set_portal_editor_open(false);
-    window.set_portal_endpoint("".into());
-    window.set_portal_mac("".into());
-    window.set_portal_serial("".into());
-    window.set_portal_device_id("".into());
-    window.set_portal_device_id2("".into());
-    window.set_portal_profile("Default".into());
-    window.set_portal_remove_id("".into());
+    super::session_controller::show_settings(
+        window,
+        iptv_core::portal_settings::PortalSettings::default(),
+        true,
+    );
     window.set_saved_portals([].as_slice().into());
     window.set_live_categories([].as_slice().into());
     set_catalog_rows(window, Vec::new());
