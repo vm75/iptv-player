@@ -385,3 +385,51 @@ pub async fn sync_catalog(store:&Store,portal:&PortalSender,account:&str,profile
     let (total,complete)=store.run(move |db|db.catalog_coverage(profile,kind_name(kind))).await?;
     Ok(SyncReport{complete,total,failed})
 }
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    #[tokio::test]
+    async fn sync_skips_exclusions_and_preserves_failed_refresh() {
+        let store=Store::new(iptv_library::Library::memory().unwrap());
+        let profile=store.run(|db| {
+            let p=db.profile("a","p").map_err(|e|e.to_string())?;
+            for c in ["good","bad","hidden"] {db.category("a","live",c,c).map_err(|e|e.to_string())?;}
+            db.exclude(p,"live","hidden",true).map_err(|e|e.to_string())?;
+            db.merge_category("a","live","bad",&[Item{id:"old".into(),kind:"live".into(),parent:None,title:"Old".into(),raw:"{}".into(),added:None}],true).map_err(|e|e.to_string())?;
+            Ok::<_,String>(p)
+        }).await.unwrap();
+        let (tx,mut rx)=mpsc::unbounded_channel();
+        let mock=tokio::spawn(async move {
+            for expected in ["bad","good"] {
+                match rx.recv().await.unwrap() {
+                    Command::CategoryItems(_,id,reply)=>{
+                        assert_eq!(id,expected);
+                        let result=if id=="bad"{Err("mock failure".into())}else{Ok(vec![Item{id:"new".into(),kind:"live".into(),parent:None,title:"New".into(),raw:"{}".into(),added:None}])};
+                        assert!(reply.send(result).is_ok());
+                    }
+                    _=>panic!("unexpected command"),
+                }
+            }
+        });
+        let report=sync_catalog(&store,&tx,"a",profile,Kind::Live,true,|_|{}).await.unwrap();
+        mock.await.unwrap();
+        assert_eq!((report.total,report.complete,report.failed),(2,2,1));
+        let ids=store.run(move |db|db.query(profile,"live",None,"",iptv_library::Sort::Name,20,0)).await.unwrap();
+        assert_eq!(ids.len(),2);
+    }
+    #[tokio::test]
+    async fn cancel_drops_pending_portal_reply() {
+        let store=Store::new(iptv_library::Library::memory().unwrap());
+        let profile=store.run(|db| {
+            let p=db.profile("a","p").map_err(|e|e.to_string())?;
+            db.category("a","live","c","c").map_err(|e|e.to_string())?;
+            Ok::<_,String>(p)
+        }).await.unwrap();
+        let (tx,mut rx)=mpsc::unbounded_channel();
+        let mut future=Box::pin(sync_catalog(&store,&tx,"a",profile,Kind::Live,false,|_|{}));
+        let command=tokio::select!{c=rx.recv()=>c.unwrap(),_= &mut future=>panic!("sync unexpectedly completed")};
+        drop(future);
+        match command {Command::CategoryItems(_,_,reply)=>assert!(reply.is_closed()),_=>panic!("unexpected command")}
+    }
+}
