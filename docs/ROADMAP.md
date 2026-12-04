@@ -1,12 +1,11 @@
 # Roadmap
-1. Foundation: workspace, protocol port, sanitized fixture and mock server tests; early libmpv rendering spike.
-2. Stalker parity: generic and MAG520 auth/bootstrap, refresh, catalog, series, favorites, playback lifecycle and EPG.
-3. SQLite library: migrations, reconciliation, Everything, category exclusions, incremental filter and sorting.
-4. Profiles and collections, local and portal favorites, metadata and cache.
-5. Watch tracking, resume, next episode, manual watched controls.
-6. Ratatui frontend with external mpv IPC; parity against Python.
-7. Desktop frontend with integrated playback after rendering spike.
-8. Downloads parity and additional providers.
-9. Android TV/phone via UniFFI and Media3.
-10. External subtitle providers, smart collections, optional device synchronization.
-Status: initial Rust transport only; all other phases pending. Do not replace the Python client until fixture parity and live authorized portal tests pass.
+M1 — Backend foundation: shared core, typed commands/events, database migrations, regression tests. Implementation committed; verification required before approval.
+M2 — Catalog and series: Everything synchronization, exclusions, search, sorting, persisted seasons/episodes, metadata and artwork cache.
+M3 — Personalization: history, resume, next episode, watched hierarchies, profiles, favorites, collections.
+M4 — Playback: engine abstraction, controls, tracks, EPG and lifecycle.
+M5 — Downloads and recording: persistent queues, VOD/episodes, live recording and offline playback.
+M6 — Backend acceptance: Python parity or better, security, regression and authorized portal tests.
+M7 — Desktop/TV design mockups.
+M8 — Framework evaluation and representative rendering spikes.
+M9 — Production desktop UI, then terminal and Android clients.
+Do not replace the Python client until fixture parity and live authorized portal tests pass.
