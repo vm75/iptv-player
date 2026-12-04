@@ -91,20 +91,14 @@ fn media_rows_with_artwork(window: &AppWindow, rows: &[CatalogRow]) -> Vec<Media
         .collect()
 }
 
-fn catalog_grid_rows(rows: &[MediaRow]) -> Vec<CatalogGridRow> {
-    rows.chunks(3)
-        .map(|group| CatalogGridRow {
-            first: group[0].clone(),
-            second: group.get(1).cloned().unwrap_or_default(),
-            third: group.get(2).cloned().unwrap_or_default(),
-            second_visible: group.len() > 1,
-            third_visible: group.len() > 2,
-        })
+fn catalog_grid_rows(rows: &[MediaRow], columns: usize) -> Vec<CatalogGridRow> {
+    rows.chunks(columns.clamp(1, 8))
+        .map(|group| CatalogGridRow { items: group.into() })
         .collect()
 }
 
 fn set_catalog_rows(window: &AppWindow, rows: Vec<MediaRow>) {
-    let grid = catalog_grid_rows(&rows);
+    let grid = catalog_grid_rows(&rows, window.get_catalog_columns().max(1) as usize);
     window.set_live_items(rows.as_slice().into());
     window.set_catalog_grid(grid.as_slice().into());
 }
@@ -112,28 +106,14 @@ fn set_catalog_rows(window: &AppWindow, rows: Vec<MediaRow>) {
 fn update_catalog_grid_artwork(window: &AppWindow, kind: &str, id: &str, artwork: slint::Image) {
     let model = window.get_catalog_grid();
     for index in 0..model.row_count() {
-        let Some(mut group) = model.row_data(index) else {
-            continue;
-        };
-        let row = if group.first.id.as_str() == id && group.first.kind.as_str() == kind {
-            Some(&mut group.first)
-        } else if group.second_visible
-            && group.second.id.as_str() == id
-            && group.second.kind.as_str() == kind
-        {
-            Some(&mut group.second)
-        } else if group.third_visible
-            && group.third.id.as_str() == id
-            && group.third.kind.as_str() == kind
-        {
-            Some(&mut group.third)
-        } else {
-            None
-        };
-        if let Some(row) = row {
-            row.artwork = artwork;
-            model.set_row_data(index, group);
-            break;
+        let Some(group) = model.row_data(index) else { continue; };
+        for item_index in 0..group.items.row_count() {
+            let Some(mut row) = group.items.row_data(item_index) else { continue; };
+            if row.id.as_str() == id && row.kind.as_str() == kind {
+                row.artwork = artwork;
+                group.items.set_row_data(item_index, row);
+                return;
+            }
         }
     }
 }
@@ -711,6 +691,15 @@ fn main() -> Result<(), slint::PlatformError> {
     std::thread::spawn(move || iptv_core::worker_with_store(worker_store, commands, events_tx));
     let window = AppWindow::new()?;
     let layout_timer = layout_preferences::install(&window, &layout_path);
+    let grid_window = window.as_weak();
+    window.on_reflow_catalog(move || {
+        if let Some(window) = grid_window.upgrade() {
+            let rows = window.get_live_items().iter().collect::<Vec<_>>();
+            let grid = catalog_grid_rows(&rows, window.get_catalog_columns().max(1) as usize);
+            window.set_catalog_grid(grid.as_slice().into());
+            window.set_catalog_scroll_y(0.0);
+        }
+    });
     let playbin = gst::ElementFactory::make("playbin")
         .build()
         .expect("GStreamer playbin is unavailable")
@@ -2652,6 +2641,15 @@ fn main() -> Result<(), slint::PlatformError> {
     let watched_search_rows = search_rows.clone();
     let watched_filter = catalog_filter_for_mutations.clone();
     window.on_toggle_watched(move |kind, id, watched| {
+        // Manual movie completion is allowed only for a visible Continue Watching entry.
+        if kind == "movie" {
+            let Some(window) = watched_window.upgrade() else { return; };
+            if !watched || window.get_active_screen() != "Home"
+                || !window.get_home_items().iter().any(|row| row.kind == "movie" && row.id == id)
+            {
+                return;
+            }
+        }
         let Some(profile) = watched_profile.lock().ok().and_then(|value| *value) else {
             return;
         };
@@ -2731,6 +2729,9 @@ fn main() -> Result<(), slint::PlatformError> {
                                 }
                             }
                         }
+                    }
+                    if result.is_ok() && episode_kind == "movie" && window.get_active_screen() == "Home" {
+                        window.invoke_navigate("Home".into());
                     }
                     window.set_status(if result.is_ok() {
                         if watched {
@@ -3335,6 +3336,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
 #[cfg(test)]
 mod renderer_environment_tests {
+    use slint::Model;
     use super::{
         catalog_grid_rows, filter_media_rows, group_search_rows, media_rows, search_coverage_label,
         should_force_software_gl, CatalogRow,
@@ -3365,7 +3367,7 @@ mod renderer_environment_tests {
     }
 
     #[test]
-    fn catalog_grid_groups_three_posters_per_virtualized_row() {
+    fn catalog_grid_groups_responsive_posters_per_virtualized_row() {
         let rows = (0..4)
             .map(|index| CatalogRow {
                 id: index.to_string(),
@@ -3376,11 +3378,14 @@ mod renderer_environment_tests {
             })
             .collect::<Vec<_>>();
         let media = media_rows(&rows);
-        let grid = catalog_grid_rows(&media);
-        assert_eq!(grid.len(), 2);
-        assert!(grid[0].second_visible && grid[0].third_visible);
-        assert!(!grid[1].second_visible && !grid[1].third_visible);
-        assert_eq!(grid[1].first.id.as_str(), "3");
+        for columns in [1, 2, 3, 4, 6, 8] {
+            let grid = catalog_grid_rows(&media, columns);
+            assert_eq!(grid.len(), (media.len() + columns - 1) / columns);
+            let ids = grid.iter().flat_map(|group| group.items.iter())
+                .map(|row| row.id.to_string()).collect::<Vec<_>>();
+            assert_eq!(ids, vec!["0", "1", "2", "3"]);
+            assert!(grid.iter().all(|row| row.items.row_count() <= columns));
+        }
     }
 
     #[test]
