@@ -737,9 +737,12 @@ fn main() -> Result<(), slint::PlatformError> {
     window.on_reflow_catalog(move || {
         if let Some(window) = grid_window.upgrade() {
             let rows = window.get_live_items().iter().collect::<Vec<_>>();
+            // Resizing must not behave like a new search or category selection.
+            // Restore the viewport offset; ListView clamps it to the new content.
+            let scroll_y = window.get_catalog_scroll_y();
             let grid = catalog_grid_rows(&rows, window.get_catalog_columns().max(1) as usize);
             window.set_catalog_grid(grid.as_slice().into());
-            window.set_catalog_scroll_y(0.0);
+            window.set_catalog_scroll_y(scroll_y);
         }
     });
     let playbin = gst::ElementFactory::make("playbin")
