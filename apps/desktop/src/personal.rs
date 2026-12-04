@@ -44,9 +44,9 @@ pub fn install(parent:&gtk::ApplicationWindow,toolbar:&gtk::Box,catalog:Rc<Catal
         });
     }
     {
-        let (parent,catalog,store)=(parent.downgrade(),catalog.clone(),store.clone());
+        let (parent,catalog,store,player,series)=(parent.downgrade(),catalog.clone(),store.clone(),player.clone(),series.clone());
         button(&bar,"Collections",move||{
-            if let Some(parent)=parent.upgrade(){collections(&parent,catalog.clone(),store.clone());}
+            if let Some(parent)=parent.upgrade(){collections(&parent,catalog.clone(),store.clone(),player.clone(),series.clone());}
         });
     }
     for (label,toggle) in [("Sync portal favorites",false),("Toggle portal favorite",true)]{
@@ -94,13 +94,14 @@ fn profiles(parent:&gtk::ApplicationWindow,catalog:Rc<Catalog>,store:Store,playe
         }
     });
     refresh();
-    for (label,mode) in [("Create",0),("Rename selected",1),("Switch to selected",2)]{
+    for (label,mode) in [("Create",0),("Rename selected",1),("Switch to selected",2),("Delete inactive profile",3)]{
         let (store,account,rows,list,name,status,refresh,catalog,player,series,settings_path,weak)=(store.clone(),account.clone(),rows.clone(),list.clone(),name.clone(),status.clone(),refresh.clone(),catalog.clone(),player.clone(),series.clone(),settings_path.clone(),d.downgrade());
         button(&actions,label,move||{
             let typed=name.text().trim().to_owned();
             let picked=selected(&list,&rows);
-            if mode!=2 && typed.is_empty(){status.set_text("Enter a name.");return;}
+            if mode<=1 && typed.is_empty(){status.set_text("Enter a name.");return;}
             if mode!=0 && picked.is_none(){return;}
+            if mode==3 && (picked.as_ref().is_some_and(|p|p.id==current)||typed!=picked.as_ref().unwrap().name){status.set_text("To delete an inactive profile, type its exact name first.");return;}
             let (store,account,status,refresh,catalog,player,series,settings_path,weak)=(store.clone(),account.clone(),status.clone(),refresh.clone(),catalog.clone(),player.clone(),series.clone(),settings_path.clone(),weak.clone());
             glib::MainContext::default().spawn_local(async move{
                 let a=account.clone();
@@ -112,6 +113,7 @@ fn profiles(parent:&gtk::ApplicationWindow,catalog:Rc<Catalog>,store:Store,playe
                         let new_name=typed.clone();
                         store.run(move|db|db.rename_profile(&a,id,&typed)).await.map(|_|if id==current{Some((id,new_name))}else{None})
                     }
+                    3=>{let p=picked.unwrap();store.run(move|db|db.delete_profile(&a,p.id,current)).await.map(|_|None)}
                     _=>{let p=picked.unwrap();Ok(Some((p.id,p.name)))}
                 };
                 match result{
@@ -212,7 +214,7 @@ fn library(parent:&gtk::ApplicationWindow,catalog:Rc<Catalog>,store:Store,portal
     refresh();d.present();
 }
 
-fn collections(parent:&gtk::ApplicationWindow,catalog:Rc<Catalog>,store:Store){
+fn collections(parent:&gtk::ApplicationWindow,catalog:Rc<Catalog>,store:Store,player:Option<Rc<Player>>,series:Rc<SeriesBrowser>){
     let Some(profile)=catalog.profile() else{return;};
     let catalog_entry=catalog.selected_entry();
     let d=dialog(parent,"Collections");
@@ -283,6 +285,21 @@ fn collections(parent:&gtk::ApplicationWindow,catalog:Rc<Catalog>,store:Store){
                 }).await;
                 match result{Ok(())=>{if mode<=2{refresh();}else{refresh_members();}},Err(e)=>status.set_text(&e)}
             });
+        });
+    }
+    {
+        let (members,items,weak)=(members.clone(),items.clone(),d.downgrade());
+        button(&actions,"Play / Browse member",move||{
+            let Some(item)=selected(&members,&items)else{return;};
+            if catalog.profile()!=Some(profile){return;}
+            if item.entry.item.kind=="series" {
+                let raw:serde_json::Value=serde_json::from_str(&item.entry.item.raw).unwrap_or_default();
+                let movie=iptv_providers::stalker::field(&raw,&["movie_id"]).filter(|id|id!="0").unwrap_or(item.entry.item.id);
+                series.open(profile,movie,item.entry.item.title);
+            }else if let Some(player)=&player{
+                series.close();player.play(profile,item.into());
+            }
+            if let Some(d)=weak.upgrade(){d.close();}
         });
     }
     refresh();d.present();

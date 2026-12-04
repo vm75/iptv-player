@@ -37,6 +37,9 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             CREATE TABLE profile_preferences(profile INTEGER NOT NULL REFERENCES profiles(id),key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(profile,key));
             CREATE TABLE portal_favorites(account TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(account,id));
             ALTER TABLE collection_items ADD COLUMN rank INTEGER NOT NULL DEFAULT 0;
+            INSERT OR IGNORE INTO series_episodes(account,series,season,id,title,season_order,episode_order)
+                SELECT n.account,n.series,n.season,n.id,n.title,COALESCE(s.rank,0),n.rank FROM series_nodes n LEFT JOIN series_nodes s ON s.account=n.account AND s.series=n.series AND s.season='' AND s.id=n.season WHERE n.season!='';
+            INSERT OR IGNORE INTO episode_identity(account,series,season,id,watch_id) SELECT account,series,season,id,json_array(series,season,id) FROM series_nodes WHERE season!='';
             PRAGMA user_version=3;")?;
         tx.commit()?;
     }

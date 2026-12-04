@@ -155,6 +155,8 @@ pub fn worker_with_store(store: Option<Store>, mut commands: mpsc::UnboundedRece
                         let portal=portal.as_mut().ok_or("Connect first")?;
                         let account=active_account.clone().ok_or("Connect first")?;
                         let store=store.as_ref().ok_or("Library unavailable")?;
+                        let (a,m)=(account.clone(),movie.clone());
+                        store.run(move|db|db.merge_series(&a,&m,&[],false)).await?;
                         let seasons=portal.series_entries(&movie,None).await.map_err(|e|e.to_string())?;
                         let mut records=Vec::new();
                         let season_nodes:Vec<_>=seasons.iter().map(|s|iptv_library::SeriesNode{id:s.id.clone(),title:s.title.clone(),number:s.number.clone()}).collect();
