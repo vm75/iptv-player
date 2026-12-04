@@ -781,6 +781,10 @@ impl Stalker {
         if kind == Kind::Live {
             return favorite_ids(self.live_favorite_ids().await?);
         }
+        self.visit_vod_favorites(|_| {}).await
+    }
+
+    async fn visit_vod_favorites(&mut self, mut visit: impl FnMut(&Value)) -> Result<BTreeSet<String>> {
         let mut ids = BTreeSet::new();
         self.visit_ordered_rows("vod", vec![("category", "*".into()), ("fav", "1".into())], |rows| {
             for row in rows {
@@ -788,10 +792,41 @@ impl Stalker {
                 if !enabled(&row["fav"]) || !id.is_some_and(|id| ids.insert(id)) {
                     return Err(Error::Response("invalid VOD favorites list"));
                 }
+                visit(row);
             }
             Ok(())
         }).await?;
         Ok(ids)
+    }
+
+    pub async fn favorite_catalog(&mut self, kind: Kind) -> Result<(BTreeSet<String>, Vec<(Kind, Value)>)> {
+        let mut entries = Vec::new();
+        let ids = if kind == Kind::Live {
+            let ids = self.favorite_ids(kind).await?;
+            if !ids.is_empty() {
+                let args = vec![("fav", "1".into()), ("force_ch_link_check", "".into())];
+                let mut rows = self.request("itv", "get_all_fav_channels", args).await
+                    .and_then(page).map(|page| page.rows).unwrap_or_default();
+                let covered = rows.iter().filter_map(|row| catalog_id(row, kind)).collect::<BTreeSet<_>>();
+                if !ids.is_subset(&covered) {
+                    rows = self.catalog_rows(kind, "*").await?;
+                }
+                entries.extend(rows.into_iter().filter_map(|row| {
+                    ids.contains(&catalog_id(&row, kind)?).then_some((kind, row))
+                }));
+            }
+            ids
+        } else {
+            self.visit_vod_favorites(|row| {
+                for kind in [Kind::Movie, Kind::Series] {
+                    if catalog_kind(row, kind) {
+                        entries.push((kind, row.clone()));
+                        break;
+                    }
+                }
+            }).await?
+        };
+        Ok((ids, entries))
     }
 
     pub async fn toggle_favorite(&mut self, kind: Kind, id: &str) -> Result<BTreeSet<String>> {

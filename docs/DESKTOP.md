@@ -10,6 +10,8 @@ cargo run --locked -p iptv-desktop-slint
 gst-inspect-1.0 glsinkbin
 ```
 
+Open **Favorites** to refresh and browse the active portal's favorites alongside your local bookmarks. The **Favorites** category in Live TV, Movies, and TV Series refreshes the relevant list. Both views show cached favorites offline. The heart and star buttons manage local bookmarks for the active profile.
+
 On WSL, the app detects the environment and defaults to Mesa software GL to avoid crashes in the D3D12-backed OpenGL driver. To override the default, set `LIBGL_ALWAYS_SOFTWARE=0`; to force software rendering elsewhere, run:
 
 ```sh
@@ -51,12 +53,18 @@ gst-inspect-1.0 playbin
 gst-inspect-1.0 appsink
 gst-inspect-1.0 videoconvert
 gst-inspect-1.0 videoscale
+gst-inspect-1.0 hlsdemux
+gst-inspect-1.0 tsdemux
+gst-inspect-1.0 avdec_h264
+gst-inspect-1.0 avdec_aac
 cargo build --locked -p iptv-desktop-slint
 cargo test --locked -p iptv-desktop-slint -p iptv-core -p iptv-library -p iptv-providers
 cargo run --locked -p iptv-desktop-slint
 ```
 
 Use package-specific commands: GTK is still a Linux reference frontend, not a Windows requirement. If pkg-config cannot locate GStreamer, verify the development installer and PATH ordering. If Windows reports missing DLLs, verify the matching runtime bin directory on PATH. GStreamer 1.26.11 MSVC x64 is the initial Windows CI SDK.
+
+If the app opens but playback reports a missing plug-in, run the playback checks above from the same PowerShell session you use to launch it. HLS and MPEG-TS playback use `hlsdemux` and `tsdemux` from GStreamer Bad Plug-ins. The Libav plug-in supplies the H.264 and AAC software decoders. With the official MSVC runtime, modify the installation and select the complete plug-in set. For an existing MSYS2 UCRT64 GStreamer installation, install `mingw-w64-ucrt-x86_64-gst-plugins-bad` and `mingw-w64-ucrt-x86_64-gst-libav` into that UCRT64 installation. Restart the player after adding plugins. [GStreamer plug-in troubleshooting](https://gstreamer.freedesktop.org/documentation/frequently-asked-questions/troubleshooting.html)
 
 Windows stores application data under %LOCALAPPDATA%\iptv-player (or %USERPROFILE%\AppData\Local\iptv-player if LOCALAPPDATA is unset); an explicit XDG_DATA_HOME overrides the location. Windows uses the existing JSON credential fallback in the user profile, protected by inherited filesystem ACLs, not Windows Credential Manager. Do not put this directory in a shared location. Existing Linux keyring references cannot be moved to Windows without re-entering credentials. Video uses bounded 1280×720 RGBA system-memory frames; native zero-copy GPU presentation is not implemented on Windows.
 

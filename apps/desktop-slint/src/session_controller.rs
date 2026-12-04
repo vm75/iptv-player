@@ -179,7 +179,7 @@ pub(super) fn install(window: &AppWindow, context: Context, mut events_rx: tokio
                         window.set_connection_pending(false);
                         window.set_connection_label("Online".into());
                         window.set_status("Connected to portal.".into());
-                        if matches!(window.get_active_screen().as_str(), "Live TV" | "Movies" | "TV Series" | "Categories") {
+                        if matches!(window.get_active_screen().as_str(), "Live TV" | "Movies" | "TV Series" | "Categories" | "Favorites") {
                             window.invoke_navigate(window.get_active_screen());
                         }
                     });

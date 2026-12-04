@@ -32,6 +32,8 @@ The queue resolves media links when a job starts. SQLite stores no signed transf
 
 The queue reserves each new media file's name in `transfers.filename` before capture. Saved files from schema v5 retain their numeric names and remain available offline.
 
+Portal favorite refreshes store the account's favorite IDs and returned media in one transaction per scope (live or VOD). Known category memberships support profile visibility rules. Favorite refreshes do not mark categories as fully synced.
+
 ## Implemented schema v7
 
 The library migrates portal account keys to hashes of the configured endpoint and MAC. Profiles, cached titles, watched state, favorites, guides and transfers retain their account associations. The first catalog refresh checks the existing snapshots against the stricter pagination and title-type rules.

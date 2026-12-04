@@ -415,16 +415,28 @@ pub fn worker_with_store(
                             }
                             let portal = portal.as_mut().ok_or("Connect first")?;
                             let store = store.as_ref().ok_or("Library unavailable")?;
-                            let ids = match toggle {
-                                Some(id) => portal.toggle_favorite(kind, &id).await,
-                                None => portal.favorite_ids(kind).await,
-                            }
-                            .map_err(|error| error.to_string())?;
+                            let (ids, entries) = if let Some(id) = toggle {
+                                let ids = portal.toggle_favorite(kind, &id).await
+                                    .map_err(|error| error.to_string())?;
+                                (ids, Vec::new())
+                            } else {
+                                let (ids, rows) = portal.favorite_catalog(kind).await
+                                    .map_err(|error| error.to_string())?;
+                                let entries = rows.into_iter().filter_map(|(kind, row)| {
+                                    let key = if kind == Kind::Live { "tv_genre_id" } else { "category_id" };
+                                    let categories = field(&row, &[key]).unwrap_or_default();
+                                    let categories = categories.split(',').map(str::trim)
+                                        .filter(|id| !matches!(*id, "" | "*" | "0"))
+                                        .map(str::to_owned).collect();
+                                    Some((catalog_item(row, kind)?, categories))
+                                }).collect();
+                                (ids, entries)
+                            };
                             let ids: Vec<_> = ids.into_iter().collect();
                             let count = ids.len();
                             store
                                 .run(move |db| {
-                                    db.replace_portal_favorites(&account, kind != Kind::Live, &ids)
+                                    db.cache_portal_favorites(&account, kind != Kind::Live, &ids, &entries)
                                 })
                                 .await?;
                             Ok(count)
@@ -617,17 +629,19 @@ async fn category_items(
         .map_err(|error| error.to_string())?;
     Ok(rows
         .into_iter()
-        .filter_map(|row| {
-            Some(Item {
-                id: catalog_id(&row, kind)?,
-                kind: kind_name(kind).into(),
-                parent: None,
-                title: field(&row, &["name", "title"])?,
-                raw: row.to_string(),
-                added: field(&row, &["added", "added_at"]).and_then(|value| value.parse().ok()),
-            })
-        })
+        .filter_map(|row| catalog_item(row, kind))
         .collect())
+}
+
+fn catalog_item(row: Value, kind: Kind) -> Option<Item> {
+    Some(Item {
+        id: catalog_id(&row, kind)?,
+        kind: kind_name(kind).into(),
+        parent: None,
+        title: field(&row, &["name", "title"])?,
+        raw: row.to_string(),
+        added: field(&row, &["added", "added_at"]).and_then(|value| value.parse().ok()),
+    })
 }
 
 async fn resolve_playback(

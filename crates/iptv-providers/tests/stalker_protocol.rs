@@ -20,6 +20,7 @@ struct Request {
 
 impl Request {
     fn read(socket: &TcpStream) -> Self {
+        socket.set_nonblocking(false).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -453,6 +454,32 @@ async fn vod_favorites_verify_mutations_and_refuse_unfiltered_reads() {
     assert!(
         matches!(portal.toggle_favorite(Kind::Live,"9").await, Err(Error::Http(status)) if status.as_u16() == 503)
     );
+    fixture.finish();
+}
+
+#[tokio::test]
+async fn favorite_catalog_loads_live_and_vod_titles_without_browsing_categories() {
+    let fixture = Fixture::start(vec![
+        handshake("handshake"),
+        profile("profile"),
+        Step::api("itv", "get_fav_ids", json!(["9"])),
+        Step::api("itv", "get_all_fav_channels", json!({"data":[
+            {"id":"9","name":"News","tv_genre_id":"3"},
+            {"id":"10","name":"Unfavorited channel"}
+        ]})).check(|request| request.query(&[("fav", "1")])),
+        ordered("vod", 2, 14, json!([
+            {"id":"10","name":"Film","fav":1,"movie_id":"20"},
+            {"id":"11","name":"Series","fav":1,"is_series":1}
+        ])).check(|request| request.query(&[("category", "*"), ("fav", "1")])),
+    ]);
+    let mut portal = fixture.portal(Device::Generic);
+    let (ids, rows) = portal.favorite_catalog(Kind::Live).await.unwrap();
+    assert_eq!(ids.into_iter().collect::<Vec<_>>(), ["9"]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1["name"], "News");
+    let (ids, rows) = portal.favorite_catalog(Kind::Movie).await.unwrap();
+    assert_eq!(ids.into_iter().collect::<Vec<_>>(), ["11", "20"]);
+    assert!(matches!(rows.as_slice(), [(Kind::Movie, _), (Kind::Series, _)]));
     fixture.finish();
 }
 

@@ -651,6 +651,21 @@ fn application_data_root() -> Option<std::path::PathBuf> {
     }
 }
 
+async fn refresh_portal_favorites(
+    portal: &iptv_core::PortalSender,
+    account: &str,
+    kind: iptv_providers::stalker::Kind,
+) -> Result<usize, String> {
+    let (reply, response) = tokio::sync::oneshot::channel();
+    portal.send(iptv_core::Command::PortalFavorites {
+        account: account.to_owned(),
+        kind,
+        toggle: None,
+        reply,
+    }).map_err(|_| "Portal worker is unavailable".to_owned())?;
+    response.await.map_err(|_| "Portal favorites request was cancelled".to_owned())?
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     #[cfg(slint_gstreamer_egl)]
     {
@@ -968,22 +983,26 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
             let history = page == "Watch History";
+            let portal = nav_portal.clone();
+            let online_account = (!history && nav_connected.load(std::sync::atomic::Ordering::Acquire))
+                .then(|| nav_account.lock().ok().and_then(|value| value.clone()))
+                .flatten();
             let weak = weak.clone();
             let scope = profile_scope::Scope::capture();
             std::thread::spawn(move || {
                 let result = tokio::runtime::Runtime::new()
                     .map_err(|error| error.to_string())
-                    .and_then(|runtime| {
-                        runtime.block_on(store.run(move |db| {
+                    .and_then(|runtime| runtime.block_on(async {
+                        let load_entries = || store.run(move |db| {
                             let mut entries = db
                                 .personal_items(
                                     profile,
                                     if history {
                                         iptv_library::PersonalView::Recent
                                     } else {
-                                        iptv_library::PersonalView::Favorites
+                                        iptv_library::PersonalView::AllFavorites
                                     },
-                                    100,
+                                    if history { 100 } else { 10_000 },
                                 )
                                 .map_err(|error| error.to_string())?;
                             if history {
@@ -995,36 +1014,60 @@ fn main() -> Result<(), slint::PlatformError> {
                                     )
                                     .map_err(|error| error.to_string())?,
                                 );
+                                entries.sort_by_key(|item| std::cmp::Reverse(item.last_played));
                             }
-                            entries.sort_by_key(|item| std::cmp::Reverse(item.last_played));
-                            Ok::<_, String>(entries)
-                        }))
-                    });
-                match result {
-                    Ok(entries) => {
-                        let rows = entries
-                            .into_iter()
-                            .map(|item| CatalogRow {
+                            Ok::<_, String>(entries.into_iter().map(|item| CatalogRow {
                                 id: item.entry.item.id.into(),
                                 kind: item.entry.item.kind.into(),
                                 title: item.entry.item.title.into(),
                                 favorite: item.entry.favorite,
                                 watched: item.entry.watched,
-                            })
-                            .collect::<Vec<_>>();
+                            }).collect::<Vec<_>>())
+                        });
+                        let cached = load_entries().await?;
+                        if let Some(account) = online_account.filter(|_| scope.is_current()) {
+                            let cached_window = weak.clone();
+                            scope.post(move || {
+                                if let Some(window) = cached_window.upgrade().filter(|w| w.get_active_screen() == "Favorites") {
+                                    window.set_personal_items(media_rows(&cached).as_slice().into());
+                                    window.set_status("Refreshing portal favorites…".into());
+                                }
+                            });
+                            use iptv_providers::stalker::Kind;
+                            let live = refresh_portal_favorites(&portal, &account, Kind::Live).await;
+                            let vod = if scope.is_current() {
+                                refresh_portal_favorites(&portal, &account, Kind::Movie).await
+                            } else {
+                                return Ok((Vec::new(), String::new()));
+                            };
+                            let status = match (live, vod) {
+                                (Ok(_), Ok(_)) => "Favorites refreshed.".to_owned(),
+                                (Err(live), Err(vod)) => format!("Could not refresh portal favorites. Live TV: {live}. Movies and TV Series: {vod}."),
+                                (Err(error), Ok(_)) => format!("Could not refresh Live TV favorites: {error}"),
+                                (Ok(_), Err(error)) => format!("Could not refresh movie and series favorites: {error}"),
+                            };
+                            Ok((load_entries().await?, status))
+                        } else {
+                            let status = if history { "Watch history loaded." } else { "Showing cached favorites." };
+                            Ok((cached, status.to_owned()))
+                        }
+                    }));
+                match result {
+                    Ok((rows, status)) => {
                         scope.post(move || {
                             if let Some(window) = weak.upgrade() {
                                 let expected = if history { "Watch History" } else { "Favorites" };
                                 if window.get_active_screen() == expected {
                                     window.set_personal_items(media_rows(&rows).as_slice().into());
-                                    window.set_status("Profile library loaded.".into());
+                                    window.set_status(status.into());
                                 }
                             }
                         });
                     }
                     Err(error) => {
                         scope.post(move || {
-                            if let Some(window) = weak.upgrade() {
+                            let expected = if history { "Watch History" } else { "Favorites" };
+                            if let Some(window) = weak.upgrade().filter(|w| w.get_active_screen() == expected) {
                                 window.set_status(
                                     format!("Could not load profile library: {error}").into(),
                                 );
@@ -2412,32 +2455,34 @@ fn main() -> Result<(), slint::PlatformError> {
                     });
                     if !online || !scope.is_current() { return Ok(()); }
                     if everything || favorites_only {
-                        let sync_store = store.clone();
-                        let sync_portal = portal.clone();
-                        let sync_account = account.clone();
-                        let progress_window = weak.clone();
-                        let progress_generation = current_generation.clone();
-                        let cancellation_generation = current_generation.clone();
-                        iptv_core::sync_catalog_while(
-                            &sync_store,
-                            &sync_portal,
-                            &sync_account,
-                            profile,
-                            kind,
-                            false,
-                            move || scope.is_current() && cancellation_generation.load(std::sync::atomic::Ordering::Acquire) == generation,
-                            move |progress| {
-                                let weak = progress_window.clone();
-                                let still_current = progress_generation.load(std::sync::atomic::Ordering::Acquire) == generation;
-                                if still_current {
-                                    scope.post(move || {
-                                        if let Some(window) = weak.upgrade() {
-                                            window.set_status(format!("Syncing categories: {}/{} ({} failed)…", progress.processed, progress.total, progress.failed).into());
-                                        }
-                                    });
-                                }
-                            },
-                        ).await?;
+                        if favorites_only {
+                            refresh_portal_favorites(&portal, &account, kind).await
+                                .map_err(|error| format!("Could not refresh portal favorites: {error}"))?;
+                        } else {
+                            let progress_window = weak.clone();
+                            let progress_generation = current_generation.clone();
+                            let cancellation_generation = current_generation.clone();
+                            iptv_core::sync_catalog_while(
+                                &store,
+                                &portal,
+                                &account,
+                                profile,
+                                kind,
+                                false,
+                                move || scope.is_current() && cancellation_generation.load(std::sync::atomic::Ordering::Acquire) == generation,
+                                move |progress| {
+                                    let weak = progress_window.clone();
+                                    let still_current = progress_generation.load(std::sync::atomic::Ordering::Acquire) == generation;
+                                    if still_current {
+                                        scope.post(move || {
+                                            if let Some(window) = weak.upgrade() {
+                                                window.set_status(format!("Syncing categories: {}/{} ({} failed)…", progress.processed, progress.total, progress.failed).into());
+                                            }
+                                        });
+                                    }
+                                },
+                            ).await?;
+                        }
                         let refresh_kind = kind_name.to_owned();
                         let refresh_favorites = favorites_only;
                         let refreshed = store.run(move |db| {

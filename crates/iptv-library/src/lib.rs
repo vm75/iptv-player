@@ -155,7 +155,7 @@ impl Library {
             )?;
         }
         {
-            let mut upsert = tx.prepare("INSERT INTO media(account,kind,id,parent,title,raw,added) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(account,kind,id) DO UPDATE SET parent=excluded.parent,title=excluded.title,raw=excluded.raw,added=COALESCE(excluded.added,media.added)")?;
+            let mut upsert = tx.prepare(UPSERT_MEDIA)?;
             let mut membership =
                 tx.prepare("INSERT OR IGNORE INTO membership VALUES(?1,?2,?3,?4)")?;
             for (rank, i) in items.iter().enumerate() {
@@ -268,7 +268,7 @@ impl Library {
     ) -> Result<Vec<Entry>> {
         self.query_filtered(profile, kind, category, filter, sort, limit, offset, false)
     }
-    /// Query the active profile's favorites for one kind, applying the same visibility and sort rules.
+    /// Query the active profile's local and portal favorites for one kind.
     pub fn query_favorites(
         &self,
         profile: i64,
@@ -292,6 +292,12 @@ impl Library {
         favorites_only: bool,
     ) -> Result<Vec<Entry>> {
         let order=match sort{Sort::Name=>"m.title COLLATE NOCASE",Sort::NameDescending=>"m.title COLLATE NOCASE DESC",Sort::Added=>"COALESCE(m.added,m.first_seen) DESC",Sort::Watched=>"w.last_played DESC",Sort::Provider=>"COALESCE((SELECT MIN(o.rank) FROM catalog_order o WHERE o.account=m.account AND o.kind=m.kind AND o.id=m.id AND (?3 IS NULL OR o.category=?3) AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=o.kind AND x.category=o.category)),9223372036854775807)"};
+        let portal_favorite = portal_favorite_sql();
+        let favorite_visibility = if favorites_only {
+            format!("OR ({})", uncategorized_portal_favorite_sql())
+        } else {
+            String::new()
+        };
         let (source, visibility) = if category.is_some() {
             (
                 "profiles p JOIN membership c ON c.account=p.account AND c.kind=?2 AND c.category=?3
@@ -310,16 +316,16 @@ impl Library {
         };
         let watched = series_watched_sql("p.id");
         let favorite_filter = if favorites_only {
-            "AND f.id IS NOT NULL"
+            format!("AND (f.id IS NOT NULL OR {portal_favorite})")
         } else {
-            ""
+            String::new()
         };
         let sql = format!(
             "SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0)
              FROM {source}
              LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
              LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
-             WHERE p.id=?1 AND instr(lower(m.title),lower(?4))>0 AND {visibility} {favorite_filter}
+             WHERE p.id=?1 AND instr(lower(m.title),lower(?4))>0 AND ({visibility} {favorite_visibility}) {favorite_filter}
              ORDER BY (f.id IS NOT NULL) DESC,{order},m.id LIMIT ?5 OFFSET ?6"
         );
         let mut stmt = self.db.prepare(&sql)?;
@@ -345,15 +351,16 @@ impl Library {
     }
     pub fn entry(&self, profile: i64, kind: &str, id: &str) -> Result<Option<Entry>> {
         let watched = series_watched_sql("p.id");
+        let uncategorized_favorite = uncategorized_portal_favorite_sql();
         self.db.query_row(
             &format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0)
                 FROM profiles p JOIN media m ON m.account=p.account AND m.kind=?2
                 LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
                 LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
-                WHERE p.id=?1 AND m.id=?3 AND EXISTS(
+                WHERE p.id=?1 AND m.id=?3 AND (EXISTS(
                     SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
                     AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)
-                ) LIMIT 1"),
+                ) OR ({uncategorized_favorite})) LIMIT 1"),
             params![profile,kind,id],
             |r|Ok(Entry{item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?}),
         ).optional()
@@ -364,6 +371,22 @@ impl Library {
 pub fn portal_account_key(endpoint: &str, mac: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("stalker:{:x}", Sha256::digest(format!("{endpoint}|{mac}")))
+}
+
+const UPSERT_MEDIA: &str = "INSERT INTO media(account,kind,id,parent,title,raw,added) VALUES(?1,?2,?3,?4,?5,?6,?7)
+    ON CONFLICT(account,kind,id) DO UPDATE SET parent=excluded.parent,title=excluded.title,raw=excluded.raw,added=COALESCE(excluded.added,media.added)";
+
+fn portal_favorite_sql() -> String {
+    format!("EXISTS(SELECT 1 FROM portal_favorites pf WHERE pf.account=m.account AND (
+        (pf.scope='live' AND m.kind='live' AND pf.id=m.id)
+        OR (pf.scope='vod' AND m.kind IN('movie','series') AND pf.id={SERIES_ID})))")
+}
+
+fn uncategorized_portal_favorite_sql() -> String {
+    let favorite = portal_favorite_sql();
+    format!("{favorite}
+        AND NOT EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*')
+        AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=m.kind)")
 }
 
 pub(crate) const SERIES_ROW: &str = "(m.kind='series' OR (m.kind='movie' AND CASE WHEN json_valid(m.raw) THEN CAST(json_extract(m.raw,'$.is_series') AS TEXT)='1' ELSE 0 END))";
