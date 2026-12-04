@@ -139,10 +139,10 @@ Sidebar: Home, Live TV, Movies, TV Series, Search, Favorites, Watch History, Col
 
 | Screen | Production behavior and acceptance |
 | --- | --- |
-| Home | Only Continue Watching; recency-ordered eligible movies/episodes/next episode from shared watch logic; server art, title, episode label, progress/resume; empty state, no hero/recently added/recommendations. |
+| Home | Only Continue Watching; recency-ordered eligible movies/episodes/next episode from shared watch logic; server art, title, episode label, progress/resume; movie-only Mark watched action removes completed movies from Continue Watching; empty state, no hero/recently added/recommendations. |
 | Live TV | Resizable independently scrolling categories/channels/player+EPG panes; Everything and Favorites, counts, local instant filter, sort, logo, favorite action; current/next and available upcoming EPG, stale/loading/empty states; click tunes, fullscreen, previous/next respecting exclusions. |
 | Movies | Category pane plus virtual/paged poster grid (optional compact list); Everything, Favorites, quick filter, sort provider/name asc/desc/recently added, favorites first; favorite/watched indicators and context actions; refresh/coverage state. |
-| Movie details | Server image, available synopsis/year/cast/director and other actual metadata, play/resume/restart, watched toggle, favorite, collection and download actions; no invented metadata. |
+| Movie details | Server image, available synopsis/year/cast/director and other actual metadata, play/resume/restart, favorite, collection and download actions; manual movie completion is available only from Continue Watching; no invented metadata. |
 | TV Series | Same catalog components and scope rules as Movies; show watched/caught-up/progress; open details without starting playback. |
 | Series details | Server artwork and metadata, seasons/episodes with watched/favorite/progress, next unwatched/resume, mark/unmark episode/season/series and mark-through, refresh hierarchy, download episode/season/series; new episodes remove caught-up status. |
 | Video player | Embedded/fullscreen, play/pause, stop, seek/skip where seekable, volume/mute, speed, aspect, track/audio/subtitle selection, next/previous, retry and loading/error/status; live channel/episode sidebar; no unsupported seek on live. |
@@ -193,7 +193,7 @@ Complete in order; each phase is a production increment with tests, reviewable c
 
 ### M7.6 — Movies and movie details
 - [ ] Reuse catalog components, load visible server artwork asynchronously, real details query and all actions including download.
-- Exit: large catalog smooth, selection stable, resume/restart/watched/favorite and metadata correct, partial/offline states work.
+- Exit: large catalog smooth, selection stable, resume/restart, Continue Watching-only manual movie completion, favorite and metadata correct, partial/offline states work.
 
 ### M7.7 — Series and episodes
 - [ ] Implement seasons/episode model, progress, next-episode logic, hierarchy refresh and mark-through/batch watched actions.
