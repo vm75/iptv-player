@@ -17,6 +17,9 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.webkit.JavaScriptReplyProxy
@@ -27,7 +30,8 @@ import org.json.JSONObject
 import kotlin.math.roundToInt
 
 @UnstableApi
-internal class TvPlayer(activity: Activity, private val video: PlayerView, private val root: FrameLayout) {
+internal class TvPlayer(private val activity: Activity, private val video: PlayerView, private val root: FrameLayout,
+                        private val authorizedMedia: (String, String, String) -> Boolean) {
     private val engine = lazy(LazyThreadSafetyMode.NONE) {
         ExoPlayer.Builder(activity)
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
@@ -78,7 +82,7 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
         } catch (_: JSONException) {
             if (active) publish("Invalid player command")
         } catch (_: IllegalArgumentException) {
-            if (active) publish("Unsupported fixture or player command")
+            if (active) publish("Unsupported media or player command")
         }
     }
 
@@ -92,7 +96,13 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
         applyBounds()
         active = true
         lastState = null
-        val uri = checkedUri(media.getString("url"))
+        val serverLease = media.optBoolean("serverLease")
+        val url = media.getString("url")
+        val userAgent = media.optString("userAgent")
+        val uri = if (serverLease) {
+            require(authorizedMedia(media.getString("id"), url, userAgent))
+            Uri.parse(url)
+        } else checkedUri(url)
         val item = MediaItem.Builder().setUri(uri).setMediaId(generation.toString())
         if (media.getString("kind") == "hls") item.setMimeType(MimeTypes.APPLICATION_M3U8)
         val subtitles = media.optJSONArray("subtitles") ?: JSONArray()
@@ -111,7 +121,12 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
         aspect = "fit"
         video.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         video.subtitleView?.setBottomPaddingFraction(.12f)
-        player.setMediaItem(item.build(), media.optLong("resumeMs").coerceAtLeast(0))
+        val start = media.optLong("resumeMs").coerceAtLeast(0)
+        if (serverLease) {
+            val http = DefaultHttpDataSource.Factory().setUserAgent(userAgent).setAllowCrossProtocolRedirects(false)
+            val source = DefaultMediaSourceFactory(DefaultDataSource.Factory(activity, http)).createMediaSource(item.build())
+            player.setMediaSource(source, start)
+        } else player.setMediaItem(item.build(), start)
         player.prepare()
         setPlaying(true)
         if (resumed) {
