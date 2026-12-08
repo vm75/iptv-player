@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -33,6 +34,7 @@ import java.io.ByteArrayInputStream
 import org.json.JSONException
 import org.json.JSONObject
 
+private const val TAG = "StalkerTv"
 private const val DOMAIN = WebViewAssetLoader.DEFAULT_DOMAIN
 private const val ORIGIN = "https://$DOMAIN"
 private const val PAGE = "$ORIGIN/assets/ui/index.html"
@@ -57,6 +59,9 @@ class TvActivity : ComponentActivity() {
             })
             return
         }
+
+        val webViewPackage = WebViewCompat.getCurrentWebViewPackage(this)
+        Log.i(TAG, "WebView provider: ${webViewPackage?.packageName} ${webViewPackage?.versionName}")
 
         val video = layoutInflater.inflate(R.layout.video, root, false) as PlayerView
         video.visibility = View.INVISIBLE
@@ -95,7 +100,12 @@ class TvActivity : ComponentActivity() {
                     player.resetPage()
                 }
 
+                override fun onPageFinished(view: WebView, url: String) {
+                    if (url == PAGE) Log.i(TAG, "Bundled UI page finished loading")
+                }
+
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    Log.w(TAG, "WebView renderer exited: crashed=${detail.didCrash()}, priority=${detail.rendererPriorityAtExit()}")
                     if (web === view) {
                         player.resetPage()
                         destroyWebView()
@@ -131,7 +141,12 @@ class TvActivity : ComponentActivity() {
             return
         }
         if (command.optString("type") == "showKeyboard") {
-            WindowCompat.getInsetsController(window, view).show(WindowInsetsCompat.Type.ime())
+            // Let WebView finish processing the DOM key event and its input connection.
+            view.post {
+                if (web === view && view.hasFocus()) {
+                    WindowCompat.getInsetsController(window, view).show(WindowInsetsCompat.Type.ime())
+                }
+            }
         } else {
             player.receive(command, reply)
         }

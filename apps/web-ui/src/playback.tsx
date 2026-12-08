@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Captions, ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Settings, Volume2, VolumeX } from 'lucide-react';
 import { channels, clock, getMedia, recorded, times, type Media } from './catalog';
 import type { Aspect, PlayerState } from './contracts';
@@ -12,6 +12,25 @@ import { Artwork, Button, Empty, Favorite, Filter, Heading, IconButton, Meter, R
 function fullscreen(element: HTMLElement | null) {
   if (document.fullscreenElement) void document.exitFullscreen()?.catch(() => {});
   else void element?.requestFullscreen?.().catch(() => {});
+}
+
+// The same DOM button survives the native fullscreen layout change.
+function useTvFullscreen() {
+  const [full, setFull] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  function exitFullscreen() {
+    setFull(false);
+    opener.current?.focus({ preventScroll: true });
+    opener.current = null;
+  }
+  function toggle(button: HTMLButtonElement) {
+    if (full) exitFullscreen();
+    else {
+      opener.current = button;
+      setFull(true);
+    }
+  }
+  return { full, exitFullscreen, toggle };
 }
 
 const fixtureSegments = [{ startMs: 8_000, endMs: 10_500 }, { startMs: 10_000, endMs: 13_000 }];
@@ -53,7 +72,7 @@ export function Live() {
   const [playing, setPlaying] = useState(true);
   const [muted, setMuted] = useState(false);
   const video = useRef<HTMLDivElement>(null);
-  const [full, setFull] = useState(false);
+  const { full, exitFullscreen, toggle: toggleTvFullscreen } = useTvFullscreen();
   const [options, setOptions] = useState(false);
   const optionsButton = useRef<HTMLButtonElement>(null);
   const native = useNativePlayback('live', channel.id, video, full);
@@ -61,10 +80,10 @@ export function Live() {
     if (options) {
       setOptions(false);
       optionsButton.current?.focus({ preventScroll: true });
-    } else setFull(false);
+    } else exitFullscreen();
   });
-  function toggleFullscreen() {
-    if (native) setFull(!full);
+  function toggleFullscreen(event: MouseEvent<HTMLButtonElement>) {
+    if (native) toggleTvFullscreen(event.currentTarget);
     else fullscreen(video.current);
   }
   const activePlayback = native ? native.state.playWhenReady && !['ended', 'error'].includes(native.state.status) : playing;
@@ -147,7 +166,7 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
   const frame = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLDivElement>(null);
   const optionsButton = useRef<HTMLButtonElement>(null);
-  const [full, setFull] = useState(false);
+  const { full, exitFullscreen, toggle: toggleTvFullscreen } = useTvFullscreen();
   const [skipTestSegments, setSkipTestSegments] = useState(false);
   const [undoSegment, setUndoSegment] = useState<number | null>(null);
   const skipper = useRef<ReturnType<typeof createSegmentSkipper> | null>(null);
@@ -232,14 +251,14 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
     setOptions(false);
     optionsButton.current?.focus({ preventScroll: true });
   }
-  useBackLayer(options || full, () => options ? dismissOptions() : setFull(false));
+  useBackLayer(options || full, () => options ? dismissOptions() : exitFullscreen());
   function leave() {
     if (options) { dismissOptions(); return; }
-    if (full) { setFull(false); return; }
+    if (full) { exitFullscreen(); return; }
     if (!back()) go(catchup ? `catchup/${item.id}` : youtube ? 'youtube' : `${item.kind === 'Movies' ? 'movies' : 'series'}/${item.id}`);
   }
-  function toggleFullscreen() {
-    if (native) setFull(!full);
+  function toggleFullscreen(event: MouseEvent<HTMLButtonElement>) {
+    if (native) toggleTvFullscreen(event.currentTarget);
     else fullscreen(frame.current);
   }
   function seek(delta: number) {

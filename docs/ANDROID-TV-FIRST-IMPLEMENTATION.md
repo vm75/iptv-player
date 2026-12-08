@@ -1,6 +1,6 @@
 # Android TV-first implementation plan
 
-**Status:** A0 baseline and contracts recorded. A1 fixture client implemented, Chromecast acceptance pending. [Verification record](A0-A1-VERIFICATION.md)
+**Status:** A0 complete. A1 accepted for progression to A2 following the Chromecast smoke test and passing CI; detailed device validation remains outstanding. [Verification record](A0-A1-VERIFICATION.md)
 
 **Scope:** Rust server, shared production UI, Android TV first, desktop second.  
 **Precedence:** This plan defines the target sequencing in the [roadmap](ROADMAP.md). The [architecture overview](ARCHITECTURE.md) describes the current reference clients and backend. Existing requirements and verified behaviors remain in force unless explicitly changed.
@@ -206,6 +206,8 @@ Implement in the following order. Each milestone should be a small independently
 - **Exit:** reviewed design and test baseline; no loss of existing functionality.
 
 ### A1 — Android TV feasibility (first executable client)
+
+**Accepted for A2 progression with exceptions:** the owner approved proceeding after the physical Chromecast smoke test and successful automated checks. Unchecked items below remain outstanding validation, not passed tests. See the [acceptance decision](A0-A1-VERIFICATION.md#a1-acceptance-decision-december-8-2026).
 
 See the [device checklist](ANDROID-TV.md#chromecast-acceptance-checklist) and the [YouTube and SponsorBlock qualification](A0-A1-VERIFICATION.md#youtube-and-sponsorblock).
 

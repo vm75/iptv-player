@@ -1,0 +1,58 @@
+name: Android TV A1
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/android-tv/**'
+      - 'apps/web-ui/**'
+      - 'mockup/**'
+      - '.github/workflows/android-tv.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install fixture and reference font tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-liberation
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+          log-accepted-android-sdk-licenses: false
+      - name: Install UI dependencies
+        run: |
+          npm --prefix apps/web-ui ci
+          npm --prefix mockup ci
+      - name: Assemble and lint debug APK
+        run: apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:lintDebug
+      - name: Record APK checksum
+        run: |
+          cd apps/android-tv/app/build/outputs/apk/debug
+          sha256sum app-debug.apk > app-debug.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-tv-debug
+          path: |
+            apps/android-tv/app/build/outputs/apk/debug/app-debug.apk
+            apps/android-tv/app/build/outputs/apk/debug/app-debug.apk.sha256
+          if-no-files-found: error
+      - name: Install Playwright Chromium
+        id: chromium
+        run: npm --prefix apps/web-ui exec playwright -- install --with-deps chromium
+      - name: Shared UI and TV bridge tests
+        run: npm --prefix apps/web-ui test
+      - name: Approved mockup parity tests
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        run: |
+          cd mockup
+          npm exec playwright test -- --config ../apps/web-ui/playwright.reference.config.mjs

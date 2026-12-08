@@ -20,4 +20,4 @@ The [M7 verification record](M7-VERIFICATION.md) documents the former desktop pr
 
 The [implementation plan](ANDROID-TV-FIRST-IMPLEMENTATION.md#11-milestones-and-acceptance-gates) defines the sequence from baseline and real-device feasibility through server parity, Android TV release qualification, and desktop integration. The Python terminal and GTK clients remain functional references throughout migration.
 
-A0 records the reference baseline and establishes client contracts. The A1 fixture app is available for [Chromecast verification](ANDROID-TV.md#chromecast-acceptance-checklist). Follow the [A0/A1 verification record](A0-A1-VERIFICATION.md) for results and remaining gates.
+A0 is complete. A1 is accepted for progression to A2 following the owner’s Chromecast smoke test and passing automated checks; detailed [device verification](ANDROID-TV.md#chromecast-acceptance-checklist) remains outstanding. A2 (Rust server foundation and protocol parity) is next. Follow the [A0/A1 verification record](A0-A1-VERIFICATION.md) for the acceptance decision and exceptions.
