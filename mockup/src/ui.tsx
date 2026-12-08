@@ -1,0 +1,87 @@
+import { useEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
+import { ChevronLeft, ChevronRight, Heart, Play, Search, X } from 'lucide-react';
+import { clock, type Media } from './catalog';
+
+export function Button({ primary, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean }) {
+  return <button type="button" {...props} className={`button ${primary ? 'selected' : ''} ${props.className ?? ''}`} />;
+}
+
+export function IconButton({ label, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
+  return <Button {...props} className={`icon-button ${props.className ?? ''}`} aria-label={label} title={label}>{children}</Button>;
+}
+
+export function Filter({ label, value, change }: { label: string; value: string; change: (value: string) => void }) {
+  return <label className="filter"><Search size={16} /><input aria-label={label.replace(/…|\.\.\./g, '')} type="search" placeholder={label} value={value} onChange={event => change(event.target.value)} /></label>;
+}
+
+export function Heading({ title, children, back, subtitle }: { title: string; children?: ReactNode; back?: () => void; subtitle?: string }) {
+  return <header className={`heading ${back ? 'with-back' : ''}`}><div>
+    <h1>{back && <IconButton label="Back" onClick={back}><ChevronLeft /></IconButton>}{title}</h1>
+    {subtitle && <p className="muted">{subtitle}</p>}
+  </div>{children && <div className="tools">{children}</div>}</header>;
+}
+
+export function Tabs({ options, value, change }: { options: (string | [string, string])[]; value: string; change: (value: string) => void }) {
+  return <div className="tabs">{options.map(option => {
+    const [key, label] = typeof option === 'string' ? [option, option] : option;
+    return <Button key={key} primary={value === key} aria-pressed={value === key} onClick={() => change(key)}>{label}</Button>;
+  })}</div>;
+}
+
+export function Meter({ value }: { value: number }) {
+  return <div className="meter" aria-hidden="true"><span style={{ width: `${Math.max(0, Math.min(value, 1)) * 100}%` }} /></div>;
+}
+
+export function Artwork({ item, progress, badge }: { item: Media; progress?: number; badge?: boolean }) {
+  return <div className="artwork" style={{ '--art': item.color } as CSSProperties}>
+    {badge && item.kind === 'YouTube' && <><span className="brand-badge"><Play size={12} fill="currentColor" /> YouTube</span><span className="duration">{clock(item.seconds ?? 0)}</span></>}
+    {progress !== undefined && <Meter value={progress} />}
+  </div>;
+}
+
+export function Favorite({ title, active, action }: { title: string; active: boolean; action: () => void }) {
+  return <IconButton className={`favorite ${active ? 'is-favorite' : ''}`} label={`${active ? 'Remove' : 'Add'} ${title} ${active ? 'from' : 'to'} favorites`} aria-pressed={active} onClick={action}><Heart fill={active ? 'currentColor' : 'none'} /></IconButton>;
+}
+
+export function Card({ item, open, favorite, active, progress, caption }: { item: Media; open: () => void; favorite?: () => void; active?: boolean; progress?: number; caption?: string }) {
+  return <article className={`card ${item.kind === 'YouTube' ? 'landscape' : ''} ${item.kind === 'Live TV' ? 'channel-card' : ''}`}>
+    <button className="card-link" onClick={open}>
+      {item.kind === 'Live TV' ? <div className="channel-art">{item.meta}</div> : <Artwork item={item} progress={progress} badge />}
+      <strong>{item.title}</strong>
+      {item.kind !== 'Live TV' && <small>{caption ?? item.meta}</small>}
+    </button>
+    {favorite && <Favorite title={item.title} active={!!active} action={favorite} />}
+  </article>;
+}
+
+export function Shelf({ title, children }: { title: string; children: ReactNode }) {
+  const rail = useRef<HTMLDivElement>(null);
+  function scroll(direction: number) {
+    rail.current?.scrollBy({ left: direction * rail.current.clientWidth * .7, behavior: 'smooth' });
+  }
+  return <section className="shelf" aria-label={title}><div className="shelf-heading"><h2>{title}</h2><div>
+    <IconButton label={`Previous ${title}`} onClick={() => scroll(-1)}><ChevronLeft /></IconButton>
+    <IconButton label={`More ${title}`} onClick={() => scroll(1)}><ChevronRight /></IconButton>
+  </div></div><div className="rail" ref={rail}>{children}</div></section>;
+}
+
+export function Row({ title, detail, open, trailing, leading }: { title: string; detail?: string; open?: () => void; trailing?: ReactNode; leading?: ReactNode }) {
+  const content = <>{leading && <span className="row-leading">{leading}</span>}<span><strong>{title}</strong>{detail && <small>{detail}</small>}</span></>;
+  return <div className="row">{open ? <button className="row-main" onClick={open}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
+}
+
+export function Dialog({ title, children, close, className = '' }: { title: string; children: ReactNode; close: () => void; className?: string }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
+  return <dialog ref={dialog} className={className} aria-label={title} onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === dialog.current) close(); }}>
+    <div className="dialog-inner"><header><h2>{title}</h2><IconButton label="Close" onClick={close}><X /></IconButton></header>{children}</div>
+  </dialog>;
+}
+
+export function Empty({ children = 'No matches found' }: { children?: ReactNode }) {
+  return <p className="empty muted">{children}</p>;
+}

@@ -1,0 +1,75 @@
+import { useEffect, useState } from 'react';
+import { excludedDefaults, type Section } from './catalog';
+
+export interface Profile {
+  name: string;
+  favorites: string[];
+  progress: Record<string, number>;
+  history: string[];
+  recentChannels?: string[];
+  excluded: Record<Section, string[]>;
+  channelFavorites: string[];
+}
+export type DownloadStatus = 'Downloading' | 'Completed' | 'Queued' | 'Failed' | 'Paused';
+export interface Download {
+  id: string; mediaId: string; detail: string; status: DownloadStatus; percent: number; size: string;
+}
+interface Portal { name: string; url: string }
+export interface State {
+  active: number;
+  profiles: Profile[];
+  downloads: Download[];
+  portals: Portal[];
+  portal: number;
+  google: boolean;
+  paired: boolean;
+  code: string;
+  includeContinue: boolean;
+  includeNext: boolean;
+  settings: Record<string, string>;
+  synced: string;
+}
+export const emptyProfile = (name: string): Profile => ({
+  name, favorites: [], progress: {}, history: [], excluded: excludedDefaults, channelFavorites: [],
+});
+const seed: State = {
+  active: 0,
+  profiles: [{
+    ...emptyProfile('Personal'),
+    favorites: ['bbc', 'sky', 'dune2', 'inception', 'breaking', 'expanse'],
+    progress: { expanse: .71, oppenheimer: 1, stranger: .48, dune: .53, tenet: 1, breaking: .66, light: .42, hidden: .57 },
+    history: ['expanse', 'oppenheimer', 'stranger', 'dune', 'tenet'],
+  }, emptyProfile('Family'), emptyProfile('Guest')],
+  downloads: [
+    { id: 'dune2', mediaId: 'dune2', detail: 'Movie · 2024', status: 'Downloading', percent: 52, size: '4.2 / 8.0 GB' },
+    { id: 'stranger-s3', mediaId: 'stranger', detail: 'Season 3 · 2 of 8 episodes', status: 'Downloading', percent: 27, size: '3.8 / 14.2 GB' },
+    { id: 'expanse', mediaId: 'expanse', detail: 'Series · 62 episodes', status: 'Queued', percent: 0, size: 'Waiting' },
+    { id: 'breaking', mediaId: 'breaking', detail: 'S4 E6 · Episode', status: 'Completed', percent: 100, size: '1.2 GB · on server' },
+    { id: 'oppenheimer', mediaId: 'oppenheimer', detail: 'Movie · 2023', status: 'Failed', percent: 0, size: 'Connection lost' },
+    { id: 'interstellar', mediaId: 'interstellar', detail: 'Movie · 2014', status: 'Paused', percent: 37, size: '2.1 / 5.7 GB' },
+  ],
+  portals: [
+    { name: 'Main Portal', url: 'http://portal.example.com/stalker_portal' },
+    { name: 'Backup Portal', url: 'http://backup.example.com/stalker_portal' },
+    { name: 'Test Portal', url: 'http://portal2.example.com/stalker_portal' },
+  ],
+  portal: 0, google: true, paired: false, code: '123 456 789 012',
+  includeContinue: true, includeNext: true, settings: {}, synced: 'just now',
+};
+export const storageKey = 'iptv-desktop-prototype-v1';
+export function useStore() {
+  const [state, setState] = useState<State>(() => {
+    try {
+      const saved = localStorage.getItem(storageKey);
+      return saved ? { ...seed, ...JSON.parse(saved) } : seed;
+    } catch {
+      return seed;
+    }
+  });
+  useEffect(() => { localStorage.setItem(storageKey, JSON.stringify(state)); }, [state]);
+  return [state, setState] as const;
+}
+
+export function toggle<T>(list: T[], value: T) {
+  return list.includes(value) ? list.filter(entry => entry !== value) : [...list, value];
+}
