@@ -70,6 +70,7 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
     let app = App::new(fixture.config("http://127.0.0.1:9")).unwrap();
     let key = app.portals["one"].key.clone();
     app.store.run(move |db| {
+        db.category(&key, "movie", "category", "Movies")?;
         db.merge_category(&key, "movie", "category", &[Item {
             id: "same-id".into(), kind: "movie".into(), parent: None, title: "One movie".into(),
             raw: r#"{"cmd":"https://private.invalid/secret"}"#.into(), added: None,
@@ -77,6 +78,7 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
     }).await.unwrap();
     let other = app.portals["two"].key.clone();
     app.store.run(move |db| {
+        db.category(&other, "movie", "category", "Movies")?;
         db.merge_category(&other, "movie", "category", &[Item {
             id: "same-id".into(), kind: "movie".into(), parent: None, title: "Two movie".into(),
             raw: "{}".into(), added: None,
