@@ -35,7 +35,9 @@ internal class TvServer(context: Context) {
         .followRedirects(false).followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS).build()
-    private var closed = false
+    @Volatile private var closed = false
+    private data class Lease(val grant: JSONObject, val media: JSONObject)
+    private val leases = java.util.concurrent.ConcurrentHashMap<String, Lease>()
     private var socket: WebSocket? = null
     private var socketGeneration = 0
     private var reconnect: Runnable? = null
@@ -127,13 +129,17 @@ internal class TvServer(context: Context) {
                     }
                     "remove" -> {
                         val all = grants()
-                        all.remove(command.getString("grantId"))
+                        val removing = command.getString("grantId")
+                        val target = all.optJSONObject(removing)
+                        require(target == null || leases.values.none { it.grant.getString("token") == target.getString("token") })
+                        all.remove(removing)
                         save(all)
                         publicGrants(all)
                     }
                     "request" -> {
                         val grant = grants().getJSONObject(command.getString("grantId"))
-                        val builder = request(grant, command.getString("path"))
+                        val path = command.getString("path")
+                        val builder = request(grant, path)
                         val method = command.getString("method")
                         require(method in setOf("GET", "POST", "PUT", "DELETE"))
                         val body = if (method == "POST" || method == "PUT")
@@ -146,6 +152,12 @@ internal class TvServer(context: Context) {
                         http.newCall(builder.method(method, body).build()).execute().use { response ->
                             val raw = response.body?.string().orEmpty()
                             val parsed = try { JSONTokener(raw).nextValue() } catch (_: Exception) { JSONObject.NULL }
+                            if (response.isSuccessful && method == "POST" && path == "/api/v1/playback" && parsed is JSONObject) {
+                                leases[parsed.getString("id")] = Lease(grant, parsed)
+                            }
+                            if (method == "DELETE" && path.startsWith("/api/v1/playback/") && (response.isSuccessful || response.code == 404)) {
+                                leases.remove(path.substringAfterLast('/'))
+                            }
                             JSONObject().put("status", response.code).put("data", parsed)
                         }
                     }
@@ -229,10 +241,33 @@ internal class TvServer(context: Context) {
         socket = null
     }
 
+    fun authorizedMedia(id: String, url: String, userAgent: String): Boolean {
+        val lease = leases[id] ?: return false
+        val target = url.toHttpUrlOrNull() ?: return false
+        return target.isHttps && target.username.isEmpty() && target.password.isEmpty() &&
+            lease.media.getString("url") == url && lease.media.getString("user_agent") == userAgent
+    }
+
+    // Queued behind any in-flight creation so a lost renderer cannot strand a lease.
+    fun releaseAll() {
+        if (executor.isShutdown) return
+        executor.execute {
+            for ((id, lease) in leases.entries) {
+                try {
+                    http.newCall(request(lease.grant, "/api/v1/playback/$id").delete().build()).execute().use { response ->
+                        if (response.isSuccessful || response.code == 404) leases.remove(id, lease)
+                    }
+                } catch (_: Exception) {
+                    // The server's inactivity timeout is the fallback.
+                }
+            }
+        }
+    }
+
     fun close() {
         closed = true
         disconnect()
-        http.dispatcher.cancelAll()
-        executor.shutdownNow()
+        releaseAll()
+        executor.shutdown()
     }
 }
