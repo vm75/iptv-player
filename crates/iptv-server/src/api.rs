@@ -1,0 +1,292 @@
+use crate::state::{Grant, Shared};
+use axum::{
+    extract::{Path, Query, State, WebSocketUpgrade, ws::{Message, WebSocket}},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use iptv_core::{kind_name, Command};
+use iptv_library::{Entry, PersonalView, Sort};
+use iptv_providers::stalker::Kind;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::{broadcast, oneshot};
+
+pub fn router(app: Shared) -> Router {
+    Router::new()
+        .route("/api/v1/health", get(health))
+        .route("/api/v1/capabilities", get(capabilities))
+        .route("/api/v1/portals", get(portals))
+        .route("/api/v1/portals/{id}/connection", get(connection).post(connect))
+        .route("/api/v1/profiles", get(profiles))
+        .route("/api/v1/categories", get(categories))
+        .route("/api/v1/catalog", get(catalog))
+        .route("/api/v1/catalog/refresh", post(refresh))
+        .route("/api/v1/watch", get(watch).put(mark))
+        .route("/api/v1/history", get(history))
+        .route("/api/v1/events", get(events))
+        .route("/api/v1/details", get(crate::media::details))
+        .route("/api/v1/epg", get(crate::media::epg))
+        .route("/api/v1/series", get(crate::media::series).post(crate::media::sync_series))
+        .route("/api/v1/search", get(crate::media::search))
+        .route("/api/v1/favorites", get(crate::media::favorites).put(crate::media::favorite))
+        .route("/api/v1/portal-favorites", get(crate::media::portal_favorites).post(crate::media::refresh_portal_favorites))
+        .route("/api/v1/playback", post(crate::sessions::start))
+        .route("/api/v1/playback/{id}", get(crate::sessions::describe).put(crate::sessions::checkpoint).delete(crate::sessions::stop))
+        .with_state(app)
+}
+
+pub(crate) struct Error(StatusCode, &'static str, &'static str, bool);
+pub(crate) type Result<T> = std::result::Result<T, Error>;
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error": {"code": self.1, "message": self.2, "retryable": self.3}}))).into_response()
+    }
+}
+
+impl Error {
+    pub(crate) fn unauthorized() -> Self { Self(StatusCode::UNAUTHORIZED, "unauthorized", "Valid client token required", false) }
+    pub(crate) fn forbidden() -> Self { Self(StatusCode::FORBIDDEN, "forbidden", "Scope is not authorized", false) }
+    pub(crate) fn invalid() -> Self { Self(StatusCode::BAD_REQUEST, "invalid_request", "Invalid request", false) }
+    pub(crate) fn internal() -> Self { Self(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Library operation failed", true) }
+    pub(crate) fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "portal_busy", "Portal operation in progress", true) }
+    pub(crate) fn portal() -> Self { Self(StatusCode::BAD_GATEWAY, "portal_error", "Portal operation failed", true) }
+    pub(crate) fn conflict() -> Self { Self(StatusCode::CONFLICT, "idempotency_conflict", "Idempotency key was already used for another selection", false) }
+    pub(crate) fn missing() -> Self { Self(StatusCode::NOT_FOUND, "not_found", "Item not found in this profile", false) }
+}
+
+pub(crate) fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
+    let all_values = headers.get_all(header::AUTHORIZATION);
+    let mut values = all_values.iter();
+    let token = values.next().and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ")).ok_or_else(Error::unauthorized)?;
+    if values.next().is_some() { return Err(Error::unauthorized()); }
+    app.authenticate(token).ok_or_else(Error::unauthorized)
+}
+
+fn scoped(app: &Shared, headers: &HeaderMap, id: &str) -> Result<Grant> {
+    let grant = auth(app, headers)?;
+    if grant.account != id { return Err(Error::forbidden()); }
+    Ok(grant)
+}
+
+pub(crate) fn kind(value: &str) -> Result<Kind> {
+    match value {
+        "live" => Ok(Kind::Live),
+        "movie" => Ok(Kind::Movie),
+        "series" => Ok(Kind::Series),
+        _ => Err(Error::invalid()),
+    }
+}
+
+pub(crate) fn identifier(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
+}
+
+// The raw provider JSON may contain commands, credentials or signed URLs.
+pub(crate) fn entry(row: Entry) -> Value {
+    json!({"id": row.item.id, "kind": row.item.kind, "parent": row.item.parent,
+        "title": row.item.title, "added": row.item.added, "favorite": row.favorite,
+        "watched": row.watched, "position": row.position})
+}
+
+async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
+    app.store.run(|_| Ok::<_, std::convert::Infallible>(())).await.map_err(|_| Error::internal())?;
+    Ok(Json(json!({"status": "ready", "api": 1})))
+}
+
+async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    auth(&app, &headers)?;
+    Ok(Json(json!({"api": 1, "cached_catalog": true, "catalog_refresh": true,
+        "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true})))
+}
+
+async fn portals(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers)?;
+    let portal = app.portal(&grant);
+    Ok(Json(json!([{"id": grant.account, "label": portal.label}])))
+}
+
+async fn profiles(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers)?;
+    Ok(Json(json!([{"id": grant.profile, "name": grant.profile_name,
+        "account": grant.account, "client": grant.client}])))
+}
+
+async fn connection(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
+    let grant = scoped(&app, &headers, &id)?;
+    let portal = app.portal(&grant);
+    let connected = portal.try_lock().map(|state| state.connected);
+    Ok(Json(json!({"connected": connected, "busy": connected.is_none()})))
+}
+
+async fn connect(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
+    let grant = scoped(&app, &headers, &id)?;
+    let portal = app.portal(&grant);
+    // Own the operation independently of the HTTP response; a disconnect
+    // cannot leave an unconsumed Connect event for the next request.
+    tokio::spawn(async move {
+        let mut state = portal.try_lock().ok_or_else(Error::busy)?;
+        portal.connect(&mut state, grant.profile).await.map_err(|_| Error::portal())?;
+        Ok(Json(json!({"connected": true})))
+    }).await.map_err(|_| Error::internal())?
+}
+
+#[derive(Deserialize)]
+struct CategoryQuery { kind: String }
+
+async fn categories(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<CategoryQuery>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers)?;
+    let kind = kind_name(kind(&query.kind)?);
+    let rows = app.store.run(move |db| db.cached_categories(grant.profile, kind))
+        .await.map_err(|_| Error::internal())?;
+    Ok(Json(json!(rows.into_iter().map(|r| json!({"id": r.id, "name": r.name,
+        "hidden": r.hidden})).collect::<Vec<_>>())))
+}
+
+#[derive(Deserialize)]
+struct CatalogQuery {
+    kind: String,
+    category: Option<String>,
+    #[serde(default)]
+    q: String,
+    limit: Option<u32>,
+    #[serde(default)]
+    offset: u32,
+}
+
+async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<CatalogQuery>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers)?;
+    let kind = kind_name(kind(&query.kind)?);
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=200).contains(&limit) || query.q.len() > 512 ||
+        query.category.as_ref().is_some_and(|c| c == "*" || !identifier(c)) {
+        return Err(Error::invalid());
+    }
+    let rows = app.store.run(move |db| db.query(grant.profile, kind, query.category.as_deref(),
+        &query.q, Sort::Name, limit, query.offset)).await.map_err(|_| Error::internal())?;
+    Ok(Json(json!({"items": rows.into_iter().map(entry).collect::<Vec<_>>(), "limit": limit})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Refresh { kind: String, category: Option<String> }
+
+async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Refresh>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers)?;
+    let kind = kind(&input.kind)?;
+    if input.category.as_ref().is_some_and(|c| c == "*" || !identifier(c)) {
+        return Err(Error::invalid());
+    }
+    let portal = app.portal(&grant);
+    tokio::spawn(async move {
+        let mut state = portal.try_lock().ok_or_else(Error::busy)?;
+        portal.connect(&mut state, grant.profile).await.map_err(|_| Error::portal())?;
+        let key = portal.key.clone();
+        let events = app.events.clone();
+        let account = grant.account.clone();
+        let count = if let Some(category) = input.category {
+            let (reply, result) = oneshot::channel();
+            portal.commands.send(Command::CategoryItems {
+                account: key.clone(), kind, id: category.clone(), refresh_live: kind == Kind::Live, reply,
+            }).map_err(|_| Error::portal())?;
+            let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+            app.store.run(move |db| {
+                db.merge_category(&key, kind_name(kind), &category, &rows, true)?;
+                events.publish(account, None, "catalog");
+                Ok::<_, rusqlite::Error>(rows.len())
+            }).await.map_err(|_| Error::internal())?
+        } else {
+            let (reply, result) = oneshot::channel();
+            portal.commands.send(Command::Categories(key.clone(), kind, reply)).map_err(|_| Error::portal())?;
+            let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+            app.store.run(move |db| {
+                let rows = db.register_categories(&key, grant.profile, kind_name(kind), rows)?;
+                events.publish(account, None, "catalog");
+                Ok::<_, rusqlite::Error>(rows.len())
+            }).await.map_err(|_| Error::internal())?
+        };
+        Ok(Json(json!({"count": count})))
+    }).await.map_err(|_| Error::internal())?
+}
+
+#[derive(Deserialize)]
+struct WatchQuery { kind: String, id: String }
+
+async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<WatchQuery>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers)?;
+    let kind = kind_name(kind(&query.kind)?);
+    if !identifier(&query.id) { return Err(Error::invalid()); }
+    let row = app.store.run(move |db| db.entry(grant.profile, kind, &query.id))
+        .await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
+    Ok(Json(entry(row)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mark { kind: String, id: String, watched: bool }
+
+async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Mark>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers)?;
+    if input.kind != "movie" || !identifier(&input.id) { return Err(Error::invalid()); }
+    let events = app.events.clone();
+    let changed = app.store.run(move |db| {
+        if db.entry(grant.profile, "movie", &input.id)?.is_none() { return Ok(false); }
+        db.mark(grant.profile, "movie", &input.id, input.watched)?;
+        events.publish(grant.account, Some(grant.profile), "watch");
+        Ok::<_, rusqlite::Error>(true)
+    }).await.map_err(|_| Error::internal())?;
+    if !changed { return Err(Error::missing()); }
+    Ok(Json(json!({"updated": true})))
+}
+
+async fn history(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers)?;
+    let rows = app.store.run(move |db| db.personal_items(grant.profile, PersonalView::Recent, 50))
+        .await.map_err(|_| Error::internal())?;
+    Ok(Json(json!(rows.into_iter().map(|r| json!({"item": entry(r.entry),
+        "episode": r.episode, "last_played": r.last_played})).collect::<Vec<_>>())))
+}
+
+async fn events(State(app): State<Shared>, headers: HeaderMap, ws: WebSocketUpgrade) -> Result<Response> {
+    let grant = auth(&app, &headers)?;
+    // Only authenticated native connections for this milestone. Browser
+    // origin/session integration is an A3 concern; no token in a query string.
+    if headers.contains_key(header::ORIGIN) { return Err(Error::forbidden()); }
+    let incoming = app.events.subscribe();
+    let shutdown = app.shutdown.subscribe();
+    Ok(ws.max_message_size(4096).max_frame_size(4096)
+        .on_upgrade(move |socket| event_socket(socket, grant, incoming, shutdown)))
+}
+
+async fn event_socket(mut socket: WebSocket, grant: Grant, mut incoming: broadcast::Receiver<crate::state::Event>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>) {
+    if *shutdown.borrow() { return; }
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => break,
+            message = socket.recv() => match message {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                _ => {}
+            },
+            event = incoming.recv() => {
+                let payload = match event {
+                    Ok(event) if event.account == grant.account &&
+                        event.profile.is_none_or(|profile| profile == grant.profile) =>
+                        serde_json::to_string(&event).ok(),
+                    Ok(_) => None,
+                    Err(broadcast::error::RecvError::Lagged(_)) =>
+                        Some(json!({"topic": "resync"}).to_string()),
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                if let Some(payload) = payload {
+                    if tokio::time::timeout(std::time::Duration::from_secs(5),
+                        socket.send(Message::Text(payload.into()))).await
+                        .map_or(true, |result| result.is_err()) { break; }
+                }
+            }
+        }
+    }
+}

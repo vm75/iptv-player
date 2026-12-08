@@ -1,0 +1,146 @@
+use crate::{config::{self, Config}, portals::Portal};
+use iptv_core::Store;
+use iptv_library::{portal_account_key, Library};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{collections::{HashMap, HashSet}, sync::{Arc, atomic::{AtomicU64, Ordering}}};
+use subtle::ConstantTimeEq;
+use tokio::sync::{broadcast, watch};
+
+#[derive(Clone)]
+pub struct Grant {
+    pub client: String,
+    pub account: String,
+    pub profile: i64,
+    pub profile_name: String,
+    digest: [u8; 32],
+}
+
+#[derive(Clone, Serialize)]
+pub struct Event {
+    pub revision: u64,
+    pub account: String,
+    pub profile: Option<i64>,
+    pub topic: &'static str,
+}
+
+#[derive(Clone)]
+pub struct Events {
+    tx: broadcast::Sender<Event>,
+    revision: Arc<AtomicU64>,
+}
+
+impl Events {
+    pub fn new() -> Self {
+        let (tx, _) = broadcast::channel(128);
+        Self { tx, revision: Arc::new(AtomicU64::new(0)) }
+    }
+
+    // Call from the serialized Store job, only after the SQLite write commits.
+    pub fn publish(&self, account: String, profile: Option<i64>, topic: &'static str) {
+        let revision = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.tx.send(Event { revision, account, profile, topic });
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> { self.tx.subscribe() }
+}
+
+pub struct App {
+    pub store: Store,
+    pub portals: HashMap<String, Arc<Portal>>,
+    grants: Vec<Grant>,
+    pub sessions: crate::sessions::Sessions,
+    pub events: Events,
+    pub shutdown: watch::Sender<bool>,
+}
+
+pub type Shared = Arc<App>;
+
+impl App {
+    pub fn new(config: Config) -> Result<Shared, String> {
+        if !config.listen.ip().is_loopback() || config.accounts.len() > 32 ||
+            config.clients.is_empty() || config.clients.len() > 128 {
+            return Err("Invalid server configuration or account/client limits".into());
+        }
+        let mut accounts = HashMap::new();
+        let mut keys = HashSet::new();
+        for account in config.accounts {
+            if !config::valid_id(&account.id) || account.label.trim().is_empty() ||
+                account.label.len() > 128 || accounts.contains_key(&account.id) {
+                return Err("Invalid or duplicate account".into());
+            }
+            let portal = account.portal()?;
+            let endpoint = portal.portal_endpoint().map_err(|_| "Invalid portal endpoint")?;
+            let key = portal_account_key(endpoint.as_str(), &portal.mac);
+            // Reject duplicate credentials/identity rather than create competing sessions.
+            if !keys.insert(key.clone()) {
+                return Err("Duplicate portal identity".into());
+            }
+            iptv_providers::stalker::Stalker::new(portal.clone())
+                .map_err(|_| "Invalid portal device configuration")?;
+            accounts.insert(account.id, (key, account.label, portal));
+        }
+
+        let mut seen_clients = HashSet::new();
+        let mut seen_tokens = HashSet::new();
+        for client in &config.clients {
+            if !config::valid_id(&client.id) || !config::valid_token(&client.token) ||
+                !seen_clients.insert(client.id.clone()) ||
+                !seen_tokens.insert(token_digest(&client.token)) ||
+                !accounts.contains_key(&client.account) ||
+                client.profile.trim().is_empty() || client.profile.len() > 128 {
+                return Err("Invalid or duplicate client grant".into());
+            }
+        }
+
+        let library = Library::open(&config.database).map_err(|_| "Cannot migrate/open library")?;
+        let mut grants = Vec::new();
+        for client in config.clients {
+            let key = &accounts[&client.account].0;
+            // An explicitly supplied ID must already belong to this account.
+            let profile = match client.profile_id {
+                Some(id) => library.profiles(key).map_err(|_| "Cannot read profiles")?
+                    .into_iter().find(|p| p.id == id).ok_or("Profile outside account")?,
+                None => library.resolve_profile(key, None, &client.profile)
+                    .map_err(|_| "Cannot create profile")?,
+            };
+            grants.push(Grant {
+                client: client.id, account: client.account, profile: profile.id,
+                profile_name: profile.name, digest: token_digest(&client.token),
+            });
+        }
+        let store = Store::new(library);
+        let portals = accounts.into_iter().map(|(id, (key, label, config))|
+            (id, Arc::new(Portal::new(key, label, config, store.clone())))).collect();
+        let (shutdown, _) = watch::channel(false);
+        let sessions = grants.iter().map(|grant| (grant.client.clone(), tokio::sync::Mutex::new(None))).collect();
+        Ok(Arc::new(Self { store, portals, grants, sessions, events: Events::new(), shutdown }))
+    }
+
+    pub fn authenticate(&self, token: &str) -> Option<Grant> {
+        if !config::valid_token(token) { return None; }
+        let digest = token_digest(token);
+        let mut result = None;
+        for grant in &self.grants {
+            if bool::from(grant.digest.ct_eq(&digest)) {
+                result = Some(grant.clone());
+            }
+        }
+        result
+    }
+
+    pub fn portal(&self, grant: &Grant) -> Arc<Portal> {
+        self.portals[&grant.account].clone()
+    }
+
+    pub async fn stop(&self) {
+        self.shutdown.send_replace(true);
+        crate::sessions::close_all(self).await;
+        for portal in self.portals.values() { portal.shutdown().await; }
+        self.store.flush();
+    }
+}
+
+fn token_digest(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
+}

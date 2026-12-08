@@ -274,6 +274,10 @@ async fn mag520_bootstrap_initializes_once_and_uses_the_same_session_for_live_pl
         Step::api("remote_pvr", "get_active_recordings", json!([])),
         Step::api("itv", "get_all_fav_channels", json!({"data":[]})),
         Step::api("itv", "get_genres", json!([{"id":"8","title":"News"}])),
+        Step::api("account_info", "get_main_info", json!({})),
+        Step::api("account_info", "get_payment_info", json!({})),
+        Step::api("account_info", "get_agreement_info", json!({})),
+        Step::api("account_info", "get_terms_info", json!({})),
         Step::api("itv", "create_link", json!({"cmd":"ffrt https://media.invalid/live.m3u8?token=x%2By"})).check(|r| {
             r.header("authorization", "Bearer profile-token");
             r.query(&[("cmd","ffrt http:///ch/42"),("series",""),("forced_storage","0"),("disable_ad","0"),("download","0"),("force_ch_link_check","0")]);
@@ -557,5 +561,18 @@ async fn episode_file_fallback_and_cleanup_keep_the_signed_query_intact() {
     assert!(
         matches!(portal.finish_playback(&link,Some(41)).await, Err(Error::Http(status)) if status.as_u16() == 503)
     );
+    fixture.finish();
+}
+
+#[tokio::test]
+async fn live_favorite_replacement_preserves_provider_order() {
+    let fixture=Fixture::start(vec![
+        handshake("handshake"),profile("profile"),
+        Step::api("itv","get_fav_ids",json!(["22","9"])),
+        Step::api("itv","set_fav",json!(true)).check(|r| r.query(&[("fav_ch","22,9,7")])),
+        Step::api("itv","get_fav_ids",json!(["22","9","7"])),
+    ]);
+    let mut portal=fixture.portal(Device::Generic);
+    assert_eq!(portal.toggle_favorite(Kind::Live,"7").await.unwrap().len(),3);
     fixture.finish();
 }

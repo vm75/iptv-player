@@ -1,0 +1,156 @@
+//! Scoped adapters for the existing catalog, metadata and personalization services.
+use crate::{api::{self, Error, Result}, state::{Grant, Shared}};
+use axum::{extract::{Query, State}, http::HeaderMap, Json};
+use iptv_core::{Command, kind_name};
+use iptv_library::{Entry, PersonalView};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::oneshot;
+
+pub async fn visible(app: &Shared, grant: &Grant, kind: &str, id: &str) -> Result<Entry> {
+    if !api::identifier(id) { return Err(Error::invalid()); }
+    let (profile, kind, id) = (grant.profile, kind.to_owned(), id.to_owned());
+    app.store.run(move |db| db.entry(profile, &kind, &id))
+        .await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)
+}
+
+pub fn series_id(row: &Entry) -> String {
+    serde_json::from_str::<Value>(&row.item.raw).ok()
+        .and_then(|v| iptv_providers::stalker::video_id(&v))
+        .unwrap_or_else(|| row.item.id.clone())
+}
+
+#[derive(Deserialize)]
+pub struct ItemQuery { kind: String, id: String }
+
+pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<ItemQuery>) -> Result<Json<Value>> {
+    let grant = api::auth(&app, &headers)?;
+    let row = visible(&app, &grant, kind_name(api::kind(&q.kind)?), &q.id).await?;
+    let portal = app.portal(&grant);
+    tokio::spawn(async move {
+        let mut connection = portal.try_lock().ok_or_else(Error::busy)?;
+        // Existing worker can serve cached metadata even after connection failure.
+        let _ = portal.connect(&mut connection, grant.profile).await;
+        let (reply, done) = oneshot::channel();
+        portal.commands.send(Command::DetailsReply(grant.profile, row, reply)).map_err(|_| Error::portal())?;
+        let text = done.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+        Ok(Json(json!({"details":text})))
+    }).await.map_err(|_| Error::internal())?
+}
+
+#[derive(Deserialize)]
+pub struct EpgQuery { id: String, #[serde(default)] force: bool }
+
+pub async fn epg(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<EpgQuery>) -> Result<Json<Value>> {
+    let grant = api::auth(&app, &headers)?;
+    visible(&app, &grant, "live", &q.id).await?;
+    let portal = app.portal(&grant);
+    tokio::spawn(async move {
+        let mut connection = portal.try_lock().ok_or_else(Error::busy)?;
+        let _ = portal.connect(&mut connection, grant.profile).await;
+        let (reply, done) = oneshot::channel();
+        portal.commands.send(Command::Epg { account: portal.key.clone(), channel: q.id, force:q.force, reply }).map_err(|_| Error::portal())?;
+        let g = done.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+        Ok(Json(json!({"fetched":g.fetched, "refresh_failed":g.refresh_failed,
+            "programs":g.programs.into_iter().map(|p| json!({"start":p.start,"end":p.end,"title":p.title,"description":p.description})).collect::<Vec<_>>() })))
+    }).await.map_err(|_| Error::internal())?
+}
+
+#[derive(Deserialize)]
+pub struct SeriesQuery { id: String }
+
+pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<SeriesQuery>) -> Result<Json<Value>> {
+    let grant = api::auth(&app, &headers)?;
+    let row = visible(&app, &grant, "series", &q.id).await?;
+    let id = series_id(&row);
+    let status = app.store.run(move |db| db.series_status(grant.profile, &id)).await.map_err(|_| Error::internal())?;
+    Ok(Json(json!({"complete":status.complete, "caught_up":status.caught_up(),
+        "episodes":status.episodes.into_iter().map(|e| json!({"season":e.episode.season,"id":e.episode.id,
+        "watch_id":e.episode.watch_id,"title":e.episode.title,"watched":e.watched,"position":e.position,
+        "favorite":e.favorite})).collect::<Vec<_>>() })))
+}
+
+pub async fn sync_series(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<SeriesQuery>) -> Result<Json<Value>> {
+    let grant = api::auth(&app, &headers)?;
+    let row = visible(&app, &grant, "series", &q.id).await?;
+    let id = series_id(&row);
+    let portal = app.portal(&grant);
+    tokio::spawn(async move {
+        let mut connection = portal.try_lock().ok_or_else(Error::busy)?;
+        portal.connect(&mut connection, grant.profile).await.map_err(|_| Error::portal())?;
+        let (reply, done) = oneshot::channel();
+        portal.commands.send(Command::SyncSeries(grant.profile, id, reply)).map_err(|_| Error::portal())?;
+        let count = done.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+        app.events.publish(grant.account, None, "series");
+        Ok(Json(json!({"count":count})))
+    }).await.map_err(|_| Error::internal())?
+}
+
+#[derive(Deserialize)]
+pub struct SearchQuery { q: String, limit: Option<u32>, #[serde(default)] offset: u32 }
+
+pub async fn search(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<SearchQuery>) -> Result<Json<Value>> {
+    let grant = api::auth(&app, &headers)?;
+    let limit = q.limit.unwrap_or(50);
+    if !(1..=200).contains(&limit) || q.q.len()>512 {return Err(Error::invalid());}
+    let rows = app.store.run(move |db| db.search(grant.profile, &q.q, limit, q.offset))
+        .await.map_err(|_| Error::internal())?;
+    Ok(Json(json!({"items":rows.into_iter().map(api::entry).collect::<Vec<_>>(),"limit":limit})))
+}
+
+pub async fn favorites(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    let grant = api::auth(&app, &headers)?;
+    let rows = app.store.run(move |db| db.personal_items(grant.profile, PersonalView::AllFavorites, 200))
+        .await.map_err(|_| Error::internal())?;
+    Ok(Json(json!(rows.into_iter().map(|r| api::entry(r.entry)).collect::<Vec<_>>())))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Favorite {kind:String,id:String,value:bool}
+
+pub async fn favorite(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<Favorite>) -> Result<Json<Value>> {
+    let grant = api::auth(&app, &headers)?;
+    let kind = kind_name(api::kind(&q.kind)?);
+    if !api::identifier(&q.id) {return Err(Error::invalid());}
+    let events = app.events.clone();
+    let changed = app.store.run(move |db| {
+        if db.entry(grant.profile,kind,&q.id)?.is_none(){return Ok(false);}
+        db.favorite(grant.profile,kind,&q.id,q.value)?;
+        events.publish(grant.account,Some(grant.profile),"favorites");
+        Ok::<_,rusqlite::Error>(true)
+    }).await.map_err(|_| Error::internal())?;
+    if !changed {return Err(Error::missing());}
+    Ok(Json(json!({"updated":true})))
+}
+
+pub async fn portal_favorites(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    let grant=api::auth(&app,&headers)?;
+    let rows=app.store.run(move |db| db.personal_items(grant.profile,PersonalView::PortalFavorites,200))
+        .await.map_err(|_|Error::internal())?;
+    Ok(Json(json!(rows.into_iter().map(|r|api::entry(r.entry)).collect::<Vec<_>>())))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortalFavorite {kind:String, toggle:Option<String>}
+
+pub async fn refresh_portal_favorites(State(app):State<Shared>,headers:HeaderMap,Json(q):Json<PortalFavorite>) -> Result<Json<Value>> {
+    let grant=api::auth(&app,&headers)?;
+    let kind=api::kind(&q.kind)?;
+    let toggle=if let Some(id)=q.toggle {
+        let row=visible(&app,&grant,kind_name(kind),&id).await?;
+        Some(if q.kind=="live" {row.item.id} else {series_id(&row)})
+    }else{None};
+    let portal=app.portal(&grant);
+    tokio::spawn(async move {
+        let mut connection=portal.try_lock().ok_or_else(Error::busy)?;
+        portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
+        let (reply,done)=oneshot::channel();
+        portal.commands.send(Command::PortalFavorites{account:portal.key.clone(),kind,toggle,reply})
+            .map_err(|_|Error::portal())?;
+        let count=done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
+        app.events.publish(grant.account,None,"favorites");
+        Ok(Json(json!({"count":count})))
+    }).await.map_err(|_|Error::internal())?
+}
