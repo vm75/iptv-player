@@ -40,7 +40,7 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'categories') data = [{ id: 'one', name: 'Test category', hidden: false }];
       else if (path === 'catalog') data = { items: [kind === 'movie' ? movie() : kind === 'series' ? series : channel], limit: 100 };
       else if (path === 'details') data = { details: 'Real API description' };
-      else if (path === 'watch') data = movie();
+      else if (path === 'watch') data = kind === 'series' ? series : movie();
       else if (path === 'series') data = { complete: true, episodes: [{ season: 'season/1', id: 'episode/1', title: 'Real episode', position: 0, watched: false }] };
       else if (path === 'epg') data = { programs: [{ start: 1700000000, end: 1700003600, title: 'Real program' }], refresh_failed: false };
       else if (path === 'search') data = { items: [movie(), series, channel], limit: 100 };
@@ -86,8 +86,8 @@ test('server search, series and live guide are not fixture data', async ({ page 
   await page.goto('/');
   await page.getByRole('link', { name: 'Search', exact: true }).click();
   await page.getByRole('searchbox', { name: 'Search all media' }).fill('authorized');
-  await expect(page.getByRole('button', { name: /Authorized test series/ })).toBeVisible();
-  await page.getByRole('button', { name: /Authorized test series/ }).click();
+  await expect(page.locator('.row-main').filter({ hasText: 'Authorized test series' })).toBeVisible();
+  await page.locator('.row-main').filter({ hasText: 'Authorized test series' }).click();
   await expect(page.getByRole('button', { name: /Real episode/ })).toBeVisible();
   await page.getByRole('button', { name: /Real episode/ }).click();
   await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests)).toContainEqual(expect.objectContaining({
