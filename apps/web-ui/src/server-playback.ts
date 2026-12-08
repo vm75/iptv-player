@@ -15,7 +15,7 @@ export class ServerPlayback {
   private tail: Promise<unknown> = Promise.resolve();
   private active = new Map<string, Active>();
 
-  constructor(private api: ServerApi) {}
+  constructor(private api: ServerApi, private allowHttpMedia = false) {}
 
   private queue<T>(work: () => Promise<T>): Promise<T> {
     const task = this.tail.then(work, work);
@@ -44,7 +44,7 @@ export class ServerPlayback {
         let pathname: string;
         try {
           const url = new URL(lease.url);
-          if (url.protocol !== 'https:') throw new Error('Server media must use HTTPS');
+          if (url.protocol !== 'https:' && !(url.protocol === 'http:' && this.allowHttpMedia)) throw new Error('This grant does not allow unencrypted media');
           pathname = url.pathname.toLowerCase();
         } catch (error) {
           await this.api.stop(lease.id);
