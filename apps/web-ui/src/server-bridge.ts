@@ -2,7 +2,7 @@ import type { Method, ServerEvent, Transport } from './server-api';
 
 type Bridge = { postMessage(message: string): void; onmessage?: (event: MessageEvent<string>) => void };
 declare global { interface Window { stalkerServer?: Bridge } }
-export type SavedGrant = { id: string; label: string; url: string };
+export type SavedGrant = { id: string; label: string; url: string; allowHttpMedia?: boolean };
 
 type Reply = { requestId?: string; value?: unknown; error?: string; event?: ServerEvent };
 type Pending = { resolve: (value: unknown) => void; reject: (reason: Error) => void; timer: number };
@@ -46,8 +46,8 @@ export class NativeServerBridge {
   }
 
   list() { return this.call<SavedGrant[]>({ type: 'list' }); }
-  save(label: string, url: string, token: string) {
-    return this.call<SavedGrant[]>({ type: 'save', label, url, token });
+  save(label: string, url: string, token: string, allowHttpMedia = false) {
+    return this.call<SavedGrant[]>({ type: 'save', label, url, token, allowHttpMedia });
   }
   remove(grantId: string) { return this.call<SavedGrant[]>({ type: 'remove', grantId }); }
   transport(grantId: string): Transport {
