@@ -1,0 +1,38 @@
+mod api;
+mod config;
+mod portals;
+mod state;
+
+#[tokio::main]
+async fn main() {
+    if let Err(error) = run().await {
+        eprintln!("iptv-server: {error}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<(), String> {
+    let path = std::env::args_os().nth(1).ok_or("Usage: iptv-server CONFIG.json")?;
+    let config = config::Config::load(std::path::Path::new(&path))?;
+    let address = config.listen;
+    let app = state::App::new(config)?;
+    let listener = tokio::net::TcpListener::bind(address).await.map_err(|_| "Cannot bind listener")?;
+    let shutdown = app.shutdown.clone();
+    eprintln!("iptv-server ready");
+    let result = axum::serve(listener, api::router(app.clone()))
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            shutdown.send_replace(true);
+        }).await;
+    app.stop().await;
+    result.map_err(|_| "HTTP server failed".into())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    if let Ok(mut terminate) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
+        return;
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}

@@ -1,0 +1,55 @@
+use iptv_core::{Command, Event, PortalSender, Store};
+use iptv_providers::stalker::Config;
+use tokio::sync::{mpsc, oneshot, Mutex, MutexGuard};
+
+pub struct Portal {
+    pub key: String,
+    pub label: String,
+    config: Config,
+    pub commands: PortalSender,
+    state: Mutex<Connection>,
+}
+
+pub struct Connection {
+    pub connected: bool,
+    events: mpsc::UnboundedReceiver<Event>,
+}
+
+impl Portal {
+    pub fn new(key: String, label: String, config: Config, store: Store) -> Self {
+        let (commands, receiver) = mpsc::unbounded_channel();
+        let (events, incoming) = mpsc::unbounded_channel();
+        std::thread::spawn(move || iptv_core::worker_with_store(Some(store), receiver, events));
+        Self {
+            key, label, config, commands,
+            state: Mutex::new(Connection { connected: false, events: incoming }),
+        }
+    }
+
+    pub fn try_lock(&self) -> Option<MutexGuard<'_, Connection>> {
+        self.state.try_lock().ok()
+    }
+
+    pub async fn connect(&self, state: &mut Connection, profile: i64) -> Result<(), String> {
+        if state.connected {
+            return Ok(());
+        }
+        self.commands.send(Command::Connect {
+            config: self.config.clone(), account: self.key.clone(), profile,
+        }).map_err(|_| "Portal worker unavailable")?;
+        match state.events.recv().await {
+            Some(Event::Connected { account, .. }) if account == self.key => {
+                state.connected = true;
+                Ok(())
+            }
+            _ => Err("Portal connection failed".into()),
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        let (reply, done) = oneshot::channel();
+        if self.commands.send(Command::Shutdown(reply)).is_ok() {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(10), done).await;
+        }
+    }
+}
