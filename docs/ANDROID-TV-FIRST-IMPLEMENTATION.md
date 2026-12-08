@@ -1,6 +1,6 @@
 # Android TV-first implementation plan
 
-**Status:** A0 complete. A1 accepted for progression to A2 following the Chromecast smoke test and passing CI; detailed device validation remains outstanding. [Verification record](A0-A1-VERIFICATION.md)
+**Status:** A0, A1 and A2 accepted; A3 implementation under verification. See [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md) and [A3](A3-VERIFICATION.md) for evidence and exceptions.
 
 **Scope:** Rust server, shared production UI, Android TV first, desktop second.  
 **Precedence:** This plan defines the target sequencing in the [roadmap](ROADMAP.md). The [architecture overview](ARCHITECTURE.md) describes the current reference clients and backend. Existing requirements and verified behaviors remain in force unless explicitly changed.
@@ -220,14 +220,16 @@ See the [device checklist](ANDROID-TV.md#chromecast-acceptance-checklist) and th
 
 ### A2 — Rust server foundation and parity
 
-**Implementation under verification:** see [A2 verification](A2-VERIFICATION.md) for the standalone server, fixture checks and manual authorized portal procedure. A2 is not accepted.
-- [ ] Add iptv-server, configuration, startup/shutdown, authenticated API, WebSocket, SQLite migration and health.
-- [ ] Expose existing account/profile/catalog/watch services; preserve scoped identity, snapshots and existing DB data.
-- [ ] Port desktop-owned credential/session orchestration into server without GUI dependencies.
-- [ ] Implement differential protocol fixtures and server-level M6 parity tests.
+**Accepted:** see [A2 verification](A2-VERIFICATION.md) for the standalone server, fixture checks, authorized MAG520 smoke and remaining exceptions.
+- [x] Add iptv-server, configuration, startup/shutdown, authenticated API, WebSocket, SQLite migration and health.
+- [x] Expose existing account/profile/catalog/watch services; preserve scoped identity, snapshots and existing DB data.
+- [x] Port desktop-owned credential/session orchestration into server without GUI dependencies.
+- [x] Implement differential protocol fixtures and server-level M6 parity tests.
 - **Exit:** standalone server works with fixture portal and an authorized real portal; protocol parity passes.
 
 ### A3 — Android TV core vertical slice
+
+Implementation is on `a3-android-tv-core`; acceptance remains open. See [A3 verification](A3-VERIFICATION.md).
 - [ ] Connect UI to real API. Portal/profile selection, Home, Live TV, Movies, Series, details, EPG and search.
 - [ ] Play authorized live/movie/episode with Media3 via session API; resume, seek, stop/release, reconnect, favorite and watch updates.
 - [ ] Add persisted client connection, loading/empty/error/offline states and WebSocket reconnect/resync.
