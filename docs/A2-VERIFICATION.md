@@ -196,3 +196,5 @@ provisioned offline test account.
 The documented A2 acceptance gates are satisfied for the provisioned MAG520
 configuration. CI passed on the implementation commit, and the authorized
 media smoke, server-side lease cleanup, isolation and restart checks passed.
+
+**Acceptance decision:** The owner accepted A2 and merged it into main (`36a6684`). A3 may proceed. Provider-side revocation, combined favorites equality, and unprovisioned live configurations remain documented exceptions, not passed checks.
