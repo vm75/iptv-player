@@ -67,8 +67,8 @@ class TvActivity : ComponentActivity() {
         val video = layoutInflater.inflate(R.layout.video, root, false) as PlayerView
         video.visibility = View.INVISIBLE
         root.addView(video, FrameLayout.LayoutParams(1, 1))
-        player = TvPlayer(this, video, root)
         server = TvServer(this)
+        player = TvPlayer(this, video, root, server::authorizedMedia)
         val bundled = WebViewAssetLoader.AssetsPathHandler(this)
         val assetName = Regex("assets/[a-zA-Z0-9_.-]+\\.(js|css|ttf)")
         val assets = WebViewAssetLoader.Builder()
@@ -101,6 +101,7 @@ class TvActivity : ComponentActivity() {
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                     player.resetPage()
                     server.disconnect()
+                    server.releaseAll()
                 }
 
                 override fun onPageFinished(view: WebView, url: String) {
@@ -112,6 +113,7 @@ class TvActivity : ComponentActivity() {
                     if (web === view) {
                         player.resetPage()
                         server.disconnect()
+                    server.releaseAll()
                         destroyWebView()
                         showRendererError(root)
                     }
