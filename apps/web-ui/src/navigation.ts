@@ -1,10 +1,11 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from 'react';
-import { isTv } from './platform';
+import { isTv, showTvKeyboard } from './platform';
 
 const selector = 'button:not(:disabled),a[href],summary,input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]';
 const directions: Record<string, [number, number]> = {
   ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
 };
+const textInputTypes = ['search', 'text', 'password', 'url', 'email', 'number', 'tel'];
 const zone = '[data-focus-zone],.rail,.categories,.channel-list,.episode-list,nav';
 const scrollable = 'main,.rail,.sidebar nav,.channel-list,.phone-queue';
 const surface = () => document.querySelector('dialog[open],.tv-fullscreen') ?? document;
@@ -25,11 +26,17 @@ export function useDirectionalFocus() {
     function navigate(event: KeyboardEvent) {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.repeat && event.key === 'Enter') { event.preventDefault(); return; }
+      const active = document.activeElement;
+      const textInput = active instanceof HTMLInputElement && textInputTypes.includes(active.type);
+      if (isTv && event.key === 'Enter' && (textInput || active instanceof HTMLTextAreaElement) &&
+          !active.readOnly && !active.disabled) {
+        event.preventDefault();
+        showTvKeyboard();
+        return;
+      }
       const axis = directions[event.key];
       if (!axis) return;
-      const active = document.activeElement;
-      if (active instanceof HTMLInputElement && axis[0] &&
-          (active.type === 'range' || ['search', 'text', 'password', 'url', 'email', 'number'].includes(active.type))) return;
+      if (active instanceof HTMLInputElement && axis[0] && (active.type === 'range' || textInput)) return;
       if ((!isTv && active instanceof HTMLSelectElement) || active instanceof HTMLTextAreaElement) return;
       const candidates = focusables(surface());
       if (!(active instanceof HTMLElement) || !candidates.includes(active)) {

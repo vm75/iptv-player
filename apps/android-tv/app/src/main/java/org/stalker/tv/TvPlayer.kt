@@ -64,10 +64,8 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyBounds() }
     }
 
-    fun receive(raw: String?, channel: JavaScriptReplyProxy) {
-        if (raw == null || raw.length > 8192) return
+    fun receive(command: JSONObject, channel: JavaScriptReplyProxy) {
         try {
-            val command = JSONObject(raw)
             val id = command.getLong("generation")
             val type = command.getString("type")
             if (type == "load" && id > generation) {

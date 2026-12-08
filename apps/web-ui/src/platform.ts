@@ -16,6 +16,10 @@ const bridge = window.stalkerTv;
 export const isTv = !!bridge;
 if (isTv) document.querySelector('meta[name="viewport"]')?.setAttribute('content', 'width=1440');
 
+export function showTvKeyboard() {
+  bridge?.postMessage(JSON.stringify({ type: 'showKeyboard' }));
+}
+
 export const nativePlayer: PlayerAdapter | undefined = bridge && {
   send(generation, command) {
     bridge.postMessage(JSON.stringify({ generation, ...command }));

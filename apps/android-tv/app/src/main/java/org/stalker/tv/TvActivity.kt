@@ -20,13 +20,18 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import androidx.webkit.WebMessageCompat
 import java.io.ByteArrayInputStream
+import org.json.JSONException
+import org.json.JSONObject
 
 private const val DOMAIN = WebViewAssetLoader.DEFAULT_DOMAIN
 private const val ORIGIN = "https://$DOMAIN"
@@ -106,7 +111,7 @@ class TvActivity : ComponentActivity() {
                 if (sender === web && mainFrame && source.host == DOMAIN && source.scheme == "https" &&
                     message.type == WebMessageCompat.TYPE_STRING
                 ) {
-                    player.receive(message.data, reply)
+                    receiveWebMessage(sender, message.data, reply)
                 }
             }
         }
@@ -116,6 +121,20 @@ class TvActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = goBack()
         })
+    }
+
+    private fun receiveWebMessage(view: WebView, raw: String?, reply: JavaScriptReplyProxy) {
+        if (raw == null || raw.length > 8192) return
+        val command = try {
+            JSONObject(raw)
+        } catch (_: JSONException) {
+            return
+        }
+        if (command.optString("type") == "showKeyboard") {
+            WindowCompat.getInsetsController(window, view).show(WindowInsetsCompat.Type.ime())
+        } else {
+            player.receive(command, reply)
+        }
     }
 
     private fun showRendererError(root: FrameLayout) {

@@ -26,6 +26,8 @@
 .tv-player-options label { display: grid; gap: 2px; color: var(--muted); font-size: 12px; }
 .tv-player-options select { font-size: 15px; }
 .tv-fullscreen { position: fixed; inset: 0; z-index: 10; border-radius: 0; height: 100dvh; }
+.tv .shell:has(.live-video.tv-fullscreen) { visibility: hidden; }
+.tv .live-video.tv-fullscreen { visibility: visible; }
 .tv-fullscreen.live-video > div:not(.tv-status) { inset: auto 0 0; padding: 18px 28px; background: linear-gradient(transparent, #000d); }
 .tv .player.tv-fullscreen .player-content { position: absolute; inset: 0; }
 .tv .player.tv-fullscreen > header { position: absolute; inset: 0 0 auto; height: 76px; z-index: 1; background: linear-gradient(#000d, transparent); }

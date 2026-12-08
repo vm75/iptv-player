@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { PlayerCommand, PlayerState } from '../src/contracts';
 
-type Command = PlayerCommand & { generation: number };
+type Command = (PlayerCommand & { generation: number }) | { type: 'showKeyboard' };
 declare global {
   interface Window {
     tvTest: {
@@ -60,6 +60,9 @@ test('D-pad scrolls a Home shelf and Back restores the exact card and horizontal
 test('Back dismisses a dialog and restores the catalog and its filter', async ({ page }) => {
   await page.goto('/#movies');
   const filter = page.getByRole('searchbox', { name: 'Filter movies' });
+  await filter.focus();
+  await page.keyboard.press('Enter');
+  expect(await commands(page)).toContainEqual({ type: 'showKeyboard' });
   await filter.fill('dune');
   const manage = page.getByRole('button', { name: 'Manage Movies categories' });
   await manage.focus();
@@ -134,6 +137,24 @@ test('native playback drives seeking, tracks, segment undo, fullscreen and sessi
   await expect.poll(() => commands(page)).toContainEqual({ generation, type: 'dispose' });
   await expect(page.getByRole('heading', { name: 'Oppenheimer', exact: true }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: /^(Play|Resume)$/ })).toBeFocused();
+});
+
+test('live fullscreen hides the guide and Back restores the same playback session', async ({ page }) => {
+  await page.goto('/#live/sky');
+  await expect.poll(() => commands(page)).toContainEqual(expect.objectContaining({ type: 'load' }));
+  const fullscreen = page.getByRole('button', { name: 'Fullscreen', exact: true });
+  await fullscreen.focus();
+  await page.keyboard.press('Enter');
+  const exit = page.getByRole('button', { name: 'Exit fullscreen' });
+  await expect(exit).toBeFocused();
+  await expect(page.locator('.live-page h1')).toBeHidden();
+  await expect(page.locator('.sidebar')).toBeHidden();
+  await expect(page.locator('.live-video')).toBeVisible();
+  expect(await back(page)).toBe(true);
+  await expect(page.getByRole('heading', { name: 'Live TV', exact: true })).toBeVisible();
+  await expect(page.locator('.sidebar')).toBeVisible();
+  await expect(fullscreen).toBeFocused();
+  expect((await commands(page)).filter(command => ['load', 'stop', 'dispose'].includes(command.type))).toHaveLength(1);
 });
 
 test('live fixtures switch generations and recover through the error overlay', async ({ page }) => {
