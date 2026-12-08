@@ -1,6 +1,6 @@
-# Android TV fixture client
+# Android TV client
 
-Stalker TV packages the shared React UI in Android WebView and plays test streams with Media3. Catalog, accounts, library scans, downloads, phone pairing and most Settings actions use local fixture state. The [Android TV-first plan](ANDROID-TV-FIRST-IMPLEMENTATION.md) defines the device gate for server and desktop work.
+Stalker TV packages React in Android WebView and plays server-authorized streams with Media3. A3 integrates the Rust API through a native HTTPS and WebSocket bridge. The browser fixture client remains for A1 regression tests. See [A3 verification](A3-VERIFICATION.md) for setup and the authorized Chromecast checklist; the historical fixture checklist below is retained for A1.
 
 ## Build and install
 
@@ -11,7 +11,7 @@ npm --prefix apps/web-ui ci
 apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:lintDebug
 ```
 
-The installable debug APK is `apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`. The app targets Android TV and requires Android API 26 or later and a Chromium 105 or newer Android System WebView with AndroidX WebMessageListener support. Use the same debug signing key for in-place upgrades. A signature mismatch requires a matching build or a reinstall that erases the fixture state.
+The installable debug APK is `apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`. The app targets Android TV and requires Android API 26 or later and a Chromium 105 or newer Android System WebView with AndroidX WebMessageListener support. Use the same debug signing key for in-place upgrades. A signature mismatch requires a matching build or a reinstall that erases locally saved connections.
 
 On Chromecast with Google TV, enable developer options and debugging. With Wireless debugging, use the pairing address while the pairing code is showing and then the separate connection address displayed on the main debugging screen. Some versions expose network debugging directly on port 5555 and require approval on the TV.
 
@@ -25,7 +25,7 @@ adb -s TV_IP:DEBUG_PORT shell am start -n org.stalker.tv/.TvActivity
 
 Omit `adb pair` when using the device's direct network debugging mode, and use the serial reported by `adb devices -l` for `-s`. The app also appears as **Stalker TV** in the TV launcher.
 
-## Playback fixtures
+## Historical A1 playback fixtures
 
 | Action | Media |
 | --- | --- |
@@ -39,6 +39,8 @@ Omit `adb pair` when using the device's direct network debugging mode, and use t
 The local fixtures are generated from FFmpeg test patterns and tones. The BBC fixture uses a public Shaka demo input and an internet connection. [Shaka Player demo](https://shaka-player-demo.appspot.com/demo/)
 
 ## Chromecast acceptance checklist
+
+Historical A1 checklist; use the [A3 checklist](A3-VERIFICATION.md) for the server-backed APK.
 
 Record the Chromecast model (HD or 4K), Android build, WebView version, display resolution and refresh rate, APK SHA-256, media fixture, and observed results. Use the physical remote and capture any failures with their focused control, key sequence, and screen. Record the owner's acceptance alongside the results.
 
