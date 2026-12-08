@@ -146,8 +146,8 @@ account connection returns 403, and another client's lease returns 404.
 
 ## Remaining gates and scope
 
-CI must pass for the final commit. Authorized live checks remain user-run;
-no live portal or production database was accessed. The existing provider
+CI must pass for the final implementation commit. Authorized live playback
+and manual isolation checks remain user-run. The existing provider
 regression suite covers additional M6 scenarios (transient failure,
 pagination, favorites and release). Differential parity is a normalized
 protocol comparison, not full byte-for-byte proof. Pairing and credential
@@ -155,3 +155,20 @@ rotation UI, dynamic multi-account/profile selection, downloads/recordings,
 catch-up, collections, full episode watch editing and Android TV integration
 remain later-phase work; administrative provisioning is sufficient for the
 standalone A2 verification. Do not start A3 until A2 is accepted.
+
+## Validation record (December 8, 2026)
+
+Implementation tested at `2111aa72c0af3efdc534824bffb568fde4b9e60c`.
+
+| Check | Result |
+| --- | --- |
+| A2 Rust regression and server tests | 55 passed. One opt-in transfer test skipped. |
+| Full Rust workspace | 57 passed. Three opt-in tests skipped. |
+| Python regression | 31 passed. |
+| Python/Rust protocol differential | Generic MAG250 and MAG520 fixtures passed, including query-key order. |
+| Standalone server integration | Both synthetic portals passed catalog and metadata checks and live, movie and episode media reads. MAG520 signed-link cleanup passed. |
+| Playback lease follow-up | A separate Generic fixture check confirmed that a matching idempotent retry returned the same lease, a changed selection returned 409, and a second client on the account received 429 until the lease closed. |
+| GitHub Actions | All four A2 test steps passed. [A2 server run 48171633053](https://github.com/vm75/iptv-player/actions/runs/48171633053). |
+| Authorized live portal and manual isolation | Pending. No authorized portal configuration or selected media IDs were supplied for this run. |
+
+A2 remains open pending authorized live-portal verification.
