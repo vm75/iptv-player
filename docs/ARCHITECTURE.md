@@ -24,3 +24,7 @@ Security: store credentials in platform secret storage; redact device IDs, token
 - `iptv-core` defines playback controls, track selection, status and failures independently of GTK and GStreamer. The desktop implements the interface with GStreamer `playbin` and `gtk4paintablesink`.
 - The portal worker resolves stream links and releases links dropped before the desktop accepts them. The player checkpoints progress on teardown and requests a fresh link once after a recoverable stream failure. Window close gives queued portal cleanup up to five seconds to finish.
 - The shared library owns adjacent channel and episode lookup, profile playback preferences and the account-scoped short EPG cache.
+
+## A2 server foundation (work in progress)
+
+The new `iptv-server` crate composes the existing serialized Store and an independent portal worker for each configured account. An administrator provisions a client token bound to one account/profile; no globally selected portal or profile is shared between clients. REST handlers expose sanitized cached data and commit-scoped WebSocket invalidations. See [A2 verification](A2-VERIFICATION.md) for the configuration, implemented routes and outstanding gates. The reference clients are unchanged.

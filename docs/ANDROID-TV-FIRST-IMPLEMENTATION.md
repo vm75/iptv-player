@@ -219,6 +219,8 @@ See the [device checklist](ANDROID-TV.md#chromecast-acceptance-checklist) and th
 - **Exit:** user accepts real-device visuals, input, scroll and playback. If gate fails, document measured issue and evaluate the smallest alternative before proceeding.
 
 ### A2 — Rust server foundation and parity
+
+**Work in progress:** see [A2 verification](A2-VERIFICATION.md) for implemented code and missing test evidence. A2 is not accepted.
 - [ ] Add iptv-server, configuration, startup/shutdown, authenticated API, WebSocket, SQLite migration and health.
 - [ ] Expose existing account/profile/catalog/watch services; preserve scoped identity, snapshots and existing DB data.
 - [ ] Port desktop-owned credential/session orchestration into server without GUI dependencies.

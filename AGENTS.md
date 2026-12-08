@@ -15,6 +15,7 @@ This project is a Stalker IPTV client with a [fixture-based Android TV app](docs
 | `crates/iptv-providers/` | Stalker transport and request profiles |
 | `crates/iptv-library/` | SQLite schema, migrations, and library queries |
 | `crates/iptv-core/` | Shared application services and typed commands and events |
+| `crates/iptv-server/` | Standalone Axum/Tokio server (A2 work in progress) |
 | `apps/web-ui/` | Shared React UI, fixtures and client contracts |
 | `apps/android-tv/` | Kotlin TV host and Media3 playback |
 | `apps/desktop/` | GTK interface and GStreamer playback |
@@ -26,6 +27,7 @@ Start with targeted searches and read the docs relevant to the change. Keep prot
 ## Development and verification
 
 - Follow the [Android TV guide](docs/ANDROID-TV.md) to build the APK and the [verification record](docs/A0-A1-VERIFICATION.md#re-run-checks) to test the shared UI.
+- See [A2 verification](docs/A2-VERIFICATION.md) for server and differential checks; do not mark A2 accepted without passing its gates.
 - Run Rust backend tests with `cargo test --locked -p iptv-core -p iptv-library -p iptv-providers`.
 - Run `cargo test --locked --workspace` for desktop or cross-workspace changes. See the native prerequisites and launch instructions in [Desktop](docs/DESKTOP.md).
 - Run the Python client with `uv run stalker-tui`. With its environment synced, run the unit tests with `uv run --no-sync python -m unittest discover -s tests -q`.

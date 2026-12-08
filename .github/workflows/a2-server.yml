@@ -1,0 +1,44 @@
+name: A2 server
+on:
+  push:
+    branches: [a2-server-foundation]
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'tests/**'
+      - 'src/stalker_tui/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/a2-server.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # WIP bootstrap: generate the lock update on a Cargo-equipped host.
+      # Replace this step with a locked build after committing the lockfile.
+      - name: Resolve workspace lockfile
+        run: cargo metadata --format-version 1 --no-deps >/dev/null && cargo check -p iptv-server
+      - name: Record lockfile update
+        if: always()
+        run: git diff -- Cargo.lock
+      - name: Save lockfile
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a2-cargo-lock
+          path: Cargo.lock
+      - name: Rust regression and server tests
+        run: cargo test --locked -p iptv-server -p iptv-core -p iptv-library -p iptv-providers
+      - uses: astral-sh/setup-uv@v5
+      - name: Python regression
+        run: uv sync --locked && uv run --no-sync python -m unittest discover -s tests -q
+      - name: Protocol differential
+        run: |
+          cargo build --locked -p iptv-providers --example a2_protocol_probe
+          uv run --no-sync python tests/protocol_differential.py
