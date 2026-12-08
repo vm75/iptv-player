@@ -170,6 +170,9 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert_eq!(request(&router,"PUT",&path,Some(B),Some(progress.clone())).await.0,StatusCode::NOT_FOUND);
     assert_eq!(request(&router,"PUT",&path,Some(C),Some(progress.clone())).await.0,StatusCode::NOT_FOUND);
     assert_eq!(request(&router,"POST","/api/v1/playback",Some(A),Some(json!({"kind":"movie","id":"7"}))).await.0,StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(request(&router,"POST","/api/v1/playback",Some(B),Some(json!({"kind":"movie","id":"7"}))).await.0,StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(request(&router,"GET",&path,Some(B),None).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(request(&router,"GET",&path,Some(A),None).await.1["id"],session["id"]);
     assert_eq!(request(&router,"PUT",&path,Some(A),Some(progress)).await.0,StatusCode::OK);
     assert_eq!(request(&router,"DELETE",&path,Some(A),None).await.0,StatusCode::OK);
     assert_eq!(request(&router,"DELETE",&path,Some(A),None).await.0,StatusCode::NOT_FOUND);

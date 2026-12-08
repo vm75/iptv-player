@@ -17,6 +17,10 @@ pub struct Active {
     grant: Grant,
     last: Instant,
     progress: Progress,
+    _account_slot: tokio::sync::OwnedSemaphorePermit,
+    request_key: Option<String>,
+    selection: Start,
+    descriptor: Value,
 }
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,7 +33,7 @@ pub struct Progress {
 impl Progress {
     fn valid(self) -> bool { self.position>=0 && self.duration>=0 && self.played>=0 }
 }
-#[derive(Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Start { kind:String, id:String, season:Option<String>, episode:Option<String> }
 
@@ -40,12 +44,23 @@ pub async fn start(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<
         (q.kind!="series" && (q.season.is_some() || q.episode.is_some())) {
         return Err(Error::invalid());
     }
+    let key = headers.get("idempotency-key").map(|v| v.to_str().ok().filter(|v|api::identifier(v) && v.len()<=128).map(str::to_owned).ok_or_else(Error::invalid)).transpose()?;
     // A task owns the lease even if the initiating HTTP client disconnects.
     let result = tokio::spawn(async move {
         let mut slot = app.sessions[&grant.client].try_lock().map_err(|_| Error::busy())?;
-        if slot.is_some() {return Err(Error::busy());}
+        if let Some(active)=slot.as_mut() {
+            if key.is_some() && active.request_key==key {
+                if active.selection!=q {return Err(Error::conflict());}
+                active.last=Instant::now();
+                return Ok(active.descriptor.clone());
+            }
+            return Err(Error::busy());
+        }
+        let selection=q.clone();
         let row = media::visible(&app,&grant,&q.kind,&q.id).await?;
         let portal = app.portal(&grant);
+        // Do not assume the provider supports simultaneous streams for one device identity.
+        let account_slot = portal.playback_slot.clone().try_acquire_owned().map_err(|_|Error::busy())?;
         let mut connection = portal.try_lock().ok_or_else(Error::busy)?;
         portal.connect(&mut connection,grant.profile).await.map_err(|_| Error::portal())?;
         let mut title = row.item.title.clone();
@@ -82,7 +97,7 @@ pub async fn start(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<
         // Accept only after the durable watch session exists. Otherwise core releases the link.
         accept.send(()).map_err(|_|Error::portal())?;
         drop(connection);
-        *slot = Some(Active{id,portal,link,grant:grant.clone(),last:Instant::now(),progress:Progress::default()});
+        *slot = Some(Active{id,portal,link,grant:grant.clone(),last:Instant::now(),progress:Progress::default(),_account_slot:account_slot,request_key:key,selection,descriptor:response.clone()});
         Ok::<_,Error>(response)
     }).await.map_err(|_|Error::internal())??;
     Ok(([(header::CACHE_CONTROL,"no-store")],Json(result)))
@@ -155,4 +170,11 @@ pub async fn reap(app:Shared) {
             }
         }
     }
+}
+
+pub async fn describe(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<i64>) -> Result<impl IntoResponse> {
+    let grant=api::auth(&app,&headers)?;
+    let slot=app.sessions[&grant.client].lock().await;
+    let active=slot.as_ref().filter(|a|a.id==id).ok_or_else(Error::missing)?;
+    Ok(([(header::CACHE_CONTROL,"no-store")],Json(active.descriptor.clone())))
 }

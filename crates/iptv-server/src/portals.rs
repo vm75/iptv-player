@@ -1,12 +1,14 @@
 use iptv_core::{Command, Event, PortalSender, Store};
 use iptv_providers::stalker::Config;
-use tokio::sync::{mpsc, oneshot, Mutex, MutexGuard};
+use tokio::sync::{mpsc, oneshot, Mutex, MutexGuard, Semaphore};
+use std::sync::Arc;
 
 pub struct Portal {
     pub key: String,
     pub label: String,
     config: Config,
     pub commands: PortalSender,
+    pub playback_slot: Arc<Semaphore>,
     state: Mutex<Connection>,
 }
 
@@ -22,6 +24,7 @@ impl Portal {
         std::thread::spawn(move || iptv_core::worker_with_store(Some(store), receiver, events));
         Self {
             key, label, config, commands,
+            playback_slot: Arc::new(Semaphore::new(1)),
             state: Mutex::new(Connection { connected: false, events: incoming }),
         }
     }

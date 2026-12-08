@@ -33,7 +33,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/favorites", get(crate::media::favorites).put(crate::media::favorite))
         .route("/api/v1/portal-favorites", get(crate::media::portal_favorites).post(crate::media::refresh_portal_favorites))
         .route("/api/v1/playback", post(crate::sessions::start))
-        .route("/api/v1/playback/{id}", axum::routing::put(crate::sessions::checkpoint).delete(crate::sessions::stop))
+        .route("/api/v1/playback/{id}", get(crate::sessions::describe).put(crate::sessions::checkpoint).delete(crate::sessions::stop))
         .with_state(app)
 }
 
@@ -53,6 +53,7 @@ impl Error {
     pub(crate) fn internal() -> Self { Self(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Library operation failed", true) }
     pub(crate) fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "portal_busy", "Portal operation in progress", true) }
     pub(crate) fn portal() -> Self { Self(StatusCode::BAD_GATEWAY, "portal_error", "Portal operation failed", true) }
+    pub(crate) fn conflict() -> Self { Self(StatusCode::CONFLICT, "idempotency_conflict", "Idempotency key was already used for another selection", false) }
     pub(crate) fn missing() -> Self { Self(StatusCode::NOT_FOUND, "not_found", "Item not found in this profile", false) }
 }
 

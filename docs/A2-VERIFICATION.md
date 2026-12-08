@@ -73,15 +73,14 @@ IDs may be reused across restarts and migrations.
 | GET/POST | /portal-favorites | Read / refresh JSON kind; optional toggle explicitly changes portal account favorites |
 | GET | /history | Recent viewing history |
 | POST | /playback | JSON kind, id; series also requires season, episode |
-| PUT/DELETE | /playback/{id} | Checkpoint JSON position, duration, played, finished / close |
+| GET/PUT/DELETE | /playback/{id} | Read lease / checkpoint JSON position, duration, played, finished / close |
 | GET (upgrade) | /events | Native authenticated WebSocket invalidations |
 
 Playback returns a signed URL, media user agent, numeric lease ID, resume
 position and lease duration. These responses are not cacheable. Only the
 owning client can checkpoint or close a lease. Use seconds, and send a
 checkpoint at least every 30 seconds even when paused; `played` is cumulative
-actual playing time. One lease per client, with a 120-second inactivity
-timeout. Close a lease on stop; shutdown also releases active links using
+actual playing time. One lease per client and at most one lease per portal account, with a 120-second inactivity timeout. This conservative account limit avoids assuming multi-stream entitlement. An optional unique Idempotency-Key header on POST /playback allows a retry of the same request to recover its active lease without resolving another stream. Close a lease on stop; shutdown also releases active links using
 the resolving portal. Clients never receive API cookies, credentials, or raw
 catalog JSON. Signed media URLs are sensitive: do not log or store them.
 Provider release is best effort, as in the shared core. A hard kill cannot
