@@ -43,6 +43,7 @@ private const val PAGE = "$ORIGIN/assets/ui/index.html"
 class TvActivity : ComponentActivity() {
     private var web: WebView? = null
     private lateinit var player: TvPlayer
+    private lateinit var server: TvServer
     private var handlingBack = false
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -67,6 +68,7 @@ class TvActivity : ComponentActivity() {
         video.visibility = View.INVISIBLE
         root.addView(video, FrameLayout.LayoutParams(1, 1))
         player = TvPlayer(this, video, root)
+        server = TvServer(this)
         val bundled = WebViewAssetLoader.AssetsPathHandler(this)
         val assetName = Regex("assets/[a-zA-Z0-9_.-]+\\.(js|css|ttf)")
         val assets = WebViewAssetLoader.Builder()
@@ -98,6 +100,7 @@ class TvActivity : ComponentActivity() {
 
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                     player.resetPage()
+                    server.disconnect()
                 }
 
                 override fun onPageFinished(view: WebView, url: String) {
@@ -108,6 +111,7 @@ class TvActivity : ComponentActivity() {
                     Log.w(TAG, "WebView renderer exited: crashed=${detail.didCrash()}, priority=${detail.rendererPriorityAtExit()}")
                     if (web === view) {
                         player.resetPage()
+                        server.disconnect()
                         destroyWebView()
                         showRendererError(root)
                     }
@@ -117,6 +121,15 @@ class TvActivity : ComponentActivity() {
         }
         web = view
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(view, "stalkerServer", setOf(ORIGIN)) { sender, message, source, mainFrame, reply ->
+                if (sender === web && mainFrame && source.host == DOMAIN && source.scheme == "https" &&
+                    message.type == WebMessageCompat.TYPE_STRING) {
+                    val raw = message.data
+                    if (raw != null && raw.length <= 8192) {
+                        try { server.receive(JSONObject(raw), reply) } catch (_: JSONException) { }
+                    }
+                }
+            }
             WebViewCompat.addWebMessageListener(view, "stalkerTv", setOf(ORIGIN)) { sender, message, source, mainFrame, reply ->
                 if (sender === web && mainFrame && source.host == DOMAIN && source.scheme == "https" &&
                     message.type == WebMessageCompat.TYPE_STRING
@@ -227,6 +240,7 @@ class TvActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (::player.isInitialized) player.close()
+        if (::server.isInitialized) server.close()
         destroyWebView()
         super.onDestroy()
     }
