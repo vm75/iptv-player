@@ -1,0 +1,377 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, Captions, ChevronDown, ChevronLeft, Film, Heart, House, Clock, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Search, Settings, Tv, Volume2, VolumeX, Users } from 'lucide-react';
+import { NativeServerBridge, type SavedGrant } from './server-bridge';
+import { ServerApi, itemKey, type ServerItem, type ServerKind, type Selection, type HistoryRow, type ServerEvent } from './server-api';
+import { ServerPlayback } from './server-playback';
+import { captureFocus, restoreFocus, useBackLayer, useDirectionalFocus } from './navigation';
+import { useNativePlayback } from './platform';
+import { Artwork, Button, Card, Empty, Favorite, Filter, Heading, IconButton, Row, Shelf, Tabs } from './ui';
+import { clock, type Media } from './catalog';
+
+type Page = 'Home' | 'Live TV' | 'Movies' | 'TV Series' | 'Search' | 'Favorites' | 'Watch History' | 'Settings' | 'YouTube' | 'Downloads' | 'Details' | 'Player';
+type Route = { page: Page; item?: ServerItem; selection?: Selection; episode?: string };
+const kinds: Record<string, ServerKind> = { 'Live TV': 'live', Movies: 'movie', 'TV Series': 'series' };
+const names: Record<ServerItem['kind'], Media['kind']> = { live: 'Live TV', movie: 'Movies', series: 'TV Series', episode: 'TV Series' };
+const media = (item: ServerItem): Media => ({
+  id: itemKey(item.kind, item.id), title: item.title, kind: names[item.kind],
+  color: ['#374958', '#16465c', '#695441', '#48585f'][[...item.title].reduce((n, c) => n + c.charCodeAt(0), 0) % 4],
+  meta: item.kind === 'live' ? item.title : item.watched ? 'Watched' : item.position > 0 ? 'Resume at ' + clock(item.position) : '',
+  category: '',
+});
+const errorText = (error: unknown) => error instanceof Error ? error.message : 'Server operation failed';
+
+function useLoad<T>(key: string, revision: number, load: () => Promise<T>, enabled = true) {
+  const [result, setResult] = useState<{ key: string; value?: T; error?: string; loading: boolean }>({ key, loading: enabled });
+  const loader = useRef(load);
+  loader.current = load;
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    setResult(old => ({ key, value: old.key === key ? old.value : undefined, loading: true }));
+    void loader.current().then(value => {
+      if (active) setResult({ key, value, loading: false });
+    }, error => {
+      if (active) setResult(old => ({ key, value: old.key === key ? old.value : undefined, loading: false, error: errorText(error) }));
+    });
+    return () => { active = false; };
+  }, [key, revision, enabled]);
+  return result.key === key ? result : { key, loading: enabled };
+}
+
+function Status({ result, retry }: { result: { error?: string; loading: boolean }; retry: () => void }) {
+  return result.error ? <p role="alert" className="muted">{result.error} <Button onClick={retry}>Retry</Button></p>
+    : result.loading ? <p role="status" className="muted">Loading…</p> : null;
+}
+
+export function ServerApp({ bridge }: { bridge: NativeServerBridge }) {
+  const [grants, setGrants] = useState<SavedGrant[]>([]);
+  const [active, setActive] = useState(() => localStorage.getItem('stalker-active-grant') ?? '');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [label, setLabel] = useState('');
+  const [url, setUrl] = useState('');
+  const [token, setToken] = useState('');
+  useDirectionalFocus();
+  useLayoutEffect(() => { document.documentElement.classList.add('tv'); }, []);
+  useEffect(() => {
+    void bridge.list().then(setGrants, e => setError(errorText(e))).finally(() => setLoading(false));
+  }, [bridge]);
+  const selected = grants.find(grant => grant.id === active);
+  function choose(id: string) {
+    setActive(id);
+    if (id) localStorage.setItem('stalker-active-grant', id);
+    else localStorage.removeItem('stalker-active-grant');
+  }
+  async function add() {
+    setError('');
+    setLoading(true);
+    try {
+      const next = await bridge.save(label, url, token);
+      setGrants(next);
+      setToken('');
+      const added = next.find(grant => !grants.some(old => old.id === grant.id));
+      if (added) choose(added.id);
+      setLabel('');
+      setUrl('');
+    } catch (e) { setError(errorText(e)); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { if (!selected && !loading) restoreFocus(); }, [selected, loading]);
+  if (selected) return <Connected key={selected.id} bridge={bridge} grant={selected} chooseGrant={() => choose('')} />;
+  return <div className="list-page" style={{ padding: '40px', maxWidth: '960px', margin: 'auto' }}>
+    <Heading title="Connect to IPTV server" subtitle="Select an administrator-provisioned portal/profile grant." />
+    {loading && <p role="status">Loading…</p>}{error && <p role="alert">{error}</p>}
+    {grants.map(grant => <Row key={grant.id} title={grant.label} detail={grant.url} open={() => choose(grant.id)}
+      trailing={<Button disabled={loading} onClick={() => {
+        setLoading(true);
+        void bridge.remove(grant.id).then(setGrants, e => setError(errorText(e))).finally(() => setLoading(false));
+      }}>Remove</Button>} />)}
+    <form className="editor panel" onSubmit={event => { event.preventDefault(); void add(); }}>
+      <h2>Add connection</h2>
+      <label>Connection label<input value={label} required onChange={event => setLabel(event.target.value)} /></label>
+      <label>Server HTTPS URL<input type="url" value={url} required placeholder="https://iptv.example.net" onChange={event => setUrl(event.target.value)} /></label>
+      <label>Client token<input type="password" autoComplete="off" value={token} required onChange={event => setToken(event.target.value)} /></label>
+      <Button primary type="submit" disabled={loading || !label.trim() || !url.trim() || !token.trim()}>Connect</Button>
+    </form>
+  </div>;
+}
+
+function Connected({ bridge, grant, chooseGrant }: { bridge: NativeServerBridge; grant: SavedGrant; chooseGrant: () => void }) {
+  const api = useMemo(() => new ServerApi(bridge.transport(grant.id)), [bridge, grant.id]);
+  const playback = useMemo(() => new ServerPlayback(api), [api]);
+  const [route, setRoute] = useState<Route>({ page: 'Home' });
+  const [revision, setRevision] = useState(0);
+  const [online, setOnline] = useState<boolean | null>(null);
+  const [notice, setNotice] = useState('');
+  const retry = useCallback(() => setRevision(value => value + 1), []);
+  const stack = useRef<{ route: Route; focus: ReturnType<typeof captureFocus> }[]>([]);
+  const restore = useRef<ReturnType<typeof captureFocus> | undefined>(undefined);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const profileButton = useRef<HTMLButtonElement>(null);
+  const info = useLoad('identity', revision, async () => {
+    const health = await api.health();
+    if (health.api !== 1 || health.status !== 'ready') throw new Error('Unsupported or unavailable server');
+    const [portals, profiles] = await Promise.all([api.portals(), api.profiles()]);
+    if (portals.length !== 1 || profiles.length !== 1 || portals[0].id !== profiles[0].account) throw new Error('Invalid server grant scope');
+    return { portal: portals[0], profile: profiles[0] };
+  });
+  useEffect(() => {
+    let timer: number | undefined;
+    const listener = (event: ServerEvent) => {
+      if (event.topic === 'offline' || event.topic === 'unauthorized') { setOnline(false); return; }
+      setOnline(true);
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(retry, 250);
+    };
+    const unsubscribe = bridge.subscribe(listener);
+    void bridge.connectEvents(grant.id).catch(() => setOnline(false));
+    return () => {
+      unsubscribe();
+      if (timer !== undefined) window.clearTimeout(timer);
+      void bridge.disconnectEvents().catch(() => {});
+    };
+  }, [bridge, grant.id, retry]);
+  const go = useCallback((next: Route, replace = false) => {
+    if (!replace) stack.current.push({ route, focus: captureFocus() });
+    restore.current = undefined;
+    setRoute(next);
+  }, [route]);
+  const back = useCallback(() => {
+    if (!window.dispatchEvent(new Event('stalker-dismiss', { cancelable: true }))) return true;
+    const previous = stack.current.pop();
+    if (previous) { restore.current = previous.focus; setRoute(previous.route); return true; }
+    if (route.page !== 'Home') { setRoute({ page: 'Home' }); return true; }
+    return false;
+  }, [route]);
+  useLayoutEffect(() => { restoreFocus(restore.current); restore.current = undefined; }, [route, !!info.value]);
+  useEffect(() => {
+    window.stalkerBack = back;
+    const handle = (event: KeyboardEvent) => { if (event.key === 'Escape' && back()) event.preventDefault(); };
+    window.addEventListener('keydown', handle);
+    return () => { delete window.stalkerBack; window.removeEventListener('keydown', handle); };
+  }, [back]);
+  useBackLayer(profileOpen, () => { setProfileOpen(false); profileButton.current?.focus(); });
+  const open = (item: ServerItem) => {
+    if (item.kind === 'live') go({ page: 'Live TV', item });
+    else if (item.kind === 'movie' || item.kind === 'series') go({ page: 'Details', item });
+  };
+  const play = (item: ServerItem, selection?: Selection, episode?: string) => {
+    if (!selection && item.kind !== 'movie' && item.kind !== 'live') { open(item); return; }
+    go({ page: 'Player', item, selection: selection ?? { kind: item.kind as 'live' | 'movie', id: item.id }, episode });
+  };
+  async function favorite(item: ServerItem) {
+    if (item.kind === 'episode') return;
+    try { await api.favorite(item.kind, item.id, !item.favorite); setNotice(''); retry(); }
+    catch (e) { setNotice(errorText(e)); }
+  }
+  const action = { api, revision, retry, open, play, favorite, playback, back, notice: setNotice };
+  const links = [['Home', House], ['Live TV', Tv], ['Movies', Film], ['TV Series', Film], ['YouTube', Play],
+    ['Search', Search], ['Favorites', Heart], ['Watch History', Clock], ['Downloads', ArrowDown], ['Settings', Settings]] as const;
+  let content;
+  if (!info.value) content = <><Heading title="Server connection" /><Status result={info} retry={retry} /><Button onClick={chooseGrant}>Choose another connection</Button></>;
+  else switch (route.page) {
+    case 'Home': content = <ServerHome {...action} />; break;
+    case 'Live TV': case 'Movies': case 'TV Series': content = <ServerBrowse key={route.page} {...action} kind={kinds[route.page]} selected={route.item}
+      tune={item => go({ page: 'Live TV', item }, true)} />; break;
+    case 'Details': content = route.item && <ServerDetails key={itemKey(route.item.kind, route.item.id)} {...action} item={route.item} />; break;
+    case 'Player': content = route.item && route.selection && <ServerVideo key={JSON.stringify(route.selection)} playback={playback} selection={route.selection} title={route.item.title} episode={route.episode} back={back} />; break;
+    case 'Search': case 'Favorites': case 'Watch History': content = <ServerList key={route.page} {...action} page={route.page} />; break;
+    case 'Settings': content = <ServerSettings api={api} portal={info.value.portal.label} profile={info.value.profile.name} portalId={info.value.portal.id} choose={chooseGrant} />; break;
+    default: content = <><Heading title={route.page} /><Empty>Not available in A3.</Empty></>;
+  }
+  if (route.page === 'Player' && info.value) return content;
+  return <div className={'shell page-' + route.page.toLowerCase().replace(/ /g, '-')}>
+    <aside className="sidebar"><div className="sidebar-brand"><span><Play fill="currentColor" /></span><strong>IPTV Desktop</strong></div>
+      <div className="sidebar-body"><div className="profile-control">
+        <Button ref={profileButton} aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}><span className="avatar">●</span><strong>{info.value?.profile.name ?? grant.label}</strong><ChevronDown /></Button>
+        {profileOpen && <div className="profile-popover panel"><Button onClick={chooseGrant}><Users />Choose portal/profile</Button></div>}
+      </div><nav aria-label="Main navigation">{links.map(([page, Icon]) => <a key={page} href={'#' + page} aria-current={route.page === page ? 'page' : undefined} onClick={event => {
+        event.preventDefault(); setProfileOpen(false); go({ page });
+      }}><Icon /><span>{page}</span></a>)}</nav>
+      <div className="connection"><span className={online ? 'good' : 'muted'}>●</span>{online ? 'Server connected' : online === false ? 'Server offline' : 'Connecting…'}</div></div>
+    </aside>
+    <main id="content"><div className="route-view">{notice && <p role="alert">{notice} <Button onClick={() => setNotice('')}>Dismiss</Button></p>}{content}</div></main>
+  </div>;
+}
+
+type Actions = { api: ServerApi; revision: number; retry: () => void; open: (item: ServerItem) => void;
+  play: (item: ServerItem, selection?: Selection, episode?: string) => void; favorite: (item: ServerItem) => void;
+  playback: ServerPlayback; back: () => boolean; notice: (message: string) => void };
+
+function ItemCard({ item, open, favorite }: { item: ServerItem; open: () => void; favorite?: () => void }) {
+  return <Card item={media(item)} open={open} active={item.favorite} favorite={favorite} />;
+}
+
+function ServerHome({ api, revision, retry, open, play }: Actions) {
+  const result = useLoad('home', revision, async () => Promise.all([api.history('live'), api.history('resume'), api.history('next')]));
+  const titles = ['Recently Opened Channels', 'Continue Watching', 'Watch Next'];
+  return <div className="home"><Heading title="Home" /><Status result={result} retry={retry} />
+    {titles.map((title, index) => <Shelf key={title} title={title}>{result.value?.[index]?.length
+      ? result.value[index].map(row => <ItemCard key={itemKey(row.item.kind, row.item.id)} item={row.item} open={() => {
+          if (row.item.kind === 'episode' && row.episode) {
+            const [id, season, episode] = row.episode;
+            play(row.item, { kind: 'series', id, season, episode }, row.item.title);
+          } else if (index === 1 && row.item.kind === 'movie') play(row.item);
+          else open(row.item);
+        }} />)
+      : <Empty>{result.loading ? 'Loading…' : 'No titles yet'}</Empty>}</Shelf>)}
+  </div>;
+}
+
+function ServerBrowse({ api, revision, retry, open, favorite, playback, kind, selected, tune, notice }: Actions & {
+  kind: ServerKind; selected?: ServerItem; tune: (item: ServerItem) => void;
+}) {
+  const [category, setCategory] = useState('');
+  const [text, setText] = useState('');
+  const [limit, setLimit] = useState(100);
+  const [refreshing, setRefreshing] = useState(false);
+  const [list, setList] = useState(false);
+  const categories = useLoad('categories-' + kind, revision, () => api.categories(kind));
+  const result = useLoad('catalog-' + kind + '-' + category + '-' + limit, revision, async () => {
+    if (category === 'favorites') return (await api.favorites()).filter(item => item.kind === kind);
+    const rows: ServerItem[] = [];
+    for (let offset = 0; offset < limit; offset += 100) {
+      const page = await api.catalog(kind, offset, category || undefined);
+      rows.push(...page.items);
+      if (page.items.length < page.limit) break;
+    }
+    return rows;
+  });
+  const title = names[kind];
+  const items = result.value?.filter(item => item.title.toLowerCase().includes(text.trim().toLowerCase())) ?? [];
+  async function refresh() {
+    setRefreshing(true);
+    try { await api.refresh(kind, category && category !== 'favorites' ? category : undefined); retry(); notice(''); }
+    catch (e) { notice(errorText(e)); }
+    finally { setRefreshing(false); }
+  }
+  const selectedCategory = categories.value?.find(value => value.id === category);
+  const change = (id: string) => { setCategory(id); setLimit(100); setText(''); };
+  return <><Heading title={title}><Filter label={'Filter ' + title.toLowerCase() + '...'} value={text} change={setText} />
+    <Button disabled={refreshing} onClick={() => void refresh()}>{refreshing ? 'Refreshing…' : category && category !== 'favorites' ? 'Refresh category' : 'Refresh categories'}</Button>
+    <Button onClick={() => setList(!list)}>{list ? 'Grid view' : 'List view'}</Button></Heading>
+    <div className={kind === 'live' ? 'live-layout' : 'browse-layout'}>
+      <aside className="panel categories"><header><h3>Categories</h3></header><Button primary={!category} onClick={() => change('')}>All {title}</Button>
+        <Button primary={category === 'favorites'} onClick={() => change('favorites')}>Favorites</Button>
+        <Status result={categories} retry={retry} />{categories.value?.filter(row => !row.hidden).map(row => <Button key={row.id} primary={row.id === category} onClick={() => change(row.id)}>{row.name}</Button>)}
+      </aside>
+      <section className={kind === 'live' ? 'panel channel-list' : ''}><h3>{selectedCategory?.name ?? title}</h3>
+        <Status result={result} retry={retry} />
+        {!items.length && !result.loading && <Empty>Empty catalog. Refresh categories, select one, then refresh that category.</Empty>}
+        {kind === 'live' || list ? items.map(item => <Row key={itemKey(item.kind, item.id)} title={item.title} detail={media(item).meta}
+          open={() => kind === 'live' ? tune(item) : open(item)} trailing={<Favorite title={item.title} active={item.favorite} action={() => favorite(item)} />} />)
+          : <div className="poster-grid">{items.map(item => <ItemCard key={itemKey(item.kind, item.id)} item={item} open={() => open(item)} favorite={() => favorite(item)} />)}</div>}
+        {category !== 'favorites' && (result.value?.length ?? 0) >= limit && <Button onClick={() => setLimit(value => value + 100)}>Load more</Button>}
+      </section>
+      {kind === 'live' && <section className="live-preview">{selected ? <><ServerVideo key={itemKey(selected.kind, selected.id)} playback={playback} selection={{ kind: 'live', id: selected.id }} title={selected.title} embedded /><GuideView api={api} id={selected.id} revision={revision} retry={retry} /></> : <Empty>Select a channel to play.</Empty>}</section>}
+    </div></>;
+}
+
+function GuideView({ api, id, revision, retry }: { api: ServerApi; id: string; revision: number; retry: () => void }) {
+  const result = useLoad('epg-' + id, revision, () => api.epg(id));
+  const time = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return <><h3>Program guide</h3><Status result={result} retry={retry} />{result.value?.refresh_failed && <p className="muted">Showing cached guide; refresh failed.</p>}
+    {result.value?.programs.length ? result.value.programs.map((program, i) => <div className="epg-row" key={program.start + ':' + i}><span>{time(program.start)} – {time(program.end)}</span>{program.title}</div>) : !result.loading && <Empty>No guide available</Empty>}</>;
+}
+
+function ServerDetails({ api, revision, retry, play, favorite, back, item, notice }: Actions & { item: ServerItem }) {
+  const kind = item.kind === 'movie' ? 'movie' : 'series';
+  const details = useLoad('details-' + item.id, revision, () => api.details(kind, item.id));
+  const watch = useLoad('watch-' + item.id, revision, () => api.watch(kind, item.id));
+  const series = useLoad('series-' + item.id, revision, () => api.series(item.id), kind === 'series');
+  const [season, setSeason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const current = watch.value ?? item;
+  const seasons = [...new Set(series.value?.episodes.map(episode => episode.season) ?? [])];
+  const currentSeason = seasons.includes(season) ? season : seasons[0];
+  const episodes = series.value?.episodes.filter(episode => episode.season === currentSeason) ?? [];
+  const next = series.value?.episodes.find(episode => !episode.watched);
+  async function refresh() {
+    setBusy(true);
+    try { await api.refreshSeries(item.id); retry(); notice(''); } catch (e) { notice(errorText(e)); } finally { setBusy(false); }
+  }
+  return <><Heading title={item.title} back={back} /><section className={'detail-hero ' + (kind === 'movie' ? 'movie-hero' : '')}><Artwork item={media(item)} /><div>
+    <h2>{item.title}</h2><p className="muted">{media(current).meta}</p>
+    <div className="actions">{kind === 'movie' ? <Button primary onClick={() => play(current)}><Play fill="currentColor" />{current.position > 0 ? 'Resume' : 'Play'}</Button>
+      : <Button primary disabled={!next} onClick={() => next && play(item, { kind: 'series', id: item.id, season: next.season, episode: next.id }, next.title)}><Play fill="currentColor" />Play next episode</Button>}
+      <Button aria-pressed={current.favorite} onClick={() => favorite(current)}><Heart fill={current.favorite ? 'currentColor' : 'none'} />{current.favorite ? 'Favorited' : 'Favorite'}</Button>
+      {kind === 'movie' && <Button onClick={() => void api.markMovie(item.id, !current.watched).then(retry, e => notice(errorText(e)))}>{current.watched ? 'Mark unwatched' : 'Mark watched'}</Button>}
+      {kind === 'series' && <Button disabled={busy} onClick={() => void refresh()}>{busy ? 'Refreshing…' : 'Refresh episodes'}</Button>}
+    </div><Status result={details} retry={retry} /><p className="synopsis" style={{ whiteSpace: 'pre-wrap' }}>{details.value?.details}</p>
+  </div></section>{kind === 'series' && <><Status result={series} retry={retry} />
+    <div className="episode-layout"><div className="panel season-list"><h4>Seasons</h4>{seasons.map((id, index) => <Button key={id} primary={id === currentSeason} onClick={() => setSeason(id)}>Season {index + 1}</Button>)}</div>
+      <div className="panel episode-list"><h4>Episodes</h4>{episodes.map(episode => <Row key={episode.id} title={episode.title} detail={episode.watched ? 'Watched' : episode.position > 0 ? 'Resume at ' + clock(episode.position) : undefined}
+        open={() => play(item, { kind: 'series', id: item.id, season: episode.season, episode: episode.id }, episode.title)} />)}{!episodes.length && <Empty>Refresh episodes to load the hierarchy.</Empty>}</div>
+    </div></>}</>;
+}
+
+function ServerList({ api, revision, retry, open, play, favorite, page }: Actions & { page: 'Search' | 'Favorites' | 'Watch History' }) {
+  const [text, setText] = useState('');
+  const [query, setQuery] = useState('');
+  const [type, setType] = useState('All');
+  useEffect(() => { const timer = window.setTimeout(() => setQuery(text.trim()), 350); return () => window.clearTimeout(timer); }, [text]);
+  const result = useLoad(page + ':' + query, revision, async (): Promise<HistoryRow[]> => {
+    if (page === 'Watch History') return api.history();
+    const rows = page === 'Favorites' ? await api.favorites() : query ? (await api.search(query)).items : [];
+    return rows.map(item => ({ item, episode: null, last_played: 0 }));
+  });
+  const kinds = ['All', 'Live TV', 'Movies', 'TV Series'];
+  const rows = result.value?.filter(row => type === 'All' || names[row.item.kind] === type) ?? [];
+  return <div className="list-page"><Heading title={page} />{page === 'Search' && <Filter label="Search all media..." value={text} change={setText} />}
+    <Tabs options={kinds} value={type} change={setType} /><Status result={result} retry={retry} />
+    <div className="rows">{rows.map(({ item, episode }) => <Row key={itemKey(item.kind, item.id)} title={item.title} detail={media(item).meta || names[item.kind]}
+      open={() => {
+        if (item.kind === 'episode' && episode) play(item, { kind: 'series', id: episode[0], season: episode[1], episode: episode[2] }, item.title);
+        else open(item);
+      }} trailing={item.kind !== 'episode' && <Favorite title={item.title} active={item.favorite} action={() => favorite(item)} />} />)}</div>
+    {!rows.length && !result.loading && <Empty>{page === 'Search' && !query ? 'Enter a title to search' : 'No matches found'}</Empty>}</div>;
+}
+
+function ServerSettings({ api, portal, portalId, profile, choose }: { api: ServerApi; portal: string; portalId: string; profile: string; choose: () => void }) {
+  const [tab, setTab] = useState('Portal Management');
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+  return <><Heading title="Settings" /><div className="settings-layout"><aside className="panel settings-nav">{['Portal Management', 'Profile Management', 'Local Library', 'YouTube'].map(name => <Button key={name} primary={name === tab} onClick={() => setTab(name)}>{name}</Button>)}</aside>
+    <section className="panel settings-main"><h2>{tab}</h2>{tab === 'Portal Management' || tab === 'Profile Management' ? <><p>{tab === 'Portal Management' ? portal : profile}</p>
+      <p className="muted">Accounts and profiles are provisioned on the server. Choose a saved client grant to switch.</p><Button onClick={choose}>Choose connection</Button>
+      {tab === 'Portal Management' && <Button disabled={busy} onClick={() => { setBusy(true); void api.connection(portalId, true).then(() => setStatus('Portal connected'), e => setStatus(errorText(e))).finally(() => setBusy(false)); }}>Connect portal</Button>}<p role="status">{status}</p></> : <Empty>Not available in A3.</Empty>}</section>
+  </div></>;
+}
+
+function ServerVideo({ playback, selection, title, episode, embedded = false, back }: { playback: ServerPlayback; selection: Selection; title: string; episode?: string; embedded?: boolean; back?: () => boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [full, setFull] = useState(false);
+  const [options, setOptions] = useState(false);
+  const source = useMemo(() => playback.source(selection), [playback, selection.kind, selection.id, selection.kind === 'series' ? selection.season : '', selection.kind === 'series' ? selection.episode : '']);
+  const native = useNativePlayback(selection.kind === 'live' ? 'live' : 'video', selection.id, ref, full, 0, undefined, source);
+  const state = native?.state;
+  const send = native?.send;
+  const fullscreenButton = useRef<HTMLButtonElement>(null);
+  useBackLayer(full || options, () => {
+    if (options) setOptions(false);
+    else { setFull(false); fullscreenButton.current?.focus(); }
+  });
+  const toggle = () => setFull(value => !value);
+  const play = state?.playWhenReady && state.status !== 'error' && state.status !== 'ended';
+  const controls = <div className="playback-controls" data-focus-zone>
+    <IconButton label={play ? 'Pause' : 'Play'} onClick={() => send?.({ type: play ? 'pause' : 'play' })}>{play ? <Pause /> : <Play />}</IconButton>
+    <Button aria-label="Back 10 seconds" disabled={!state?.seekable} onClick={() => send?.({ type: 'seekBy', value: -10000 })}><RotateCcw /></Button>
+    <Button aria-label="Forward 10 seconds" disabled={!state?.seekable} onClick={() => send?.({ type: 'seekBy', value: 10000 })}><RotateCw /></Button>
+    <span className="playback-time">{clock((state?.positionMs ?? 0) / 1000)} / {clock((state?.durationMs ?? 0) / 1000)}</span>
+    <IconButton label={state?.muted ? 'Unmute' : 'Mute'} onClick={() => send?.({ type: 'setMute', value: !state?.muted })}>{state?.muted ? <VolumeX /> : <Volume2 />}</IconButton>
+    <IconButton label="Playback settings" aria-expanded={options} onClick={() => setOptions(value => !value)}><Settings /></IconButton>
+    <IconButton ref={fullscreenButton} label={full ? 'Exit fullscreen' : 'Fullscreen'} onClick={toggle}>{full ? <Minimize /> : <Maximize />}</IconButton>
+  </div>;
+  const tracks = options && state && <div className="tv-player-options" data-focus-zone>
+    <label>Audio<select aria-label="Audio track" value={state.audio.find(track => track.selected)?.id ?? ''} onChange={event => send?.({ type: 'selectAudioTrack', id: event.target.value || null })}><option value="">Auto</option>{state.audio.map(track => <option key={track.id} value={track.id}>{track.label}</option>)}</select></label>
+    <label>Subtitles<select aria-label="Subtitle track" value={state.subtitles.find(track => track.selected)?.id ?? ''} onChange={event => send?.({ type: 'selectSubtitleTrack', id: event.target.value || null })}><option value="">Off</option>{state.subtitles.map(track => <option key={track.id} value={track.id}>{track.label}</option>)}</select></label>
+  </div>;
+  const status = !state || state.status === 'error' ? <div className="tv-status" role="alert">{state?.error ?? 'Native playback unavailable'} <Button onClick={() => send?.({ type: 'retry' })}>Retry</Button></div>
+    : ['loading', 'buffering'].includes(state.status) ? <div className="tv-status" role="status">Opening stream…</div> : null;
+  return embedded ? <><div ref={ref} className={'live-video native-video ' + (full ? 'tv-fullscreen' : '')}><span className="live-badge">LIVE</span>{status}{tracks}{controls}</div><div className="live-title"><h2>{title}</h2></div></>
+    : <div className={'player video ' + (full ? 'tv-fullscreen' : '')}><header><h1><IconButton label="Back" onClick={back}><ChevronLeft /></IconButton>{title} {episode && <span>{episode}</span>}</h1></header>
+      <div className="player-content"><div ref={ref} className="video-surface native-video">{status}</div></div>
+      <footer><input className="seek" type="range" aria-label="Playback position" min={0} max={state?.durationMs || 1} step="any" value={state?.positionMs ?? 0} disabled={!state?.seekable}
+        onKeyDown={event => { if (['ArrowLeft', 'ArrowRight'].includes(event.key)) { event.preventDefault(); send?.({ type: 'seekBy', value: event.key === 'ArrowLeft' ? -5000 : 5000 }); } }}
+        onChange={event => send?.({ type: 'seekTo', value: Number(event.target.value) })} />{controls}{tracks}</footer></div>;
+}
