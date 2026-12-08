@@ -54,6 +54,6 @@ SponsorBlock exposes both video-ID lookup and hash-prefix lookup. That capabilit
 
 ## A1 acceptance status
 
-The Android 16 x86-64 TV emulator installed the APK. Its software WebView renderer crashed before Home appeared. The host now releases the playback session after a renderer exit and offers a native Retry action that creates a fresh WebView. [Android renderer recovery](https://developer.android.com/develop/ui/views/layout/webapps/handle-termination)
+The Android 16 x86-64 TV emulator installed both APK builds. The first software WebView renderer crashed before Home appeared. The recovery build installed with direct SwiftShader, and its screen remained blank during the startup check while the emulator logged an invalid color buffer. Native playback and surface composition tests remain pending. The host now releases the playback session after a renderer exit and offers a native Retry action that creates a fresh WebView. [Android renderer recovery](https://developer.android.com/develop/ui/views/layout/webapps/handle-termination)
 
 The [Chromecast acceptance checklist](ANDROID-TV.md#chromecast-acceptance-checklist) is pending a connected Chromecast and physical remote. Browser automation exercises the React side of the bridge and cannot establish hardware video composition, D-pad latency, decoder performance, or TV keyboard behavior. Server and desktop milestones remain gated on the Chromecast results.
