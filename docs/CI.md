@@ -1,12 +1,12 @@
 # CI
-Rust CI is manually dispatched. Choose **backend** for shared Rust services or **workspace** for the complete desktop build and milestone acceptance. The backend job skips GTK/GStreamer system packages; both scopes cache compiled dependencies independently. Concurrent runs of the same scope and ref cancel older runs. The Linux runner is Ubuntu 24.04. Choose **windows** for native x64 MSVC Slint and shared backend tests on Windows Server 2022; **workspace** now runs both the Linux workspace and the native Windows job. The Windows job installs matching official GStreamer 1.26.11 runtime/development SDKs and verifies checksums; GTK is excluded.
+
+Rust CI runs on demand on Ubuntu 24.04. Choose **backend** for shared Rust service tests or **workspace** for the full Rust test suite, including GTK. The workspace scope installs GTK and GStreamer development packages. Each scope caches its build separately, and a new run cancels older runs of the same scope and ref.
 
 ```sh
 gh workflow run rust.yml --ref main -f scope=backend
 gh workflow run rust.yml --ref main -f scope=workspace
-gh workflow run rust.yml --ref main -f scope=windows
 ```
 
-GitHub requires workflow_dispatch workflows to exist on the repository default branch (`main`). A successful Windows CI run checks native compilation and unit tests; interactive playback remains a separate manual acceptance test.
+GitHub requires manually dispatched workflows to exist on the default branch (`main`). See the [repository guide](../AGENTS.md#development-and-verification) for local Rust and Python test commands and the [mockup guide](../mockup/README.md#validate) for Playwright.
 
 Baseline run 47271497360 spent 130 seconds compiling/testing and 34 seconds installing system dependencies. A builder container is deferred until measured warm-cache workspace runs show native dependency setup is worth optimizing. No container registry credentials or new package publishing permissions are required for the current approach.

@@ -2,7 +2,7 @@
 
 **Status:** Proposed implementation baseline, 2026-12-08  
 **Scope:** Rust server, shared production UI, Android TV first, desktop second.  
-**Precedence:** Once accepted, this plan supersedes the desktop-first sequencing in [ROADMAP.md](ROADMAP.md) and the single-process frontend composition in [ARCHITECTURE.md](ARCHITECTURE.md). Existing requirements and verified behaviors remain in force unless explicitly changed.
+**Precedence:** This plan defines the target sequencing in the [roadmap](ROADMAP.md). The [architecture overview](ARCHITECTURE.md) describes the current reference clients and backend. Existing requirements and verified behaviors remain in force unless explicitly changed.
 
 ## 1. Objectives and constraints
 
@@ -11,7 +11,7 @@
 - Use one server for catalog, profile data, provider sessions, local library and acquisition. Clients own presentation, device interaction and media decoding.
 - Prefer rapid incremental delivery and reuse the working Rust backend rather than rewriting it.
 - Preserve the Python Stalker/STBEmu implementation and its request-level behavior. Protocol regressions are release blockers.
-- Keep the Python terminal implementation, GTK reference and existing Slint work buildable through their documented commands wherever practical. Do not remove or relocate them during initial migration.
+- Keep the Python terminal and GTK reference clients buildable through their documented commands and preserve their entry points during migration.
 - Preserve the four approved Settings sections: Portal Management, Profile Management, Local Library and YouTube. Do not introduce additional top-level settings or navigation screens without design approval.
 - Use authorized portal credentials and authorized media access only.
 
@@ -73,14 +73,13 @@ apps/
   android-tv/          # NEW: Kotlin host and Media3 integration
   desktop-tauri/       # NEW: after Android TV acceptance
   desktop/             # existing GTK reference, retain
-  desktop-slint/       # existing Slint reference, retain
 mockup/                # approved visual/interaction baseline, retain
 src/stalker_tui/       # Python terminal/protocol reference, retain
 tests/                 # existing Python tests, retain
 docs/                  # architecture, decisions, verification and plan
 ```
 
-Keep the existing Cargo workspace packages. Add iptv-server without imposing GTK, Slint, Android or desktop libraries on its build. Build it with a package-specific command. Do not change legacy application entry points or overwrite their databases. Tag or record the baseline commit, dependency lockfiles and reference test results before migration. Use a copied database for migration testing; document backup/restore and schema compatibility. Legacy programs must not concurrently mutate the production server database.
+Retain the existing Rust backend and GTK workspace packages. Add iptv-server without imposing GTK, Android or other client libraries on its build. Build it with a package-specific command. Do not change legacy application entry points or overwrite their databases. Tag or record the baseline commit, dependency lockfiles and reference test results before migration. Use a copied database for migration testing; document backup/restore and schema compatibility. Legacy programs must not concurrently mutate the production server database.
 
 Freeze the approved mockup revision (currently 4c02eb116d380f369c757367d0bfac19ed171a29) and its latest approved renders. Copy reusable UI into apps/web-ui initially; replace simulated state and actions behind interfaces rather than redesigning screens. Keep mockup fixtures usable by both visual tests and development API stubs. Do not compare redesigned Settings screens against obsolete Figma screenshots; approve and pin current reference images.
 
@@ -262,7 +261,7 @@ Targets below are proposed engineering budgets, not measured results. Adjust onl
 | Transfers/library | Restart queue, scan unavailable roots, range/seek playback, cancellation, removal without accidental deletion. |
 | Reliability | Extended real-device session and channel switching with stable memory, no orphaned playback leases and no unreleased provider links. |
 
-CI: keep current Rust/Python regression jobs; add server-only build/test and generated contract checks; shared UI type-check/build and Playwright tests; Android build/lint/instrumentation; desktop matrix only when D1 starts. Emulator and synthetic media are suitable for CI, not a substitute for Chromecast and native desktop playback acceptance. Never put real portal credentials or production data in CI.
+CI: keep the current Rust checks and existing Python regression suite; add server-only build/test and generated contract checks; shared UI type-check/build and Playwright tests; Android build/lint/instrumentation; desktop matrix only when D1 starts. Emulator and synthetic media are suitable for CI, not a substitute for Chromecast and native desktop playback acceptance. Never put real portal credentials or production data in CI.
 
 ## 13. Immediate next tasks
 
@@ -272,7 +271,7 @@ CI: keep current Rust/Python regression jobs; add server-only build/test and gen
 4. Implement the Rust server/API and real Android TV vertical slice.
 5. Keep desktop work deferred until Android TV acceptance.
 
-Update [ARCHITECTURE.md](ARCHITECTURE.md), [ROADMAP.md](ROADMAP.md), [REQUIREMENTS.md](REQUIREMENTS.md) and root README in the A0 implementation PR after reviewing this plan. Keep previous milestone verification records intact.
+Keep [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [requirements](REQUIREMENTS.md) and the [README](../README.md) in sync as implementation proceeds. Retain historical milestone verification records.
 
 ### Platform references
 

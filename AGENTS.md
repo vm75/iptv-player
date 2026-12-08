@@ -1,6 +1,6 @@
 # Repository guide
 
-This project is a Stalker IPTV client. The Rust workspace contains a UI-independent backend and a GTK/GStreamer desktop prototype. The Python/Textual client remains runnable and serves as a migration reference.
+This project is a Stalker IPTV client. The Rust workspace contains a UI-independent backend and a GTK/GStreamer desktop prototype. The Python/Textual client remains runnable as a protocol and behavior reference. See the [Android TV-first implementation plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) for the next architecture.
 
 ## Required engineering principles
 
@@ -16,7 +16,7 @@ This project is a Stalker IPTV client. The Rust workspace contains a UI-independ
 | `crates/iptv-library/` | SQLite schema, migrations, and library queries |
 | `crates/iptv-core/` | Shared application services and typed commands and events |
 | `apps/desktop/` | GTK interface and GStreamer playback |
-| `apps/desktop-slint/` | Slint production desktop in progress; session controller, scoped models and video adapter |
+| `mockup/` | Approved interactive UI baseline and Playwright visual and workflow tests |
 | `src/stalker_tui/` and `tests/` | Python/Textual client and its unit tests |
 
 Start with targeted searches and read the docs relevant to the change. Keep protocol and library logic UI-independent. Use the shared core interfaces for frontend behavior and keep GTK and GStreamer in the desktop app. Preserve existing user data across schema migrations. Use fixtures with redacted secrets and identifiers, and use authorized portal accounts for live verification.

@@ -1,10 +1,10 @@
-# M7 verification
+# Historical M7 verification
 
 Status: implementation in progress; production acceptance has not been reached.
 
-This record reflects the current repository state. The Slint package is an early integration slice, not a complete replacement for the GTK desktop.
+This record describes the retired Slint desktop prototype at commit `a6ccf8a30839f9f0ea004d748f552eb847dd7e1a`. Commands and pending acceptance checks below document that milestone. For current work, see the [Android TV-first plan](ANDROID-TV-FIRST-IMPLEMENTATION.md) and [GTK reference](DESKTOP.md).
 
-## Implemented in the current worktree
+## Implemented before retirement
 
 - Added `apps/desktop-slint` with a Slint shell and workspace membership.
 - Added a shared `iptv_core::portal_settings::PortalSettings` type with plain JSON loading, Secret Service keyring-reference lookup, private atomic file writes, keyring-backed saving, and provider `Config` conversion.
@@ -30,7 +30,7 @@ This record reflects the current repository state. The Slint package is an early
 - Player views expose Retry, which reissues the last valid channel/movie/episode selection through the normal shared playback path.
 - Slint playback controls now include −10/+30 second seek, playback rate steps from 0.5× to 2×, Fit/Stretch/Fill aspect selection, and audio/subtitle track selectors with subtitle-off support. Seek and skip retain the selected rate; aspect choice is stored as a profile preference. Interactive validation is still pending.
 - Home loads profile-scoped Resume and Continue Series results from the shared watch-state service, sorts by recency, and shows cached server artwork, episode context, resume progress and a Resume action. Episode rows resolve through the shared core episode selection; the Slint player restores saved VOD/episode positions after GStreamer reports the stream ready. Artwork details remain available from a selected-title preview.
-- Favorites refreshes the active portal's live and VOD favorites alongside local profile bookmarks. Watch History combines recent VOD/episode history and the separately tracked live history. See [desktop favorites behavior](DESKTOP.md#slint-migration-build).
+- Favorites refreshes the active portal's live and VOD favorites alongside local profile bookmarks. Watch History combines recent VOD/episode history and the separately tracked live history.
 - Profiles lists, creates, renames and deletes inactive profiles within the selected portal account. Since consolidated M7.1, profile switching reuses the portal connection; the selected stable ID and compatibility name are saved for startup.
 - Collections lists the active profile's collections, opens a collection by stable ID, supports creating one, adding catalog items to the open collection, removing members, and reordering through the shared library API; creation rejects blank names and is profile-scoped.
 - Downloads/Recordings opens the existing persistent transfer manager once, scopes queue listing/actions to the connected account, enqueues movie downloads/live recordings from catalog rows and episode/series downloads from series details, supports stop/retry and confirmation before removal, and shuts the manager down before the portal worker.
@@ -130,7 +130,7 @@ Status: consolidated M7.1 implementation is present in production code. These ch
 - Validate lazy catalog artwork loading and eviction while scrolling large catalogs; Home, poster grid and selected-title preview now show cached server artwork.
 - Complete player parity: embedded subtitles. Manually verify CPU fallback activation, Escape dismissal/fullscreen behavior, track selection, live/VOD, speed/aspect controls, auto-next playback and rendered frames on X11 and Wayland.
 - Expose remaining language, sorting, window and diagnostics preferences; verify keyboard/focus behavior, large catalogs, offline operation, existing databases and keyring entries.
-- Complete the dependency/license review, Debian and Arch setup documentation, and manual verification checklist required by [the implementation plan](M7-IMPLEMENTATION.md).
+- Complete the dependency/license review, Debian and Arch setup documentation, and manual verification checklist from the M7 implementation plan at the commit cited above.
 - Keep GTK available until parity and user verification are complete; no cutover has occurred.
 
 ## Portal configuration parity (M7.1)

@@ -42,4 +42,4 @@ The `portal_favorites` cache tracks live channel IDs and VOD title IDs in separa
 
 ## Saved desktop portal settings
 
-Slint retains the active connection in `portal.json` and inactive saved credentials under `saved-portals/` in the existing private application data directory. These files are not a database migration. They use the existing Secret Service marker or owner-only JSON fallback; previously keyring-protected credentials require keyring protection when archived. The optional `profile_id` is resolved within the account and falls back to the saved profile name for old settings. Removing a saved portal removes credentials only; existing account-keyed SQLite rows and transfer files remain. GTK reads the active settings but does not maintain Slint's inactive archive.
+GTK stores the active portal in `portal.json` beside `library.sqlite`. See [GTK setup](DESKTOP.md#build-and-run) for credential storage and the desktop data directory.

@@ -1,5 +1,7 @@
 # Requirements
-Initial targets: terminal and desktop; Android TV and phone later. Keep all protocol and library logic UI-independent. Preserve existing live/VOD/series browsing, favorites, playback and downloads.
+
+Qualify Android TV before the new desktop client. Retain the Python terminal and GTK reference clients, keep protocol and library logic UI-independent, and preserve existing live/VOD/series browsing, favorites, playback and downloads. See the [implementation plan](ANDROID-TV-FIRST-IMPLEMENTATION.md) for device gates and shared UI scope.
+
 - Live TV, VOD and Series each have a virtual Everything category, deduplicated and respecting exclusions.
 - Category exclusions apply to browsing, search, filters and derived views; never erase history or cached content.
 - Quick filter updates the current view as edited, locally, without a request per keystroke. Retain global search separately. Indicate incomplete catalog coverage.
@@ -10,4 +12,5 @@ Initial targets: terminal and desktop; Android TV and phone later. Keep all prot
 - Local profiles share a portal account and catalog but own history, resume, exclusions, local favorites, preferences and named custom collections. Collections do not mutate portal favorites.
 - Desktop embeds video with controls, fullscreen, tracks and channel/episode sidebar. Terminal uses mpv IPC.
 - Future: web subtitle discovery, cached external subtitles, language/offset settings; player-native rendering.
-Acceptance: verify behaviors in shared core tests and both frontends; no UI-dependent provider code.
+
+Verify shared behavior in core and protocol tests, preserve reference-client coverage, and qualify the production clients against the [platform acceptance gates](ANDROID-TV-FIRST-IMPLEMENTATION.md#11-milestones-and-acceptance-gates).
