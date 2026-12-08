@@ -201,6 +201,10 @@ impl Library {
         let Some(e)=status.next_unwatched() else{return Ok(None);};
         self.episode_item(profile,series,e).map(Some)
     }
+    /// Resolve a canonical episode parent to a visible series catalog selection.
+    pub fn series_catalog_id(&self, profile: i64, series: &str) -> Result<Option<String>> {
+        self.db.query_row(&format!("SELECT m.id FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 AND m.kind='series' AND (m.id=?2 OR {SERIES_ID}=?2) AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)) ORDER BY (m.id=?2) DESC,m.id LIMIT 1"), params![profile,series], |r| r.get(0)).optional()
+    }
     fn series_visible(&self,profile:i64,series:&str)->Result<bool>{
         self.db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 AND {SERIES_ROW} AND (m.id=?2 OR {SERIES_ID}=?2) AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)))"),params![profile,series],|r|r.get(0))
 
