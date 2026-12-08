@@ -134,7 +134,10 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
                     "handshake" => json!({"token":"handshake-token","random":"fixture"}),
                     "get_profile" => json!({"token":"profile-token"}),
                     "get_categories" => json!([{"id":"4","title":"Movies"}]),
+                    "get_ordered_list" if query.contains_key("movie_id") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"8","is_file":true,"cmd":"/media/file_8.mpg"}]}),
                     "get_ordered_list" => json!({"total_items":1,"max_page_items":1,"data":[{"id":"7","name":"Movie"}]}),
+                    "get_movie_details" => json!({"name":"Movie","plot":"Fixture description","cmd":"secret"}),
+                    "create_link" => json!({"cmd":"ffmpeg https://media.invalid/movie?token=fixture"}),
                     _ => panic!("unexpected fixture operation"),
                 };
                 Json(json!({"js":js}))
@@ -152,7 +155,90 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     }
     assert_eq!(request(&router, "GET", "/api/v1/catalog?kind=movie", Some(B), None).await.1["items"][0]["title"], "Movie");
     assert_eq!(request(&router, "GET", "/api/v1/catalog?kind=movie", Some(C), None).await.1["items"], json!([]));
-    assert_eq!(*trace.lock().unwrap(), ["handshake", "get_profile", "get_categories", "get_ordered_list"]);
+    let (status, details) = request(&router, "GET", "/api/v1/details?kind=movie&id=7", Some(A), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(details["details"].as_str().unwrap().contains("Fixture description"));
+    assert!(!details.to_string().contains("secret"));
+    assert_eq!(request(&router,"GET","/api/v1/search?q=Movie",Some(A),None).await.1["items"][0]["id"], "7");
+    assert_eq!(request(&router,"PUT","/api/v1/favorites",Some(A),Some(json!({"kind":"movie","id":"7","value":true}))).await.0, StatusCode::OK);
+    assert_eq!(request(&router,"GET","/api/v1/favorites",Some(B),None).await.1,json!([]));
+    let (status, session) = request(&router,"POST","/api/v1/playback",Some(A),Some(json!({"kind":"movie","id":"7"}))).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(session["url"],"https://media.invalid/movie?token=fixture");
+    let path=format!("/api/v1/playback/{}",session["id"].as_i64().unwrap());
+    let progress=json!({"position":45,"duration":100,"played":40});
+    assert_eq!(request(&router,"PUT",&path,Some(B),Some(progress.clone())).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(request(&router,"PUT",&path,Some(C),Some(progress.clone())).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(request(&router,"POST","/api/v1/playback",Some(A),Some(json!({"kind":"movie","id":"7"}))).await.0,StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(request(&router,"PUT",&path,Some(A),Some(progress)).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"DELETE",&path,Some(A),None).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"DELETE",&path,Some(A),None).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(request(&router,"GET","/api/v1/watch?kind=movie&id=7",Some(A),None).await.1["position"],45);
+    assert_eq!(request(&router,"GET","/api/v1/watch?kind=movie&id=7",Some(B),None).await.1["position"],0);
+    assert_eq!(request(&router,"GET","/api/v1/history",Some(A),None).await.1[0]["item"]["id"],"7");
+    let (status, resumed)=request(&router,"POST","/api/v1/playback",Some(A),Some(json!({"kind":"movie","id":"7"}))).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(resumed["resume"],45);
+    let path=format!("/api/v1/playback/{}",resumed["id"].as_i64().unwrap());
+    assert_eq!(request(&router,"DELETE",&path,Some(A),None).await.0,StatusCode::OK);
+    assert_eq!(*trace.lock().unwrap(), ["handshake", "get_profile", "get_categories", "get_ordered_list",
+        "get_movie_details","get_ordered_list","create_link","get_ordered_list","create_link"]);
+    app.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn websocket_filters_account_and_profile_and_reconnects() {
+    use tokio::{io::{AsyncReadExt,AsyncWriteExt},net::TcpStream,time::{timeout,Duration}};
+    async fn open(addr: std::net::SocketAddr,token:&str,origin:bool)->(TcpStream,String){
+        let mut stream=TcpStream::connect(addr).await.unwrap();
+        let origin_header=if origin {"Origin: https://untrusted.invalid\r\n"}else{""};
+        let req=format!("GET /api/v1/events HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{origin_header}\r\n");
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut header=Vec::new();
+        while !header.ends_with(b"\r\n\r\n"){
+            header.push(timeout(Duration::from_secs(5),stream.read_u8()).await.unwrap().unwrap());
+            assert!(header.len()<8192);
+        }
+        (stream,String::from_utf8(header).unwrap())
+    }
+    async fn event(stream:&mut TcpStream)->Value{
+        timeout(Duration::from_secs(5),async{
+            let op=stream.read_u8().await.unwrap();
+            assert_eq!(op,0x81);
+            let len=stream.read_u8().await.unwrap();
+            assert_eq!(len&0x80,0);
+            let len=if len==126{stream.read_u16().await.unwrap() as usize}else{len as usize};
+            assert!(len<4096);
+            let mut bytes=vec![0;len];
+            stream.read_exact(&mut bytes).await.unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        }).await.unwrap()
+    }
+    let fixture=Fixture::new();
+    let app=App::new(fixture.config("http://127.0.0.1:9")).unwrap();
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr=listener.local_addr().unwrap();
+    let router=api::router(app.clone());
+    let server=tokio::spawn(async move {axum::serve(listener,router).await.unwrap()});
+    assert!(open(addr,A,true).await.1.starts_with("HTTP/1.1 403"));
+    assert!(open(addr,"invalid",false).await.1.starts_with("HTTP/1.1 401"));
+    let (mut a,head)=open(addr,A,false).await;
+    assert!(head.starts_with("HTTP/1.1 101"));
+    let (mut b,head)=open(addr,B,false).await;
+    assert!(head.starts_with("HTTP/1.1 101"));
+    let profile=app.authenticate(A).unwrap().profile;
+    app.events.publish("two".into(),None,"other_account");
+    app.events.publish("one".into(),Some(profile),"watch");
+    app.events.publish("one".into(),None,"catalog");
+    assert_eq!(event(&mut a).await["topic"],"watch");
+    assert_eq!(event(&mut a).await["topic"],"catalog");
+    assert_eq!(event(&mut b).await["topic"],"catalog");
+    drop(a);
+    let (mut a,head)=open(addr,A,false).await;
+    assert!(head.starts_with("HTTP/1.1 101"));
+    app.events.publish("one".into(),Some(profile),"watch");
+    assert_eq!(event(&mut a).await["topic"],"watch");
     app.stop().await;
     server.abort();
 }

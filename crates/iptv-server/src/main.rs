@@ -27,6 +27,7 @@ async fn run() -> Result<(), String> {
             shutdown_signal().await;
             shutdown.send_replace(true);
         }).await;
+    app.shutdown.send_replace(true);
     let _ = reaper.await;
     app.stop().await;
     result.map_err(|_| "HTTP server failed".into())

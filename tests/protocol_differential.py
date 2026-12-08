@@ -55,6 +55,29 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps({"js": {"token": "profile-token"}})
         elif action == "get_categories":
             body = json.dumps({"js": [{"id": "4", "title": "Movies"}, {"id": "5", "title": "TV Series"}]})
+        elif action == "get_ordered_list":
+            if params.get("episode_id", "0") == "201":
+                rows = [{"id":"333","is_file":1,"cmd":"/media/file_333.mpg"}]
+                total, size = 1, 1
+            elif params.get("season_id", "0") == "102":
+                rows = [{"id":"201","episode_id":"201","series_number":7,"name":"Episode 7"}]
+                total, size = 1, 1
+            elif params.get("movie_id", "0") == "2":
+                rows = [{"id":"102","season_id":"102","season_number":2,"name":"Season 2"}]
+                total, size = 1, 1
+            else:
+                rows = ([{"id":"7","name":"Movie"},{"id":"2","name":"Series","is_series":1}]
+                        if params["p"] == "1" else [{"id":"9","name":"Movie 2"}])
+                total, size = 3, 2
+            body = json.dumps({"js":{"data":rows,"total_items":total,"max_page_items":size}})
+        elif action == "get_movie_details":
+            body = json.dumps({"js":{"name":"Movie","description":"Fixture plot"}})
+        elif action == "get_short_epg":
+            body = json.dumps({"js":[{"name":"News"}]})
+        elif action == "create_link":
+            body = json.dumps({"js":{"cmd":"ffmpeg https://media.invalid/episode?token=x%2By&e=123"}})
+        elif action in ("del_link","set_not_ended"):
+            body = json.dumps({"js":True})
         elif action == "get_all_channels":
             body = json.dumps({"js": {"data": [{"id": "1", "name": "News", "tv_genre_id": "1"}]}})
         elif action in ("get_types_list", "get_fav_ids", "get_active_recordings"):
@@ -120,6 +143,18 @@ class Differential(unittest.TestCase):
                     portal.initialize()
                     portal.poll_events()
                 self.assertEqual([x["category_id"] for x in portal.get_vod_categories()], ["4"])
+                rows1, _ = portal.get_vod_page("4",1)
+                rows2, _ = portal.get_vod_page("4",2)
+                self.assertEqual([str(x["id"]) for x in rows1 + rows2], ["7","9"])
+                self.assertEqual(portal.get_movie_details("7")["name"],"Movie")
+                self.assertEqual(portal.get_seasons("2")[0]["season_id"],"102")
+                self.assertEqual(portal.get_episodes("2","102")[0]["episode_id"],"201")
+                if mode == "mag520":
+                    self.assertEqual(len(portal.short_epg("1")),1)
+                    link = portal.resolve_playback({"item_type":"episode","movie_id":"2",
+                        "season_id":"102","episode_id":"201","episode_number":7})
+                    self.assertEqual(link.url,"https://media.invalid/episode?token=x%2By&e=123")
+                    portal.finish_playback(link,41)
             python_trace = server.trace[:]
             server.trace.clear()
             subprocess.run([BINARY, url, mode], check=True, timeout=60)

@@ -33,4 +33,17 @@ async fn main() {
     let rows = portal.categories(Kind::Movie).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["id"], "4");
+    let rows = portal.catalog_rows(Kind::Movie,"4").await.unwrap();
+    assert_eq!(rows.iter().map(|v|v["id"].as_str().unwrap()).collect::<Vec<_>>(),["7","9"]);
+    assert_eq!(portal.movie_details("7").await.unwrap()["name"],"Movie");
+    let seasons=portal.series_entries("2",None).await.unwrap();
+    assert_eq!(seasons[0].id,"102");
+    let episodes=portal.series_entries("2",Some("102")).await.unwrap();
+    assert_eq!(episodes[0].id,"201");
+    if mag {
+        assert_eq!(portal.short_epg("1").await.unwrap().as_array().unwrap().len(),1);
+        let link=portal.resolve_video("2",Some("102"),Some("201"),Some("7")).await.unwrap();
+        assert_eq!(link.url.as_str(),"https://media.invalid/episode?token=x%2By&e=123");
+        portal.finish_playback(&link,Some(41)).await.unwrap();
+    }
 }
