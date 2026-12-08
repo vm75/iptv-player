@@ -18,7 +18,7 @@ The client and build require no database migration. For an eventual server migra
 
 The shared React app ports the approved components and CSS. Its presentation state includes per-entry catalog filters, focus identity and scroll offsets. `DataAdapter` supplies a catalog snapshot and resolves playback descriptors. The [proposed HTTP and WebSocket contract](ANDROID-TV-FIRST-IMPLEMENTATION.md#api-contract-initial-proposal) remains the draft for the server integration. Fixture preferences and playback progress are stored in the WebView profile.
 
-The Kotlin host loads bundled assets from a trusted WebView origin and forwards commands through an origin-scoped message listener. A playback generation identifies commands and state updates. Media3 handles decoding, audio focus, tracks and cue rendering. A native SurfaceView sits beneath the transparent video region. React measures its viewport and clipping in CSS pixels and sends the effective scale and position to Kotlin. Fullscreen uses the same session and changes its layout. The TV bundles Liberation Sans to match the approved mockup’s Linux browser fallback. React owns the playback controls and uses snapshots with playback state, seekability, position, duration and available tracks. [Implementation contracts](../apps/web-ui/src/contracts.ts)
+The Kotlin host loads bundled assets from a trusted WebView origin and forwards commands through an origin-scoped message listener. A playback generation identifies commands and state updates. Media3 initializes on the first playback request and handles decoding, audio focus, tracks and cue rendering. If the WebView renderer exits, the host releases the current playback session and offers Retry to reopen the app. A native SurfaceView sits beneath the transparent video region. React measures its viewport and clipping in CSS pixels and sends the effective scale and position to Kotlin. Fullscreen uses the same session and changes its layout. The TV bundles Liberation Sans to match the approved mockup’s Linux browser fallback. React owns the playback controls and uses snapshots with playback state, seekability, position, duration and available tracks. [Implementation contracts](../apps/web-ui/src/contracts.ts)
 
 ## Re-run checks
 
@@ -48,10 +48,12 @@ SponsorBlock exposes both video-ID lookup and hash-prefix lookup. That capabilit
 
 ## Built artifact and automated checks
 
-- Debug APK `org.stalker.tv` 0.1.0, SHA-256 `7eb30820228ecf2040a00faccb1630eb90e6506eb2def6e85e6e8f6e08b24e56`. Gradle assembled and linted the APK with no lint errors. Lint reported dependency/version and resource advisories. Android SDK checks verified signing, alignment and the Leanback launcher entry.
-- The shared UI passed all eight original Playwright tests and ten additional tests covering the frozen management visuals, focus and Back, the bridge's playback commands and stale-event handling, and owned-media segment logic.
-- FFprobe verified the 1080p AVC and 4K Main 10 HEVC fixture streams and English and Spanish AAC tracks. The public HLS master playlist responded over HTTPS.
+- Debug APK `org.stalker.tv` 0.1.0, SHA-256 `251b7af8767c592eb020d1135697c02c02e786058b0910537f52da7e8748ef26`. Gradle assembled and linted the APK with no lint errors. Lint reported dependency/version and resource advisories. Android SDK checks verified signing, alignment and the Leanback launcher entry.
+- Chromium loaded the UI assets extracted from the APK at the Android asset URL and opened Live TV with directional input. The shared UI passed all eight original Playwright tests and ten additional tests covering the frozen management visuals, focus and Back, the bridge's playback commands and stale-event handling, and owned-media segment logic.
+- FFmpeg decoded the packaged progressive, MPEG-TS and HLS fixtures. FFprobe verified the 1080p AVC and 4K Main 10 HEVC fixture streams and English and Spanish AAC tracks. The public HLS master playlist responded over HTTPS.
 
 ## A1 acceptance status
+
+The Android 16 x86-64 TV emulator installed the APK. Its software WebView renderer crashed before Home appeared. The host now releases the playback session after a renderer exit and offers a native Retry action that creates a fresh WebView. [Android renderer recovery](https://developer.android.com/develop/ui/views/layout/webapps/handle-termination)
 
 The [Chromecast acceptance checklist](ANDROID-TV.md#chromecast-acceptance-checklist) is pending a connected Chromecast and physical remote. Browser automation exercises the React side of the bridge and cannot establish hardware video composition, D-pad latency, decoder performance, or TV keyboard behavior. Server and desktop milestones remain gated on the Chromecast results.

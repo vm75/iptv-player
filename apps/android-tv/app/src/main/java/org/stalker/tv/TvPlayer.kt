@@ -28,10 +28,19 @@ import kotlin.math.roundToInt
 
 @UnstableApi
 internal class TvPlayer(activity: Activity, private val video: PlayerView, private val root: FrameLayout) {
-    private val player = ExoPlayer.Builder(activity)
-        .setAudioAttributes(AudioAttributes.DEFAULT, true)
-        .setHandleAudioBecomingNoisy(true)
-        .build()
+    private val engine = lazy(LazyThreadSafetyMode.NONE) {
+        ExoPlayer.Builder(activity)
+            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .also { instance ->
+                video.player = instance
+                instance.addListener(object : Player.Listener {
+                    override fun onEvents(player: Player, events: Player.Events) { publish() }
+                })
+            }
+    }
+    private val player by engine
     private val handler = Handler(Looper.getMainLooper())
     private var generation = 0L
     private var reply: JavaScriptReplyProxy? = null
@@ -51,12 +60,8 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
     }
 
     init {
-        video.player = player
         video.descendantFocusability = FrameLayout.FOCUS_BLOCK_DESCENDANTS
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyBounds() }
-        player.addListener(object : Player.Listener {
-            override fun onEvents(player: Player, events: Player.Events) { publish() }
-        })
     }
 
     fun receive(raw: String?, channel: JavaScriptReplyProxy) {
@@ -81,8 +86,10 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
 
     private fun load(media: JSONObject) {
         active = false
-        player.stop()
-        player.clearMediaItems()
+        if (engine.isInitialized()) {
+            player.stop()
+            player.clearMediaItems()
+        }
         bounds = null
         applyBounds()
         active = true
@@ -105,9 +112,14 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
         player.setPlaybackSpeed(1f)
         aspect = "fit"
         video.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        video.subtitleView?.setBottomPaddingFraction(.12f)
         player.setMediaItem(item.build(), media.optLong("resumeMs").coerceAtLeast(0))
         player.prepare()
         setPlaying(true)
+        if (resumed) {
+            handler.removeCallbacks(tick)
+            handler.postDelayed(tick, 500)
+        }
         publish()
     }
 
@@ -153,8 +165,10 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
                     else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                 }
             }
-            // Keep the current surface until React sends the new fullscreen bounds.
-            "setFullscreen" -> Unit
+            // Leave room for the controls while the same surface receives its new bounds.
+            "setFullscreen" -> video.subtitleView?.setBottomPaddingFraction(
+                if (command.getBoolean("value")) .25f else .12f
+            )
             "setVideoBounds" -> {
                 bounds = command.optJSONObject("bounds")
                 applyBounds()
@@ -245,14 +259,16 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
 
     fun foreground() {
         resumed = true
-        if (active) player.playWhenReady = resumePlayback
-        handler.removeCallbacks(tick)
-        handler.post(tick)
+        if (active) {
+            player.playWhenReady = resumePlayback
+            handler.removeCallbacks(tick)
+            handler.post(tick)
+        }
     }
 
     fun background() {
         resumed = false
-        player.pause()
+        if (engine.isInitialized()) player.pause()
         handler.removeCallbacks(tick)
     }
 
@@ -303,6 +319,8 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
         resumePlayback = false
         bounds = null
         applyBounds()
+        handler.removeCallbacks(tick)
+        if (!engine.isInitialized()) return
         player.stop()
         player.clearMediaItems()
         root.keepScreenOn = false
@@ -320,8 +338,10 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
     fun close() {
         reply = null
         handler.removeCallbacksAndMessages(null)
-        video.player = null
-        player.release()
+        if (engine.isInitialized()) {
+            video.player = null
+            player.release()
+        }
     }
 
     private companion object {

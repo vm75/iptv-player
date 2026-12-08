@@ -4,15 +4,20 @@ import android.annotation.SuppressLint
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.media3.common.util.UnstableApi
@@ -29,7 +34,7 @@ private const val PAGE = "$ORIGIN/assets/ui/index.html"
 
 @UnstableApi
 class TvActivity : ComponentActivity() {
-    private lateinit var web: WebView
+    private var web: WebView? = null
     private lateinit var player: TvPlayer
     private var handlingBack = false
 
@@ -41,7 +46,7 @@ class TvActivity : ComponentActivity() {
         hideBars()
 
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            setContentView(android.widget.TextView(this).apply {
+            setContentView(TextView(this).apply {
                 setText(R.string.webview_update_required)
                 textSize = 24f
             })
@@ -60,7 +65,7 @@ class TvActivity : ComponentActivity() {
             })
             .build()
 
-        web = RemoteWebView(this).apply {
+        val view = RemoteWebView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -84,31 +89,74 @@ class TvActivity : ComponentActivity() {
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                     player.resetPage()
                 }
+
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    if (web === view) {
+                        player.resetPage()
+                        destroyWebView()
+                        showRendererError(root)
+                    }
+                    return true
+                }
             }
         }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) WebViewCompat.addWebMessageListener(web, "stalkerTv", setOf(ORIGIN)) { _, message, source, mainFrame, reply ->
-            if (mainFrame && source.host == DOMAIN && source.scheme == "https" && message.type == WebMessageCompat.TYPE_STRING) {
-                player.receive(message.data, reply)
+        web = view
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(view, "stalkerTv", setOf(ORIGIN)) { sender, message, source, mainFrame, reply ->
+                if (sender === web && mainFrame && source.host == DOMAIN && source.scheme == "https" &&
+                    message.type == WebMessageCompat.TYPE_STRING
+                ) {
+                    player.receive(message.data, reply)
+                }
             }
         }
-        root.addView(web, FrameLayout.LayoutParams(-1, -1))
-        web.requestFocus()
-        web.loadUrl(PAGE)
+        root.addView(view, FrameLayout.LayoutParams(-1, -1))
+        view.requestFocus()
+        view.loadUrl(PAGE)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = goBack()
         })
     }
 
+    private fun showRendererError(root: FrameLayout) {
+        val retry = Button(this).apply {
+            setText(R.string.retry)
+            setOnClickListener { recreate() }
+        }
+        val message = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            addView(TextView(this@TvActivity).apply {
+                setText(R.string.webview_stopped)
+                textSize = 22f
+            })
+            addView(retry)
+        }
+        root.addView(message, FrameLayout.LayoutParams(-1, -1))
+        retry.requestFocus()
+    }
+
+    private fun destroyWebView() {
+        val view = web ?: return
+        web = null
+        handlingBack = false
+        (view.parent as? FrameLayout)?.removeView(view)
+        view.destroy()
+    }
+
     private fun goBack() {
-        if (!::web.isInitialized) {
+        val view = web
+        if (view == null) {
             finish()
             return
         }
         if (handlingBack) return
         handlingBack = true
-        web.evaluateJavascript("window.stalkerBack ? window.stalkerBack() : false") { handled ->
-            handlingBack = false
-            if (handled != "true") finish()
+        view.evaluateJavascript("window.stalkerBack ? window.stalkerBack() : false") { handled ->
+            if (web === view) {
+                handlingBack = false
+                if (handled != "true") finish()
+            }
         }
     }
 
@@ -133,22 +181,19 @@ class TvActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (::web.isInitialized) web.onResume()
+        web?.onResume()
         if (::player.isInitialized) player.foreground()
     }
 
     override fun onPause() {
         if (::player.isInitialized) player.background()
-        if (::web.isInitialized) web.onPause()
+        web?.onPause()
         super.onPause()
     }
 
     override fun onDestroy() {
         if (::player.isInitialized) player.close()
-        if (::web.isInitialized) {
-            (web.parent as? FrameLayout)?.removeView(web)
-            web.destroy()
-        }
+        destroyWebView()
         super.onDestroy()
     }
 }
