@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { PlaybackRequest, PlayerAdapter, PlayerState, VideoBounds } from './contracts';
 import { data } from './data';
+import type { PlaybackSource } from './server-playback';
+import type { MediaDescriptor } from './contracts';
 
 declare global {
   interface Window {
@@ -42,10 +44,11 @@ let nextGeneration = 0;
 
 export function useNativePlayback(
   mode: PlaybackRequest['mode'], itemId: string, frame: RefObject<HTMLElement | null>,
-  fullscreen: boolean, resumeMs = 0, onState?: (state: PlayerState) => void,
+  fullscreen: boolean, resumeMs = 0, onState?: (state: PlayerState) => void, source?: PlaybackSource,
 ) {
   const adapter = mode === 'youtube-player' ? undefined : nativePlayer;
   const [state, setState] = useState(initial);
+  const [attempt, setAttempt] = useState(0);
   const session = useRef(0);
   const sync = useRef<() => void>(() => {});
   const callbacks = useRef({ onState, resumeMs });
@@ -56,9 +59,11 @@ export function useNativePlayback(
     const generation = ++nextGeneration;
     const abort = new AbortController();
     setState(initial);
+    let opened: MediaDescriptor | undefined;
     const unsubscribe = adapter.subscribe((id, value) => {
       if (id !== generation || abort.signal.aborted) return;
       setState(value);
+      if (opened) source?.sample(opened, value);
       callbacks.current.onState?.(value);
     });
     let raf = 0;
@@ -75,13 +80,15 @@ export function useNativePlayback(
       });
     }
 
-    void data.resolvePlayback({ mode, itemId }, abort.signal).then(media => {
-      if (!media || abort.signal.aborted) return;
+    void (source ? source.open(abort.signal) : data.resolvePlayback({ mode, itemId }, abort.signal)).then(media => {
+      if (!media) return;
+      if (abort.signal.aborted) { void source?.close(media).catch(() => {}); return; }
+      opened = media;
       session.current = generation;
-      adapter.send(generation, { type: 'load', media: { ...media, resumeMs: callbacks.current.resumeMs } });
+      adapter.send(generation, { type: 'load', media: { ...media, resumeMs: media.resumeMs ?? callbacks.current.resumeMs } });
       update();
     }).catch(() => {
-      if (!abort.signal.aborted) setState({ ...initial, status: 'error', error: 'Unable to open the playback fixture.' });
+      if (!abort.signal.aborted) setState({ ...initial, status: 'error', error: 'Unable to open the stream. Check the connection and retry.' });
     });
 
     const observer = new ResizeObserver(update);
@@ -100,12 +107,13 @@ export function useNativePlayback(
       window.visualViewport?.removeEventListener('resize', update);
       window.visualViewport?.removeEventListener('scroll', update);
       unsubscribe();
+      if (opened) void source?.close(opened).catch(() => {});
       if (session.current === generation) {
         adapter.send(generation, { type: 'dispose' });
         session.current = 0;
       }
     };
-  }, [adapter, mode, itemId, frame]);
+  }, [adapter, mode, itemId, frame, source, attempt]);
 
   useLayoutEffect(() => {
     if (!adapter || !session.current) return;
@@ -116,7 +124,8 @@ export function useNativePlayback(
   return adapter ? {
     state,
     send(command: Parameters<PlayerAdapter['send']>[1]) {
-      if (session.current) adapter.send(session.current, command);
+      if (command.type === 'retry' && (source || !session.current)) setAttempt(value => value + 1);
+      else if (session.current) adapter.send(session.current, command);
     },
   } : undefined;
 }
