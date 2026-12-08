@@ -25,6 +25,7 @@ jobs:
           node-version: '22'
       - name: Install fixture and reference font tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-liberation
+      - uses: android-actions/setup-android@v3
       - name: Install Android platform
         run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
       - name: Install UI dependencies
