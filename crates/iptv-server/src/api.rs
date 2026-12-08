@@ -254,10 +254,17 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
         Some("next") => PersonalView::ContinueSeries,
         _ => return Err(Error::invalid()),
     };
-    let rows = app.store.run(move |db| db.personal_items(grant.profile, view, 50))
-        .await.map_err(|_| Error::internal())?;
-    Ok(Json(json!(rows.into_iter().map(|r| json!({"item": entry(r.entry),
-        "episode": r.episode, "last_played": r.last_played})).collect::<Vec<_>>())))
+    let rows = app.store.run(move |db| {
+        db.personal_items(grant.profile, view, 50)?.into_iter().map(|r| {
+            let catalog_id = match &r.episode {
+                Some(e) => db.series_catalog_id(grant.profile, &e.0)?,
+                None => None,
+            };
+            Ok(json!({"item": entry(r.entry), "episode": r.episode,
+                "catalog_id": catalog_id, "last_played": r.last_played}))
+        }).collect::<rusqlite::Result<Vec<_>>>()
+    }).await.map_err(|_| Error::internal())?;
+    Ok(Json(json!(rows)))
 }
 
 async fn events(State(app): State<Shared>, headers: HeaderMap, ws: WebSocketUpgrade) -> Result<Response> {
