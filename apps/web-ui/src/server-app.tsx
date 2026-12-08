@@ -110,6 +110,7 @@ function Connected({ bridge, grant, chooseGrant }: { bridge: NativeServerBridge;
   const [notice, setNotice] = useState('');
   const retry = useCallback(() => setRevision(value => value + 1), []);
   const stack = useRef<{ route: Route; entry: number; focus: ReturnType<typeof captureFocus> }[]>([]);
+  const preserveFocus = useRef(false);
   const restore = useRef<ReturnType<typeof captureFocus> | undefined>(undefined);
   const [profileOpen, setProfileOpen] = useState(false);
   const profileButton = useRef<HTMLButtonElement>(null);
@@ -139,6 +140,7 @@ function Connected({ bridge, grant, chooseGrant }: { bridge: NativeServerBridge;
   const go = useCallback((next: Route, replace = false) => {
     if (!replace) { stack.current.push({ route, entry, focus: captureFocus() }); setEntry(++nextEntry); }
     restore.current = undefined;
+    preserveFocus.current = replace;
     setRoute(next);
   }, [route, entry]);
   const back = useCallback(() => {
@@ -149,6 +151,7 @@ function Connected({ bridge, grant, chooseGrant }: { bridge: NativeServerBridge;
     return false;
   }, [route]);
   useLayoutEffect(() => {
+    if (preserveFocus.current) { preserveFocus.current = false; return; }
     const snapshot = restore.current;
     restore.current = undefined;
     restoreFocus(snapshot);
@@ -223,15 +226,16 @@ function ItemCard({ item, open, favorite }: { item: ServerItem; open: () => void
   return <Card item={media(item)} open={open} active={item.favorite} favorite={favorite} />;
 }
 
-function ServerHome({ api, revision, retry, open, play }: Actions) {
+function ServerHome({ api, revision, retry, open, play, notice }: Actions) {
   const result = useLoad('home', revision, async () => Promise.all([api.history('live'), api.history('resume'), api.history('next')]));
   const titles = ['Recently Opened Channels', 'Continue Watching', 'Watch Next'];
   return <div className="home"><Heading title="Home" /><Status result={result} retry={retry} />
     {titles.map((title, index) => <Shelf key={title} title={title}>{result.value?.[index]?.length
       ? result.value[index].map(row => <ItemCard key={itemKey(row.item.kind, row.item.id)} item={row.item} open={() => {
           if (row.item.kind === 'episode' && row.episode) {
-            const [id, season, episode] = row.episode;
-            play(row.item, { kind: 'series', id, season, episode }, row.item.title);
+            const [, season, episode] = row.episode;
+            if (!row.catalog_id) { notice('Series is not available in the visible catalog'); return; }
+            play(row.item, { kind: 'series', id: row.catalog_id, season, episode }, row.item.title);
           } else if (index === 1 && row.item.kind === 'movie') play(row.item);
           else open(row.item);
         }} />)
@@ -340,9 +344,9 @@ function ServerList({ api, revision, retry, open, play, favorite, page }: Action
   const rows = result.value?.filter(row => type === 'All' || names[row.item.kind] === type) ?? [];
   return <div className="list-page"><Heading title={page} />{page === 'Search' && <Filter label="Search all media..." value={text} change={setText} />}
     <Tabs options={kinds} value={type} change={setType} /><Status result={result} retry={retry} />
-    <div className="rows">{rows.map(({ item, episode }) => <Row key={itemKey(item.kind, item.id)} title={item.title} detail={media(item).meta || names[item.kind]}
+    <div className="rows">{rows.map(({ item, episode, catalog_id }) => <Row key={itemKey(item.kind, item.id)} title={item.title} detail={media(item).meta || names[item.kind]}
       open={() => {
-        if (item.kind === 'episode' && episode) play(item, { kind: 'series', id: episode[0], season: episode[1], episode: episode[2] }, item.title);
+        if (item.kind === 'episode' && episode && catalog_id) play(item, { kind: 'series', id: catalog_id, season: episode[1], episode: episode[2] }, item.title);
         else open(item);
       }} trailing={item.kind !== 'episode' && <Favorite title={item.title} active={item.favorite} action={() => favorite(item)} />} />)}</div>
     {!rows.length && !result.loading && <Empty>{page === 'Search' && !query ? 'Enter a title to search' : 'No matches found'}</Empty>}</div>;
