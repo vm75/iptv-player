@@ -47,6 +47,13 @@ test('D-pad scrolls a Home shelf and Back restores the exact card and horizontal
   const focused = shelf.locator('button:focus');
   const card = await focused.getAttribute('data-focus-id');
   expect(card).toBeTruthy();
+  // Directional focus starts a smooth scroll. Compare the settled position,
+  // not an intermediate animation frame sampled before the route captures it.
+  await expect.poll(() => rail.evaluate(async node => {
+    const left = node.scrollLeft;
+    await new Promise(resolve => setTimeout(resolve, 100));
+    return node.scrollLeft === left;
+  })).toBe(true);
   const scrollLeft = await rail.evaluate(node => node.scrollLeft);
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Live TV', exact: true })).toBeVisible();
