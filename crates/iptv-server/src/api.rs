@@ -26,11 +26,18 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/watch", get(watch).put(mark))
         .route("/api/v1/history", get(history))
         .route("/api/v1/events", get(events))
+        .route("/api/v1/details", get(crate::media::details))
+        .route("/api/v1/epg", get(crate::media::epg))
+        .route("/api/v1/series", get(crate::media::series).post(crate::media::sync_series))
+        .route("/api/v1/search", get(crate::media::search))
+        .route("/api/v1/favorites", get(crate::media::favorites).put(crate::media::favorite))
+        .route("/api/v1/playback", post(crate::sessions::start))
+        .route("/api/v1/playback/{id}", axum::routing::put(crate::sessions::checkpoint).delete(crate::sessions::stop))
         .with_state(app)
 }
 
-struct Error(StatusCode, &'static str, &'static str, bool);
-type Result<T> = std::result::Result<T, Error>;
+pub(crate) struct Error(StatusCode, &'static str, &'static str, bool);
+pub(crate) type Result<T> = std::result::Result<T, Error>;
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
@@ -39,16 +46,16 @@ impl IntoResponse for Error {
 }
 
 impl Error {
-    fn unauthorized() -> Self { Self(StatusCode::UNAUTHORIZED, "unauthorized", "Valid client token required", false) }
-    fn forbidden() -> Self { Self(StatusCode::FORBIDDEN, "forbidden", "Scope is not authorized", false) }
-    fn invalid() -> Self { Self(StatusCode::BAD_REQUEST, "invalid_request", "Invalid request", false) }
-    fn internal() -> Self { Self(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Library operation failed", true) }
-    fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "portal_busy", "Portal operation in progress", true) }
-    fn portal() -> Self { Self(StatusCode::BAD_GATEWAY, "portal_error", "Portal operation failed", true) }
-    fn missing() -> Self { Self(StatusCode::NOT_FOUND, "not_found", "Item not found in this profile", false) }
+    pub(crate) fn unauthorized() -> Self { Self(StatusCode::UNAUTHORIZED, "unauthorized", "Valid client token required", false) }
+    pub(crate) fn forbidden() -> Self { Self(StatusCode::FORBIDDEN, "forbidden", "Scope is not authorized", false) }
+    pub(crate) fn invalid() -> Self { Self(StatusCode::BAD_REQUEST, "invalid_request", "Invalid request", false) }
+    pub(crate) fn internal() -> Self { Self(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Library operation failed", true) }
+    pub(crate) fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "portal_busy", "Portal operation in progress", true) }
+    pub(crate) fn portal() -> Self { Self(StatusCode::BAD_GATEWAY, "portal_error", "Portal operation failed", true) }
+    pub(crate) fn missing() -> Self { Self(StatusCode::NOT_FOUND, "not_found", "Item not found in this profile", false) }
 }
 
-fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
+pub(crate) fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
     let all_values = headers.get_all(header::AUTHORIZATION);
     let mut values = all_values.iter();
     let token = values.next().and_then(|v| v.to_str().ok())
@@ -63,7 +70,7 @@ fn scoped(app: &Shared, headers: &HeaderMap, id: &str) -> Result<Grant> {
     Ok(grant)
 }
 
-fn kind(value: &str) -> Result<Kind> {
+pub(crate) fn kind(value: &str) -> Result<Kind> {
     match value {
         "live" => Ok(Kind::Live),
         "movie" => Ok(Kind::Movie),
@@ -72,12 +79,12 @@ fn kind(value: &str) -> Result<Kind> {
     }
 }
 
-fn identifier(value: &str) -> bool {
+pub(crate) fn identifier(value: &str) -> bool {
     !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
 }
 
 // The raw provider JSON may contain commands, credentials or signed URLs.
-fn entry(row: Entry) -> Value {
+pub(crate) fn entry(row: Entry) -> Value {
     json!({"id": row.item.id, "kind": row.item.kind, "parent": row.item.parent,
         "title": row.item.title, "added": row.item.added, "favorite": row.favorite,
         "watched": row.watched, "position": row.position})
@@ -91,7 +98,7 @@ async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
 async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     auth(&app, &headers)?;
     Ok(Json(json!({"api": 1, "cached_catalog": true, "catalog_refresh": true,
-        "watch_mark": true, "events": true, "playback_sessions": false})))
+        "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true})))
 }
 
 async fn portals(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {

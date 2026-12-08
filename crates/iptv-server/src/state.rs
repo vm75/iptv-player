@@ -49,6 +49,7 @@ pub struct App {
     pub store: Store,
     pub portals: HashMap<String, Arc<Portal>>,
     grants: Vec<Grant>,
+    pub sessions: crate::sessions::Sessions,
     pub events: Events,
     pub shutdown: watch::Sender<bool>,
 }
@@ -112,7 +113,8 @@ impl App {
         let portals = accounts.into_iter().map(|(id, (key, label, config))|
             (id, Arc::new(Portal::new(key, label, config, store.clone())))).collect();
         let (shutdown, _) = watch::channel(false);
-        Ok(Arc::new(Self { store, portals, grants, events: Events::new(), shutdown }))
+        let sessions = grants.iter().map(|grant| (grant.client.clone(), tokio::sync::Mutex::new(None))).collect();
+        Ok(Arc::new(Self { store, portals, grants, sessions, events: Events::new(), shutdown }))
     }
 
     pub fn authenticate(&self, token: &str) -> Option<Grant> {
@@ -133,6 +135,7 @@ impl App {
 
     pub async fn stop(&self) {
         self.shutdown.send_replace(true);
+        crate::sessions::close_all(self).await;
         for portal in self.portals.values() { portal.shutdown().await; }
         self.store.flush();
     }

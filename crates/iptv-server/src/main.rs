@@ -2,6 +2,8 @@ mod api;
 mod config;
 mod portals;
 mod state;
+mod media;
+mod sessions;
 
 #[tokio::main]
 async fn main() {
@@ -18,12 +20,14 @@ async fn run() -> Result<(), String> {
     let app = state::App::new(config)?;
     let listener = tokio::net::TcpListener::bind(address).await.map_err(|_| "Cannot bind listener")?;
     let shutdown = app.shutdown.clone();
+    let reaper = tokio::spawn(sessions::reap(app.clone()));
     eprintln!("iptv-server ready");
     let result = axum::serve(listener, api::router(app.clone()))
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
             shutdown.send_replace(true);
         }).await;
+    let _ = reaper.await;
     app.stop().await;
     result.map_err(|_| "HTTP server failed".into())
 }
