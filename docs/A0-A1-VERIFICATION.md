@@ -57,3 +57,32 @@ SponsorBlock exposes both video-ID lookup and hash-prefix lookup. That capabilit
 The Android 16 x86-64 TV emulator installed both APK builds. The first software WebView renderer crashed before Home appeared. The recovery build installed with direct SwiftShader, and its screen remained blank during the startup check while the emulator logged an invalid color buffer. Native playback and surface composition tests remain pending. The host now releases the playback session after a renderer exit and offers a native Retry action that creates a fresh WebView. [Android renderer recovery](https://developer.android.com/develop/ui/views/layout/webapps/handle-termination)
 
 The [Chromecast acceptance checklist](ANDROID-TV.md#chromecast-acceptance-checklist) is pending a connected Chromecast and physical remote. Browser automation exercises the React side of the bridge and cannot establish hardware video composition, D-pad latency, decoder performance, or TV keyboard behavior. Server and desktop milestones remain gated on the Chromecast results.
+
+## WIP follow-up (base `e04b7e4`)
+
+The source review found that Back from fullscreen left focus on whichever control was last used, rather than on the fullscreen opener. The follow-up remembers the exact opener for both live and on-demand playback, including the on-demand header and footer buttons. It preserves the existing Media3 session. The native keyboard request is posted after the DOM key event and is ignored for a destroyed or unfocused WebView. Browser regression assertions cover repeat suppression, retained text focus, fullscreen bounds, return to embedded bounds and focus after using another control. These changes have not been executed or built in the follow-up environment; earlier test counts and APK hash above describe the historical build, not this revision.
+
+### Emulator rendering investigation
+
+The existing evidence (renderer crash, then invalid color buffer and a blank screen with SwiftShader) is consistent with a graphics/compositor problem but does not establish its cause. Packaged assets loading in Chromium does not prove Android WebView rendering works. No rendering mode or Media3 surface type was changed without device evidence. The host now logs the WebView provider/version, bundled page completion and renderer exit details to distinguish navigation from renderer failure.
+
+On an Android SDK-equipped host, cold boot the same TV AVD separately with `-gpu host` (when available) and `-gpu swiftshader`; if supported, repeat with `-feature -Vulkan`. Compare against a fresh TV AVD with a supported, updated WebView. Do not use `-wipe-data` on a device with needed fixture state. See [Android Emulator troubleshooting](https://developer.android.com/studio/run/emulator-troubleshooting).
+
+```sh
+emulator -version
+emulator -list-avds
+# In separate runs, replace TV_AVD with the AVD name:
+emulator -avd TV_AVD -no-snapshot -gpu host
+# or: emulator -avd TV_AVD -no-snapshot -gpu swiftshader
+adb shell dumpsys webviewupdate
+adb logcat -c
+adb shell am force-stop org.stalker.tv
+adb shell am start -n org.stalker.tv/.TvActivity
+adb shell input keyevent KEYCODE_DPAD_RIGHT
+adb exec-out screencap -p > tv-startup.png
+adb logcat -d -v threadtime > tv-startup.log
+```
+
+Inspect the `StalkerTv`, Chromium, SurfaceFlinger and graphics messages alongside the screenshot. If page completion is logged but pixels are missing, compare an opaque WebView-only reproduction against the existing transparent WebView and native surface on the same AVD before changing production composition. If no page completion is logged, inspect asset requests and renderer startup first. Only after Home renders, run the playback and remote checklist. Do not treat a screenshot of Chromium outside Android as a native pass.
+
+**Pending:** fresh shared UI/reference Playwright runs, Gradle assemble/lint, signed APK, emulator rendering and native Media3 playback, overlays, track selection, keyboard dismissal/Back, and the entire physical Chromecast checklist. The follow-up environment lacked the Android SDK, emulator, repository checkout/network access and installed JS dependencies. A0 baseline remains recorded; A1 remains open and A2/desktop remain blocked.

@@ -63,6 +63,9 @@ test('Back dismisses a dialog and restores the catalog and its filter', async ({
   await filter.focus();
   await page.keyboard.press('Enter');
   expect(await commands(page)).toContainEqual({ type: 'showKeyboard' });
+  await filter.dispatchEvent('keydown', { key: 'Enter', repeat: true });
+  expect((await commands(page)).filter(command => command.type === 'showKeyboard')).toHaveLength(1);
+  await expect(filter).toBeFocused();
   await filter.fill('dune');
   const manage = page.getByRole('button', { name: 'Manage Movies categories' });
   await manage.focus();
@@ -133,6 +136,7 @@ test('native playback drives seeking, tracks, segment undo, fullscreen and sessi
   await expect(page.getByRole('button', { name: 'Playback settings' })).toBeFocused();
   await back(page);
   await expect(page.locator('.tv-fullscreen')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Fullscreen', exact: true }).first()).toBeFocused();
   await back(page);
   await expect.poll(() => commands(page)).toContainEqual({ generation, type: 'dispose' });
   await expect(page.getByRole('heading', { name: 'Oppenheimer', exact: true }).first()).toBeVisible();
@@ -150,10 +154,17 @@ test('live fullscreen hides the guide and Back restores the same playback sessio
   await expect(page.locator('.live-page h1')).toBeHidden();
   await expect(page.locator('.sidebar')).toBeHidden();
   await expect(page.locator('.live-video')).toBeVisible();
+  await expect.poll(() => commands(page)).toContainEqual(expect.objectContaining({
+    type: 'setVideoBounds', bounds: expect.objectContaining({ x: 0, y: 0, width: 1440, height: 810 }),
+  }));
+  await page.getByRole('button', { name: 'Mute', exact: true }).focus();
   expect(await back(page)).toBe(true);
   await expect(page.getByRole('heading', { name: 'Live TV', exact: true })).toBeVisible();
   await expect(page.locator('.sidebar')).toBeVisible();
   await expect(fullscreen).toBeFocused();
+  await expect.poll(async () => (await commands(page)).filter(command => command.type === 'setVideoBounds').at(-1)).toMatchObject({
+    bounds: { height: 285 },
+  });
   expect((await commands(page)).filter(command => ['load', 'stop', 'dispose'].includes(command.type))).toHaveLength(1);
 });
 
