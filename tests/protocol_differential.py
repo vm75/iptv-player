@@ -72,15 +72,28 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps({"js":{"data":rows,"total_items":total,"max_page_items":size}})
         elif action == "get_movie_details":
             body = json.dumps({"js":{"name":"Movie","description":"Fixture plot"}})
+        elif action == "get_genres":
+            body = json.dumps({"js":[{"id":"1","title":"News"}]})
+        elif action in ("get_main_info","get_payment_info","get_agreement_info","get_terms_info"):
+            body = json.dumps({"js":{}})
         elif action == "get_short_epg":
             body = json.dumps({"js":[{"name":"News"}]})
         elif action == "create_link":
-            body = json.dumps({"js":{"cmd":"ffmpeg https://media.invalid/episode?token=x%2By&e=123"}})
+            command = ("ffrt https://media.invalid/live" if params["type"] == "itv"
+                       else "ffmpeg https://media.invalid/episode?token=x%2By&e=123")
+            body = json.dumps({"js":{"cmd":command}})
+        elif action == "get_fav_ids":
+            body = json.dumps({"js":self.server.favorites})
+        elif action == "set_fav":
+            self.server.favorites = params["fav_ch"].split(",")
+            body = json.dumps({"js":True})
+        elif action == "set_last_id":
+            body = json.dumps({"js":True})
         elif action in ("del_link","set_not_ended"):
             body = json.dumps({"js":True})
         elif action == "get_all_channels":
             body = json.dumps({"js": {"data": [{"id": "1", "name": "News", "tv_genre_id": "1"}]}})
-        elif action in ("get_types_list", "get_fav_ids", "get_active_recordings"):
+        elif action in ("get_types_list", "get_active_recordings"):
             body = json.dumps({"js": []})
         elif action in ("get_localization", "get_preload_images", "get_epg_info",
                         "get_modules", "get_events", "get_all_fav_channels"):
@@ -127,7 +140,7 @@ def normalize(trace):
 class Differential(unittest.TestCase):
     def compare(self, mode):
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        server.mode, server.trace = mode, []
+        server.mode, server.trace, server.favorites = mode, [], ["22","9"]
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         url = f"http://127.0.0.1:{server.server_port}"
@@ -150,13 +163,18 @@ class Differential(unittest.TestCase):
                 self.assertEqual(portal.get_seasons("2")[0]["season_id"],"102")
                 self.assertEqual(portal.get_episodes("2","102")[0]["episode_id"],"201")
                 if mode == "mag520":
+                    self.assertEqual(portal.get_itv_categories()[0]["category_id"],"1")
+                    live = portal.resolve_playback({"item_type":"channel","channel_id":"1","cmd":"ffrt http:///ch/1"})
+                    self.assertEqual(live.url,"https://media.invalid/live")
                     self.assertEqual(len(portal.short_epg("1")),1)
                     link = portal.resolve_playback({"item_type":"episode","movie_id":"2",
                         "season_id":"102","episode_id":"201","episode_number":7})
                     self.assertEqual(link.url,"https://media.invalid/episode?token=x%2By&e=123")
                     portal.finish_playback(link,41)
+                self.assertEqual(portal.toggle_portal_favorite("7")[1], ["22","9","7"])
             python_trace = server.trace[:]
             server.trace.clear()
+            server.favorites = ["22","9"]
             subprocess.run([BINARY, url, mode], check=True, timeout=60)
             rust_trace = server.trace[:]
             self.assertEqual(normalize(python_trace), normalize(rust_trace))
@@ -164,8 +182,7 @@ class Differential(unittest.TestCase):
             # the normalized gate as complete byte-for-byte parity.
             differences = [i for i, (p, r) in enumerate(zip(python_trace, rust_trace))
                            if [k for k, _ in p[2]] != [k for k, _ in r[2]]]
-            if differences:
-                print(f"{mode}: query-key ordering differs at request indices {differences}")
+            self.assertEqual(differences, [], f"{mode}: query-key order differs")
         finally:
             server.shutdown()
             server.server_close()

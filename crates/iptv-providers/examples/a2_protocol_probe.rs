@@ -41,9 +41,13 @@ async fn main() {
     let episodes=portal.series_entries("2",Some("102")).await.unwrap();
     assert_eq!(episodes[0].id,"201");
     if mag {
+        assert_eq!(portal.categories(Kind::Live).await.unwrap()[0]["id"],"1");
+        let live=portal.resolve_channel("1","ffrt http:///ch/1").await.unwrap();
+        assert_eq!(live.url.as_str(),"https://media.invalid/live");
         assert_eq!(portal.short_epg("1").await.unwrap().as_array().unwrap().len(),1);
         let link=portal.resolve_video("2",Some("102"),Some("201"),Some("7")).await.unwrap();
         assert_eq!(link.url.as_str(),"https://media.invalid/episode?token=x%2By&e=123");
         portal.finish_playback(&link,Some(41)).await.unwrap();
     }
+    assert_eq!(portal.toggle_favorite(Kind::Live,"7").await.unwrap().len(),3);
 }

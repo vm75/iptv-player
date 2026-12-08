@@ -167,6 +167,7 @@ pub struct Stalker {
     authenticated: Option<Instant>,
     bootstrapped: bool,
     initialized: bool,
+    account_loaded: bool,
     channels: Option<Arc<Vec<Value>>>,
 }
 pub fn field(v: &Value, keys: &[&str]) -> Option<String> {
@@ -346,19 +347,37 @@ impl Stalker {
         }
         config.endpoint = endpoint;
         let client = Client::builder().timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_| Error::Transport)?;
-        Ok(Self { config, client, referer, entry, token: None, authenticated: None, bootstrapped: false, initialized: false, channels: None })
+        Ok(Self { config, client, referer, entry, token: None, authenticated: None, bootstrapped: false, initialized: false, account_loaded: false, channels: None })
     }
 
     pub fn endpoint(&self) -> &Url {
         &self.config.endpoint
     }
     async fn call(&self, module: &str, action: &str, mut params: Params, auth: bool, token_cookie: bool) -> Result<Value> {
-        if matches!(&self.config.device, Device::Mag520 { .. }) && module == "vod" && action == "get_ordered_list" {
+        // Keep the Python reference's query-key order for API operations.
+        let mut query = Vec::new();
+        let mag_vod = matches!(&self.config.device, Device::Mag520 { .. }) && module == "vod" && action == "get_ordered_list";
+        if mag_vod {
             for (key, value) in [("movie_id","0"),("season_id","0"),("episode_id","0"),("category","*"),("fav","0"),("sortby","added"),("hd","0"),("not_ended","0"),("p","1")] {
-                if !params.iter().any(|(k,_)| *k == key) { params.push((key,value.into())); }
+                let value = params.iter().position(|(k,_)| *k == key)
+                    .map(|index| params.remove(index).1).unwrap_or_else(||value.into());
+                query.push((key,value));
             }
         }
-        params.extend([("type", module.into()), ("action", action.into()), ("JsHttpRequest", "1-xml".into())]);
+        query.extend([("type", module.into()), ("action", action.into())]);
+        let js = ("JsHttpRequest", "1-xml".into());
+        if matches!(action,"set_fav"|"del_fav") {
+            query.push(js);
+            query.extend(params);
+        } else if !mag_vod && action == "get_ordered_list" {
+            let page = params.iter().position(|(key,_)| *key=="p").unwrap_or(params.len());
+            params.insert(page,js);
+            query.extend(params);
+        } else {
+            query.extend(params);
+            query.push(js);
+        }
+        let params = query;
         let c = &self.config;
         let timezone = match c.device {
             Device::Generic => utf8_percent_encode(&c.timezone, GENERIC_COOKIE_ESCAPE).to_string(),
@@ -595,6 +614,14 @@ impl Stalker {
             self.initialize().await?;
         }
         let v = if kind == Kind::Live { self.request("itv","get_genres",vec![]).await? } else { self.request("vod","get_categories",vec![]).await? };
+        // The reference MAG520 client performs the optional account reads
+        // once after the first successful live category request.
+        if kind == Kind::Live && matches!(self.config.device, Device::Mag520 { .. }) && !self.account_loaded {
+            for action in ["get_main_info", "get_payment_info", "get_agreement_info", "get_terms_info"] {
+                let _ = self.request("account_info",action,vec![]).await;
+            }
+            self.account_loaded = true;
+        }
         let rows = if let Some(a) = v.as_array() { a.clone() } else if let Some(o) = v.as_object() {
             if o.contains_key("id") || o.contains_key("category_id") { vec![v.clone()] }
             else if o.values().all(Value::is_object) { o.values().cloned().collect() }
@@ -771,7 +798,7 @@ impl Stalker {
         }
         if let (Some(video),Some(file),Some(pos))=(&link.video_id,&link.file_id,position) {
             if pos>0 && !link.series.is_empty() {
-                let progress = self.request("vod","set_not_ended",vec![("video_id",video.clone()),("file_id",file.clone()),("series",link.series.clone()),("end_time",pos.to_string())]).await.map(|_| ());
+                let progress = self.request("vod","set_not_ended",vec![("video_id",video.clone()),("series",link.series.clone()),("end_time",pos.to_string()),("file_id",file.clone())]).await.map(|_| ());
                 return release.and(progress);
             }
         }
@@ -833,11 +860,20 @@ impl Stalker {
         if !numeric_id(id) {
             return Err(Error::Configuration);
         }
-        let mut ids = self.favorite_ids(kind).await?;
+        // The replacement list must preserve the provider's existing channel order.
+        let (mut ids, mut live_order) = if kind == Kind::Live {
+            let raw = self.live_favorite_ids().await?;
+            let ids = favorite_ids(raw.clone())?;
+            let order = raw.as_array().ok_or(Error::Response("favorite IDs"))?.iter()
+                .filter_map(|value| value.as_str().map(str::to_owned).or_else(|| value.as_u64().map(|n|n.to_string())))
+                .collect::<Vec<_>>();
+            (ids, order)
+        } else { (self.favorite_ids(kind).await?, Vec::new()) };
         let adding = !ids.remove(id);
         if adding { ids.insert(id.into()); }
         let (module, action, params) = if kind == Kind::Live {
-            ("itv", "set_fav", vec![("fav_ch", ids.iter().cloned().collect::<Vec<_>>().join(","))])
+            if adding { live_order.push(id.into()); } else { live_order.retain(|value| value != id); }
+            ("itv", "set_fav", vec![("fav_ch", live_order.join(","))])
         } else {
             ("vod", if adding { "set_fav" } else { "del_fav" }, vec![("video_id", id.into())])
         };
