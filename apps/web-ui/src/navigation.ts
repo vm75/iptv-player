@@ -114,9 +114,9 @@ export function captureFocus(): FocusSnapshot {
 
 export function restoreFocus(snapshot?: FocusSnapshot) {
   const candidates = focusables(document);
-  const target = snapshot?.id ? candidates.find(element => identity(element) === snapshot.id &&
-      element.closest('[aria-label]:not(button):not(input)')?.getAttribute('aria-label') === snapshot.zone)
-    ?? candidates.at(snapshot.index) : undefined;
+  const exact = snapshot?.id ? candidates.find(element => identity(element) === snapshot.id &&
+      element.closest('[aria-label]:not(button):not(input)')?.getAttribute('aria-label') === snapshot.zone) : undefined;
+  const target = exact ?? (snapshot?.id ? candidates.at(snapshot.index) : undefined);
   const fallback = candidates.find(element => element.matches('.detail-hero .actions .selected, .playback-controls > button:first-child'))
     ?? candidates.find(element => element.matches('nav [aria-current="page"]')) ?? candidates[0];
   if (target || isTv) (target ?? fallback)?.focus({ preventScroll: true });
@@ -124,6 +124,7 @@ export function restoreFocus(snapshot?: FocusSnapshot) {
     const [left, top] = snapshot?.scroll[index] ?? [0, 0];
     node.scrollTo({ left, top, behavior: 'instant' });
   });
+  return !!exact;
 }
 
 export const ViewEntry = createContext(0);
