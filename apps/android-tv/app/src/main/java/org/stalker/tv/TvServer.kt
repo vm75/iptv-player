@@ -77,7 +77,7 @@ internal class TvServer(context: Context) {
         grants.keys().forEach { id ->
             val g = grants.getJSONObject(id)
             put(JSONObject().put("id", id).put("url", g.getString("url"))
-                .put("label", g.getString("label")))
+                .put("label", g.getString("label")).put("allowHttpMedia", g.optBoolean("allowHttpMedia")))
         }
     }
 
@@ -123,7 +123,7 @@ internal class TvServer(context: Context) {
                         require(label.isNotEmpty() && label.length <= 100 && token.matches(Regex("[0-9a-fA-F]{64}")))
                         val all = grants()
                         val key = java.util.UUID.randomUUID().toString()
-                        all.put(key, JSONObject().put("label", label).put("url", url).put("token", token))
+                        all.put(key, JSONObject().put("label", label).put("url", url).put("token", token).put("allowHttpMedia", command.optBoolean("allowHttpMedia")))
                         save(all)
                         publicGrants(all)
                     }
@@ -244,7 +244,7 @@ internal class TvServer(context: Context) {
     fun authorizedMedia(id: String, url: String, userAgent: String): Boolean {
         val lease = leases[id] ?: return false
         val target = url.toHttpUrlOrNull() ?: return false
-        return target.isHttps && target.username.isEmpty() && target.password.isEmpty() &&
+        return (target.isHttps || lease.grant.optBoolean("allowHttpMedia")) && target.username.isEmpty() && target.password.isEmpty() &&
             lease.media.getString("url") == url && lease.media.getString("user_agent") == userAgent
     }
 
