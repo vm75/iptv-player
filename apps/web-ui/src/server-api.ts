@@ -14,7 +14,7 @@ export type Selection = { kind: 'live' | 'movie'; id: string } | { kind: 'series
 export type Lease = { id: number; url: string; user_agent: string; resume: number; lease_seconds: number };
 export type Checkpoint = { position: number; duration: number; played: number; finished: boolean };
 export type ServerEvent = { topic: string; account?: string; profile?: number; revision?: number };
-export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number };
+export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 export interface Transport {
   request(method: Method, path: string, body?: object, idempotencyKey?: string): Promise<{ status: number; data: unknown }>;
