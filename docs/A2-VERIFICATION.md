@@ -103,6 +103,8 @@ uv sync --locked
 uv run --no-sync python -m unittest discover -s tests -q
 cargo build --locked -p iptv-providers --example a2_protocol_probe
 uv run --no-sync python tests/protocol_differential.py
+cargo build --locked -p iptv-server
+python3 tests/a2_server_integration.py
 ```
 
 The server suite covers account/profile isolation, cache restart, raw provider
@@ -111,9 +113,7 @@ checkpoint/resume/close, client ownership, and authenticated WebSocket
 delivery and reconnect. The differential suite runs both actual provider
 implementations against the same synthetic responses. Request sequence,
 method, path, decoded query fields and selected headers are compared;
-timestamps, random tokens and JSON formatting are normalized. Query key order
-differences are reported rather than hidden. Byte-identical request ordering,
-all optional provider operations and live portal compatibility are not proven.
+timestamps, random tokens and JSON formatting are normalized. Query key order is also checked in the covered operations. The standalone integration runs the manual smoke script against a real server process and synthetic Generic and MAG520 portals, including media reads and MAG520 signed-link cleanup. Byte-identical HTTP encoding, all optional provider operations and live portal compatibility are not proven.
 
 ## Manual acceptance on an authorized portal
 

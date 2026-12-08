@@ -29,3 +29,7 @@ jobs:
         run: |
           cargo build --locked -p iptv-providers --example a2_protocol_probe
           uv run --no-sync python tests/protocol_differential.py
+      - name: Standalone server integration
+        run: |
+          cargo build --locked -p iptv-server
+          python3 tests/a2_server_integration.py
