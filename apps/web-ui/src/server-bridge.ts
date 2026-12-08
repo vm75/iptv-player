@@ -1,0 +1,66 @@
+import type { Method, ServerEvent, Transport } from './server-api';
+
+type Bridge = { postMessage(message: string): void; onmessage?: (event: MessageEvent<string>) => void };
+declare global { interface Window { stalkerServer?: Bridge } }
+export type SavedGrant = { id: string; label: string; url: string };
+
+type Reply = { requestId?: string; value?: unknown; error?: string; event?: ServerEvent };
+type Pending = { resolve: (value: unknown) => void; reject: (reason: Error) => void; timer: number };
+
+export class NativeServerBridge {
+  private sequence = 0;
+  private pending = new Map<string, Pending>();
+  private listeners = new Set<(event: ServerEvent) => void>();
+  constructor(private bridge: Bridge) {
+    bridge.onmessage = event => {
+      let reply: Reply;
+      try { reply = JSON.parse(event.data); } catch { return; }
+      if (reply.event) {
+        for (const listener of this.listeners) listener(reply.event);
+      } else if (reply.requestId) {
+        const pending = this.pending.get(reply.requestId);
+        if (!pending) return;
+        this.pending.delete(reply.requestId);
+        window.clearTimeout(pending.timer);
+        if (reply.error) pending.reject(new Error(reply.error));
+        else pending.resolve(reply.value);
+      }
+    };
+  }
+
+  private call<T>(message: object): Promise<T> {
+    const requestId = String(++this.sequence);
+    return new Promise<T>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        this.pending.delete(requestId);
+        reject(new Error('Server request timed out'));
+      }, 120_000);
+      this.pending.set(requestId, { resolve: value => resolve(value as T), reject, timer });
+      try { this.bridge.postMessage(JSON.stringify({ ...message, requestId })); }
+      catch {
+        this.pending.delete(requestId);
+        window.clearTimeout(timer);
+        reject(new Error('Server bridge unavailable'));
+      }
+    });
+  }
+
+  list() { return this.call<SavedGrant[]>({ type: 'list' }); }
+  save(label: string, url: string, token: string) {
+    return this.call<SavedGrant[]>({ type: 'save', label, url, token });
+  }
+  remove(grantId: string) { return this.call<SavedGrant[]>({ type: 'remove', grantId }); }
+  transport(grantId: string): Transport {
+    return {
+      request: (method: Method, path: string, body?: object, idempotencyKey?: string) =>
+        this.call({ type: 'request', grantId, method, path, body, idempotencyKey }),
+    };
+  }
+  connectEvents(grantId: string) { return this.call<object>({ type: 'events', grantId }); }
+  disconnectEvents() { return this.call<object>({ type: 'disconnect' }); }
+  subscribe(listener: (event: ServerEvent) => void) {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+}
+export const nativeServer = window.stalkerServer ? new NativeServerBridge(window.stalkerServer) : undefined;
