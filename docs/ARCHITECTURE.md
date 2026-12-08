@@ -1,7 +1,7 @@
 # Architecture
 The Rust workspace contains provider adapters, application services, SQLite storage, and a GTK/GStreamer desktop reference. GTK uses the shared Rust services in a single process through typed commands and events. The Python terminal reference has its own Stalker transport.
 
-The [Android TV-first implementation plan](ANDROID-TV-FIRST-IMPLEMENTATION.md) defines the future Rust server and shared UI, with Android TV qualification before desktop integration.
+The [Android TV-first implementation plan](ANDROID-TV-FIRST-IMPLEMENTATION.md) defines the server and client sequence. The fixture Android TV client uses the shared React UI through a typed playback adapter. See the [A0/A1 record](A0-A1-VERIFICATION.md#implementation) for the WebView, Media3 and data boundaries.
 
 Provider adapters: Stalker generic and STBEmu MAG520 request profiles, eventually Xtream and M3U/XMLTV. Compose device identity and compatibility behavior instead of inheritance. Keep provider IDs scoped by account and kind; episodes may require parent IDs. Resolve playback on demand with required media headers, cookies and lifecycle context; never persist ephemeral URLs as identity.
 Application services: catalog/sync, watch, profiles, collections/favorites, metadata, playback, downloads, subtitles. SQLite is the query source; refresh in bounded cancellable batches, preserve old data during partial failure, publish changes after committed transactions.

@@ -1,0 +1,152 @@
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import type { PlaybackRequest, PlayerAdapter, PlayerState, VideoBounds } from './contracts';
+import { data } from './data';
+
+declare global {
+  interface Window {
+    stalkerTv?: {
+      postMessage(message: string): void;
+      onmessage?: (event: MessageEvent<string>) => void;
+    };
+    stalkerBack?: () => boolean;
+  }
+}
+
+const bridge = window.stalkerTv;
+export const isTv = !!bridge;
+if (isTv) document.querySelector('meta[name="viewport"]')?.setAttribute('content', 'width=1440');
+
+export const nativePlayer: PlayerAdapter | undefined = bridge && {
+  send(generation, command) {
+    bridge.postMessage(JSON.stringify({ generation, ...command }));
+  },
+  subscribe(listener) {
+    const receive = (event: MessageEvent<string>) => {
+      const { generation, state } = JSON.parse(event.data) as { generation: number; state: PlayerState };
+      listener(generation, state);
+    };
+    bridge.onmessage = receive;
+    return () => { if (bridge.onmessage === receive) bridge.onmessage = undefined; };
+  },
+};
+
+const initial: PlayerState = {
+  status: 'loading', positionMs: 0, durationMs: 0, seekable: false, playWhenReady: true,
+  bufferedMs: 0, muted: false, rate: 1, aspect: 'fit', audio: [], subtitles: [],
+};
+let nextGeneration = 0;
+
+export function useNativePlayback(
+  mode: PlaybackRequest['mode'], itemId: string, frame: RefObject<HTMLElement | null>,
+  fullscreen: boolean, resumeMs = 0, onState?: (state: PlayerState) => void,
+) {
+  const adapter = mode === 'youtube-player' ? undefined : nativePlayer;
+  const [state, setState] = useState(initial);
+  const session = useRef(0);
+  const sync = useRef<() => void>(() => {});
+  const callbacks = useRef({ onState, resumeMs });
+  callbacks.current = { onState, resumeMs };
+
+  useEffect(() => {
+    if (!adapter) return;
+    const generation = ++nextGeneration;
+    const abort = new AbortController();
+    setState(initial);
+    const unsubscribe = adapter.subscribe((id, value) => {
+      if (id !== generation || abort.signal.aborted) return;
+      setState(value);
+      callbacks.current.onState?.(value);
+    });
+    let raf = 0;
+    let last = '';
+    function update() {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (!frame.current || abort.signal.aborted || !adapter) return;
+        const bounds = measure(frame.current);
+        const signature = JSON.stringify(bounds);
+        if (signature === last) return;
+        last = signature;
+        adapter.send(generation, { type: 'setVideoBounds', bounds });
+      });
+    }
+
+    void data.resolvePlayback({ mode, itemId }, abort.signal).then(media => {
+      if (!media || abort.signal.aborted) return;
+      session.current = generation;
+      adapter.send(generation, { type: 'load', media: { ...media, resumeMs: callbacks.current.resumeMs } });
+      update();
+    }).catch(() => {
+      if (!abort.signal.aborted) setState({ ...initial, status: 'error', error: 'Unable to open the playback fixture.' });
+    });
+
+    const observer = new ResizeObserver(update);
+    if (frame.current) observer.observe(frame.current);
+    document.addEventListener('scroll', update, { capture: true, passive: true });
+    window.addEventListener('resize', update);
+    window.visualViewport?.addEventListener('resize', update);
+    window.visualViewport?.addEventListener('scroll', update);
+    sync.current = () => { last = ''; update(); };
+    return () => {
+      abort.abort();
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+      document.removeEventListener('scroll', update, true);
+      window.removeEventListener('resize', update);
+      window.visualViewport?.removeEventListener('resize', update);
+      window.visualViewport?.removeEventListener('scroll', update);
+      unsubscribe();
+      if (session.current === generation) {
+        adapter.send(generation, { type: 'dispose' });
+        session.current = 0;
+      }
+    };
+  }, [adapter, mode, itemId, frame]);
+
+  useLayoutEffect(() => {
+    if (!adapter || !session.current) return;
+    adapter.send(session.current, { type: 'setFullscreen', value: fullscreen });
+    sync.current();
+  }, [adapter, fullscreen]);
+
+  return adapter ? {
+    state,
+    send(command: Parameters<PlayerAdapter['send']>[1]) {
+      if (session.current) adapter.send(session.current, command);
+    },
+  } : undefined;
+}
+
+function measure(element: HTMLElement): VideoBounds | null {
+  const rect = element.getBoundingClientRect();
+  const viewport = window.visualViewport;
+  const offsetX = viewport?.offsetLeft ?? 0;
+  const offsetY = viewport?.offsetTop ?? 0;
+  let left = Math.max(rect.left, offsetX);
+  let top = Math.max(rect.top, offsetY);
+  let right = Math.min(rect.right, offsetX + (viewport?.width ?? window.innerWidth));
+  let bottom = Math.min(rect.bottom, offsetY + (viewport?.height ?? window.innerHeight));
+  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+    if (element.classList.contains('tv-fullscreen')) break;
+    const style = getComputedStyle(parent);
+    const clipsX = style.overflowX !== 'visible';
+    const clipsY = style.overflowY !== 'visible';
+    if (!clipsX && !clipsY) continue;
+    const clip = parent.getBoundingClientRect();
+    if (clipsX) {
+      left = Math.max(left, clip.left + parent.clientLeft);
+      right = Math.min(right, clip.left + parent.clientLeft + parent.clientWidth);
+    }
+    if (clipsY) {
+      top = Math.max(top, clip.top + parent.clientTop);
+      bottom = Math.min(bottom, clip.top + parent.clientTop + parent.clientHeight);
+    }
+    if (parent.classList.contains('tv-fullscreen')) break;
+  }
+  if (right <= left || bottom <= top) return null;
+  return {
+    x: rect.left - offsetX, y: rect.top - offsetY, width: rect.width, height: rect.height,
+    clipX: left - offsetX, clipY: top - offsetY, clipWidth: right - left, clipHeight: bottom - top,
+    pixelRatio: window.devicePixelRatio * (viewport?.scale ?? 1),
+  };
+}

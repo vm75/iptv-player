@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Stalker TV</string>
+    <string name="webview_update_required">Update Android System WebView to run Stalker TV.</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#0f1218</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

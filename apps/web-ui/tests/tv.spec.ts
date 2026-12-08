@@ -1,0 +1,159 @@
+import { expect, test, type Page } from '@playwright/test';
+import type { PlayerCommand, PlayerState } from '../src/contracts';
+
+type Command = PlayerCommand & { generation: number };
+declare global {
+  interface Window {
+    tvTest: {
+      commands: Command[];
+      emit: (generation: number, patch: Partial<PlayerState>) => void;
+    };
+  }
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    window.stalkerTv = {
+      postMessage(message) { window.tvTest.commands.push(JSON.parse(message)); },
+    };
+    window.tvTest = {
+      commands: [],
+      emit(generation, patch) {
+        const state: PlayerState = {
+          status: 'playing', positionMs: 5000, durationMs: 36000, bufferedMs: 16000,
+          playWhenReady: true, seekable: true, seekableRange: { startMs: 0, endMs: 36000 },
+          muted: false, rate: 1, aspect: 'fit',
+          audio: [{ id: '0:0', label: 'English', selected: true }, { id: '1:0', label: 'Spanish', selected: false }],
+          subtitles: [{ id: '2:0', label: 'English', selected: false }],
+          ...patch,
+        };
+        window.stalkerTv?.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ generation, state }) }));
+      },
+    };
+  });
+});
+
+const back = (page: Page) => page.evaluate(() => window.stalkerBack?.());
+const commands = (page: Page) => page.evaluate(() => window.tvTest.commands);
+
+test('D-pad scrolls a Home shelf and Back restores the exact card and horizontal offset', async ({ page }) => {
+  await page.goto('/');
+  const shelf = page.getByRole('region', { name: 'Recently Opened Channels' });
+  await expect(page.getByRole('link', { name: 'Home', exact: true })).toBeFocused();
+  await shelf.locator('.card-link').first().focus();
+  for (let index = 0; index < 7; index++) await page.keyboard.press('ArrowRight');
+  const rail = shelf.locator('.rail');
+  await expect.poll(() => rail.evaluate(node => node.scrollLeft)).toBeGreaterThan(0);
+  const focused = shelf.locator('button:focus');
+  const card = await focused.getAttribute('data-focus-id');
+  expect(card).toBeTruthy();
+  const scrollLeft = await rail.evaluate(node => node.scrollLeft);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Live TV', exact: true })).toBeVisible();
+  await expect.poll(() => commands(page)).toContainEqual(expect.objectContaining({ type: 'load', media: expect.objectContaining({ id: card }) }));
+  expect(await back(page)).toBe(true);
+  await expect(shelf.locator(`[data-focus-id="${card}"]`)).toBeFocused();
+  expect(await rail.evaluate(node => node.scrollLeft)).toBe(scrollLeft);
+  expect(await back(page)).toBe(false);
+});
+
+test('Back dismisses a dialog and restores the catalog and its filter', async ({ page }) => {
+  await page.goto('/#movies');
+  const filter = page.getByRole('searchbox', { name: 'Filter movies' });
+  await filter.fill('dune');
+  const manage = page.getByRole('button', { name: 'Manage Movies categories' });
+  await manage.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('dialog').locator(':focus')).toHaveCount(1);
+  expect(await back(page)).toBe(true);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(manage).toBeFocused();
+  const card = page.getByRole('button', { name: /Dune: Part Two/ }).filter({ hasText: '2024' });
+  await card.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Dune: Part Two', exact: true }).first()).toBeVisible();
+  await back(page);
+  await expect(filter).toHaveValue('dune');
+  await expect(card).toBeFocused();
+});
+
+test('native playback drives seeking, tracks, segment undo, fullscreen and session release', async ({ page }) => {
+  await page.goto('/#movies/oppenheimer');
+  const play = page.getByRole('button', { name: 'Play', exact: true });
+  await expect(play).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => (await commands(page)).find(command => command.type === 'load')).toMatchObject({
+    media: { kind: 'progressive', url: 'asset:///media/sample.mp4' },
+  });
+  const generation = (await commands(page)).find(command => command.type === 'load')!.generation;
+  await page.evaluate(g => window.tvTest.emit(g, {}), generation);
+  await expect(page.getByRole('slider')).toHaveValue('5');
+  await page.evaluate(g => window.tvTest.emit(g - 1, { positionMs: 22000 }), generation);
+  await expect(page.getByRole('slider')).toHaveValue('5');
+
+  await page.getByRole('slider').focus();
+  await page.keyboard.press('ArrowRight');
+  await page.getByRole('button', { name: 'Forward 10 seconds' }).click();
+  await page.getByRole('button', { name: 'Mute', exact: true }).click();
+  await page.getByRole('button', { name: 'Fullscreen', exact: true }).first().click();
+  await expect.poll(() => commands(page)).toContainEqual(expect.objectContaining({
+    type: 'setVideoBounds', bounds: expect.objectContaining({ x: 0, y: 0, width: 1440, height: 810 }),
+  }));
+  await page.getByRole('button', { name: 'Playback settings' }).click();
+  await page.getByRole('combobox', { name: 'Audio track' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('combobox', { name: 'Subtitle track' })).toBeFocused();
+  await page.getByRole('combobox', { name: 'Audio track' }).selectOption({ label: 'Spanish' });
+  await page.getByRole('combobox', { name: 'Subtitle track' }).selectOption({ label: 'English' });
+  expect(await commands(page)).toEqual(expect.arrayContaining([
+    { generation, type: 'seekBy', value: 5000 },
+    { generation, type: 'seekBy', value: 10000 },
+    { generation, type: 'setMute', value: true },
+    { generation, type: 'setFullscreen', value: true },
+    { generation, type: 'selectAudioTrack', id: '1:0' },
+    { generation, type: 'selectSubtitleTrack', id: '2:0' },
+  ]));
+  await page.getByRole('button', { name: 'Skip test segment' }).click();
+  await page.evaluate(g => window.tvTest.emit(g, { positionMs: 8200 }), generation);
+  const undo = page.getByRole('button', { name: 'Undo segment skip' });
+  await expect(undo).toBeVisible();
+  await undo.click();
+  expect(await commands(page)).toEqual(expect.arrayContaining([
+    { generation, type: 'seekTo', value: 13000 },
+    { generation, type: 'seekTo', value: 8000 },
+  ]));
+
+  await back(page);
+  await expect(page.getByRole('combobox', { name: 'Audio track' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Playback settings' })).toBeFocused();
+  await back(page);
+  await expect(page.locator('.tv-fullscreen')).toHaveCount(0);
+  await back(page);
+  await expect.poll(() => commands(page)).toContainEqual({ generation, type: 'dispose' });
+  await expect(page.getByRole('heading', { name: 'Oppenheimer', exact: true }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: /^(Play|Resume)$/ })).toBeFocused();
+});
+
+test('live fixtures switch generations and recover through the error overlay', async ({ page }) => {
+  await page.goto('/#live/sky');
+  await expect.poll(async () => (await commands(page)).find(command => command.type === 'load')).toMatchObject({
+    media: { kind: 'hls', url: 'asset:///media/sample.m3u8' },
+  });
+  await page.locator('.channel-row button').filter({ hasText: 'BBC One HD' }).first().click();
+  await expect.poll(async () => (await commands(page)).filter(command => command.type === 'load').at(-1)).toMatchObject({
+    media: { kind: 'hls', url: expect.stringMatching(/^https:/) },
+  });
+  const loads = (await commands(page)).filter(command => command.type === 'load');
+  await page.evaluate(([old, current]) => {
+    window.tvTest.emit(old, { status: 'playing' });
+    window.tvTest.emit(current, { status: 'error', error: 'Network interrupted' });
+  }, loads.map(command => command.generation));
+  await expect(page.getByRole('alert')).toContainText('Network interrupted');
+  await page.getByRole('button', { name: 'Retry' }).click();
+  expect(await commands(page)).toContainEqual({ generation: loads[1].generation, type: 'retry' });
+  await page.goto('/?next#youtube-player/light');
+  await expect(page.getByText('YouTube playback is unavailable in this fixture build.')).toBeVisible();
+  expect(await commands(page)).toHaveLength(0);
+});

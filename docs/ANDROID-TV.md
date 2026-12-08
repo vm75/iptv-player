@@ -1,0 +1,53 @@
+# Android TV fixture client
+
+Stalker TV packages the shared React UI in Android WebView and plays test streams with Media3. Catalog, accounts, library scans, downloads, phone pairing and most Settings actions use local fixture state. The [Android TV-first plan](ANDROID-TV-FIRST-IMPLEMENTATION.md) defines the device gate for server and desktop work.
+
+## Build and install
+
+From the repository root, use JDK 17, Android SDK Platform 36, the SDK Platform Tools, Node.js 22.12+ and npm, and FFmpeg with `libx264` and `libx265`. Set `ANDROID_HOME` to the Android SDK directory. The checked-in wrapper can download Gradle and resolves the Android dependencies on the first build.
+
+```sh
+npm --prefix apps/web-ui ci
+apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:lintDebug
+```
+
+The installable debug APK is `apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`. The app targets Android TV and requires Android API 26 or later and an Android System WebView with AndroidX WebMessageListener support. Use the same debug signing key for in-place upgrades. A signature mismatch requires a matching build or a reinstall that erases the fixture state.
+
+On Chromecast with Google TV, enable developer options and debugging. With Wireless debugging, use the pairing address while the pairing code is showing and then the separate connection address displayed on the main debugging screen. Some versions expose network debugging directly on port 5555 and require approval on the TV.
+
+```sh
+adb pair TV_IP:PAIRING_PORT
+adb connect TV_IP:DEBUG_PORT
+adb devices -l
+adb -s TV_IP:DEBUG_PORT install -r apps/android-tv/app/build/outputs/apk/debug/app-debug.apk
+adb -s TV_IP:DEBUG_PORT shell am start -n org.stalker.tv/.TvActivity
+```
+
+Omit `adb pair` when using the device's direct network debugging mode, and use the serial reported by `adb devices -l` for `-s`. The app also appears as **Stalker TV** in the TV launcher.
+
+## Playback fixtures
+
+| Action | Media |
+| --- | --- |
+| Open Live TV or tune **Sky Sports Main Event HD** | Packaged HLS with six MPEG-TS segments, AVC 1080p/24 and AAC |
+| Tune **BBC One HD** | Public Shaka Player Angel One multi-track HLS, for network recovery |
+| Tune another channel | Packaged standalone AVC/AAC MPEG-TS, looped |
+| Play **Oppenheimer**, an episode, or a catch-up recording | Packaged 36-second AVC 1080p/24 MP4, distinct English and Spanish AAC tones and two WebVTT subtitle tracks |
+| Play **Dune: Part Two** | Packaged 4K SDR HEVC Main 10/24 MP4 with the same audio and subtitle fixture |
+| Enable **Skip test segment** in on-demand playback settings | Merge the overlapping synthetic intervals and skip from 0:08 to 0:13. **Undo segment skip** jumps back and permits that pass through the interval. |
+
+The local fixtures are generated from FFmpeg test patterns and tones. The BBC fixture uses a public Shaka demo input and an internet connection. [Shaka Player demo](https://shaka-player-demo.appspot.com/demo/)
+
+## Chromecast acceptance checklist
+
+Record the Chromecast model (HD or 4K), Android build, WebView version, display resolution and refresh rate, APK SHA-256, media fixture, and observed results. Use the physical remote and capture any failures with their focused control, key sequence, and screen. Record the owner's acceptance alongside the results.
+
+- [ ] **Launcher and visuals.** Launch from the TV launcher. Compare Home, Movies, details, Live TV/EPG, player overlays, dialogs and the four Settings sections with the [approved mockup](../mockup/README.md#validate) and [current management captures](../apps/web-ui/tests/reference/). Check text, clipping, focus outlines, spacing, and legibility at normal viewing distance.
+- [ ] **D-pad and scroll.** Step through every sidebar entry and all three Home shelves. Hold directions across the catalog and channel lists, including at both ends. Confirm one activation per center press, stable focus, independent shelf scrolling, and smooth movement at the device refresh rate. From a 120 fps or faster recording, measure at least 30 key-to-visible-focus intervals and report p95 against the plan's 100 ms target.
+- [ ] **Back and text entry.** Open a scrolled Home card and a filtered Movies item. Back restores the preceding screen, filter, focused card and scroll. Open category management and a profile editor. Enter text using the TV keyboard, dismiss the keyboard, and press Back again to close the dialog and restore its opener. Check the profile popover and all four Settings sections.
+- [ ] **Embedded and fullscreen.** Tune Sky and a standalone TS fixture. Check motion, audio, letterboxing, corners and cropping beside the channel list. Move up and down with the embedded preview visible. Enter fullscreen and use Back to restore the embedded layout without restarting playback. Switch channels rapidly and confirm the latest selection owns the surface and audio.
+- [ ] **On-demand playback.** Play Oppenheimer. Pause, resume, seek with both ten-second buttons and the timeline, change rate/aspect, switch between the two distinguishable audio tracks, and select each subtitle language and Off. Inspect overlays and captions in embedded and fullscreen layouts. Test the segment skip and undo on this fixture.
+- [ ] **Recovery and lifecycle.** Disconnect Wi-Fi during BBC playback, wait beyond the buffer, restore Wi-Fi and test automatic recovery or the Retry button. Test app background/foreground, sleep/wake, audio route changes, and Back to exit. Confirm no audio plays in the background and that completed or stopped sessions release playback.
+- [ ] **Codec and stability.** Verify AVC at 1080p and HEVC Main 10 at 4K on models that support it. Note decoder name and dropped frames where available, and watch for persistent judder, subtitle errors or audio drift. Run a longer session that includes repeated channel changes, fullscreen transitions and seeking.
+
+[Implementation and verification record](A0-A1-VERIFICATION.md)

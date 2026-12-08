@@ -1,6 +1,6 @@
 # Repository guide
 
-This project is a Stalker IPTV client. The Rust workspace contains a UI-independent backend and a GTK/GStreamer desktop prototype. The Python/Textual client remains runnable as a protocol and behavior reference. See the [Android TV-first implementation plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) for the next architecture.
+This project is a Stalker IPTV client with a [fixture-based Android TV app](docs/ANDROID-TV.md). The Rust workspace contains a UI-independent backend and a GTK/GStreamer desktop prototype. The Python/Textual client remains runnable as a protocol and behavior reference. See the [Android TV-first implementation plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) for the next architecture.
 
 ## Required engineering principles
 
@@ -15,6 +15,8 @@ This project is a Stalker IPTV client. The Rust workspace contains a UI-independ
 | `crates/iptv-providers/` | Stalker transport and request profiles |
 | `crates/iptv-library/` | SQLite schema, migrations, and library queries |
 | `crates/iptv-core/` | Shared application services and typed commands and events |
+| `apps/web-ui/` | Shared React UI, fixtures and client contracts |
+| `apps/android-tv/` | Kotlin TV host and Media3 playback |
 | `apps/desktop/` | GTK interface and GStreamer playback |
 | `mockup/` | Approved interactive UI baseline and Playwright visual and workflow tests |
 | `src/stalker_tui/` and `tests/` | Python/Textual client and its unit tests |
@@ -23,6 +25,7 @@ Start with targeted searches and read the docs relevant to the change. Keep prot
 
 ## Development and verification
 
+- Follow the [Android TV guide](docs/ANDROID-TV.md) to build the APK and the [verification record](docs/A0-A1-VERIFICATION.md#re-run-checks) to test the shared UI.
 - Run Rust backend tests with `cargo test --locked -p iptv-core -p iptv-library -p iptv-providers`.
 - Run `cargo test --locked --workspace` for desktop or cross-workspace changes. See the native prerequisites and launch instructions in [Desktop](docs/DESKTOP.md).
 - Run the Python client with `uv run stalker-tui`. With its environment synced, run the unit tests with `uv run --no-sync python -m unittest discover -s tests -q`.
@@ -40,6 +43,7 @@ For every change, check whether it affects documented behavior, commands, config
 | Component boundaries or data flow | [Architecture](docs/ARCHITECTURE.md) |
 | SQLite schema, migrations, or persistence behavior | [Database](docs/DATABASE.md) |
 | Stalker compatibility or provider behavior | [Protocol](docs/PROTOCOL.md) |
+| Android TV setup, behavior or device acceptance | [Android TV](docs/ANDROID-TV.md) and [A0/A1 verification](docs/A0-A1-VERIFICATION.md) |
 | Desktop setup or behavior | [Desktop](docs/DESKTOP.md) |
 | CI setup or test scopes | [CI](docs/CI.md) |
 | Product requirements, milestone status, or acceptance steps | [Requirements](docs/REQUIREMENTS.md), [Roadmap](docs/ROADMAP.md), or the relevant milestone verification document in `docs/` |

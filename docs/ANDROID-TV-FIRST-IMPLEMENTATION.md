@@ -1,6 +1,7 @@
 # Android TV-first implementation plan
 
-**Status:** Proposed implementation baseline, 2026-12-08  
+**Status:** A0 baseline and contracts recorded. A1 fixture client implemented, Chromecast acceptance pending. [Verification record](A0-A1-VERIFICATION.md)
+
 **Scope:** Rust server, shared production UI, Android TV first, desktop second.  
 **Precedence:** This plan defines the target sequencing in the [roadmap](ROADMAP.md). The [architecture overview](ARCHITECTURE.md) describes the current reference clients and backend. Existing requirements and verified behaviors remain in force unless explicitly changed.
 
@@ -199,13 +200,16 @@ References: [YouTube developer policies](https://developers.google.com/youtube/t
 Implement in the following order. Each milestone should be a small independently testable PR or series of PRs. No fixed dates until hardware and integration feasibility are known.
 
 ### A0 — Baseline and contracts
-- [ ] Record reference commit, mockup visual/workflow suite, Python and Rust test baseline.
-- [ ] Record architecture decisions, module boundaries, API draft, migration/backups and legacy preservation strategy.
-- [ ] Establish mock API fixtures and platform/player adapter types.
+- [x] Record reference commit, mockup visual/workflow suite, Python and Rust test baseline.
+- [x] Record architecture decisions, module boundaries, API draft, migration/backups and legacy preservation strategy.
+- [x] Establish mock API fixtures and platform/player adapter types.
 - **Exit:** reviewed design and test baseline; no loss of existing functionality.
 
 ### A1 — Android TV feasibility (first executable client)
-- [ ] Package the existing mock UI in a Kotlin TV Activity; TV launcher entry and proper remote navigation.
+
+See the [device checklist](ANDROID-TV.md#chromecast-acceptance-checklist) and the [YouTube and SponsorBlock qualification](A0-A1-VERIFICATION.md#youtube-and-sponsorblock).
+
+- [x] Package the existing mock UI in a Kotlin TV Activity; TV launcher entry and proper remote navigation.
 - [ ] Exercise Home shelves, catalog, modal, settings, text entry, back and focus restore with the physical Chromecast remote.
 - [ ] Integrate Media3 using representative authorized/test HLS, MPEG-TS and local media; validate embedded and fullscreen surfaces and custom controls.
 - [ ] Test playback with multi-audio/subtitle, buffering/reconnect and relevant device codecs/resolutions.

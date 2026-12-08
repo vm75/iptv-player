@@ -1,0 +1,152 @@
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from 'react';
+import { isTv } from './platform';
+
+const selector = 'button:not(:disabled),a[href],summary,input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]';
+const directions: Record<string, [number, number]> = {
+  ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+};
+const zone = '[data-focus-zone],.rail,.categories,.channel-list,.episode-list,nav';
+const scrollable = 'main,.rail,.sidebar nav,.channel-list,.phone-queue';
+const surface = () => document.querySelector('dialog[open],.tv-fullscreen') ?? document;
+const focusables = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>(selector)].filter(element =>
+  !element.closest('[inert],details:not([open]) > :not(summary)') &&
+  element.getClientRects().length && getComputedStyle(element).visibility === 'visible');
+const identity = (element: HTMLElement) =>
+  element.dataset.focusId || (element.getAttribute('aria-label') || element.getAttribute('href') || element.textContent?.trim());
+
+function focus(element: HTMLElement, behavior: ScrollBehavior = 'instant') {
+  element.focus({ preventScroll: true });
+  if (isTv) element.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior });
+  else element.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+}
+
+export function useDirectionalFocus() {
+  useEffect(() => {
+    function navigate(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.repeat && event.key === 'Enter') { event.preventDefault(); return; }
+      const axis = directions[event.key];
+      if (!axis) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLInputElement && axis[0] &&
+          (active.type === 'range' || ['search', 'text', 'password', 'url', 'email', 'number'].includes(active.type))) return;
+      if ((!isTv && active instanceof HTMLSelectElement) || active instanceof HTMLTextAreaElement) return;
+      const candidates = focusables(surface());
+      if (!(active instanceof HTMLElement) || !candidates.includes(active)) {
+        if (candidates[0]) focus(candidates[0]);
+        event.preventDefault();
+        return;
+      }
+      const [dx, dy] = axis;
+      const rail = isTv && dx ? active.closest('.rail') : null;
+      if (rail) {
+        const siblings = candidates.filter(candidate => rail.contains(candidate));
+        const adjacent = siblings[siblings.indexOf(active) + dx];
+        if (adjacent) {
+          focus(adjacent, event.repeat ? 'instant' : 'smooth');
+          event.preventDefault();
+          return;
+        }
+        if (dx > 0) { event.preventDefault(); return; }
+      }
+      const source = active.getBoundingClientRect();
+      const currentZone = active.closest(zone);
+      let winner: HTMLElement | undefined;
+      let score = Infinity;
+      for (const candidate of candidates) {
+        if (candidate === active) continue;
+        const target = candidate.getBoundingClientRect();
+        const tx = target.x + target.width / 2 - source.x - source.width / 2;
+        const ty = target.y + target.height / 2 - source.y - source.height / 2;
+        const ahead = tx * dx + ty * dy;
+        if (ahead <= 4) continue;
+        const cross = Math.abs(tx * dy + ty * dx);
+        const gap = dx
+          ? Math.max(0, target.top - source.bottom, source.top - target.bottom)
+          : Math.max(0, target.left - source.right, source.left - target.right);
+        const targetZone = candidate.closest(zone);
+        if (isTv && targetZone !== currentZone) {
+          // Only enter the visible portion of a neighboring horizontal shelf.
+          const rail = candidate.closest('.rail');
+          const railRect = rail?.getBoundingClientRect();
+          if (railRect && (target.left >= railRect.right || target.right <= railRect.left)) continue;
+          if (dx && currentZone?.classList.contains('rail') && targetZone?.classList.contains('rail')) continue;
+        }
+        const candidateScore = ahead + cross * .65 + gap * 2.5;
+        if (candidateScore < score) {
+          score = candidateScore;
+          winner = candidate;
+        }
+      }
+      if (winner) focus(winner, event.repeat ? 'instant' : 'smooth');
+      if (winner || isTv) event.preventDefault();
+    }
+    window.addEventListener('keydown', navigate);
+    return () => window.removeEventListener('keydown', navigate);
+  }, []);
+}
+
+interface FocusSnapshot {
+  id: ReturnType<typeof identity>;
+  zone: string | null | undefined;
+  index: number;
+  scroll: [number, number][];
+}
+
+export function captureFocus(): FocusSnapshot {
+  const candidates = focusables(document);
+  const element = document.activeElement;
+  const index = element instanceof HTMLElement ? candidates.indexOf(element) : -1;
+  return {
+    id: index >= 0 ? identity(candidates[index]) : undefined,
+    zone: index >= 0 ? candidates[index].closest('[aria-label]:not(button):not(input)')?.getAttribute('aria-label') : undefined,
+    index,
+    scroll: [...document.querySelectorAll(scrollable)].map(node => [node.scrollLeft, node.scrollTop]),
+  };
+}
+
+export function restoreFocus(snapshot?: FocusSnapshot) {
+  const candidates = focusables(document);
+  const target = snapshot?.id ? candidates.find(element => identity(element) === snapshot.id &&
+      element.closest('[aria-label]:not(button):not(input)')?.getAttribute('aria-label') === snapshot.zone)
+    ?? candidates.at(snapshot.index) : undefined;
+  const fallback = candidates.find(element => element.matches('.detail-hero .actions .selected, .playback-controls > button:first-child'))
+    ?? candidates.find(element => element.matches('nav [aria-current="page"]')) ?? candidates[0];
+  if (target || isTv) (target ?? fallback)?.focus({ preventScroll: true });
+  document.querySelectorAll(scrollable).forEach((node, index) => {
+    const [left, top] = snapshot?.scroll[index] ?? [0, 0];
+    node.scrollTo({ left, top, behavior: 'instant' });
+  });
+}
+
+export const ViewEntry = createContext(0);
+const viewState = new Map<string, unknown>();
+
+export function discardViewsAfter(id: number) {
+  for (const key of viewState.keys()) if (Number(key.split(':', 1)[0]) > id) viewState.delete(key);
+}
+export function useViewState<T>(name: string, initial: T): [T, (value: SetStateAction<T>) => void] {
+  const key = `${useContext(ViewEntry)}:${name}`;
+  const [value, setValue] = useState<T>(() => viewState.has(key) ? viewState.get(key) as T : initial);
+  return [value, next => {
+    const updated = typeof next === 'function' ? (next as (value: T) => T)(value) : next;
+    viewState.set(key, updated);
+    setValue(updated);
+  }];
+}
+
+// Fullscreen controls and popovers claim Back before the route changes.
+export function useBackLayer(active: boolean, dismiss: () => void) {
+  const callback = useRef(dismiss);
+  callback.current = dismiss;
+  useLayoutEffect(() => {
+    if (!active) return;
+    const close = (event: Event) => {
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      callback.current();
+    };
+    window.addEventListener('stalker-dismiss', close);
+    return () => window.removeEventListener('stalker-dismiss', close);
+  }, [active]);
+}
