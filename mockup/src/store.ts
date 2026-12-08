@@ -15,11 +15,13 @@ export interface Download {
   id: string; mediaId: string; detail: string; status: DownloadStatus; percent: number; size: string;
 }
 interface Portal { name: string; url: string }
+interface LibraryFolder { path: string; scanned: string | null }
 export interface State {
   active: number;
   profiles: Profile[];
   downloads: Download[];
   portals: Portal[];
+  libraryFolders: LibraryFolder[];
   portal: number;
   google: boolean;
   paired: boolean;
@@ -53,6 +55,7 @@ const seed: State = {
     { name: 'Backup Portal', url: 'http://backup.example.com/stalker_portal' },
     { name: 'Test Portal', url: 'http://portal2.example.com/stalker_portal' },
   ],
+  libraryFolders: [{ path: '/media/movies', scanned: null }, { path: '/media/tv', scanned: null }],
   portal: 0, google: true, paired: false, code: '123 456 789 012',
   includeContinue: true, includeNext: true, settings: {}, synced: 'just now',
 };

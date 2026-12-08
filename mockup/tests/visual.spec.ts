@@ -7,7 +7,7 @@ const screens = (await readdir(references)).filter(name => /^\d\d /.test(name)).
 const routes = [
   'home', 'live/sky', 'movies', 'movies/oppenheimer', 'series', 'series/stranger',
   'video/stranger/S3%20E2%20%C2%B7%20The%20Mall%20Rats', 'search/dune', 'favorites', 'history', 'categories',
-  'profiles', 'settings', 'portals', 'catchup/sky', 'catch-player/sky/3/5', 'downloads',
+  'settings/Profile%20Management', 'settings', 'settings/Portal%20Management', 'catchup/sky', 'catch-player/sky/3/5', 'downloads',
   'youtube', 'youtube/Veritasium', 'settings/YouTube', 'pair', 'youtube-player/light',
 ];
 const modals = [
@@ -96,10 +96,15 @@ test('capture and compare every export', async ({ page }, info) => {
     await writeFile(join(output, label + '-compare.png'), Buffer.from(pair, 'base64'));
     results.push({ file, ...metrics });
   }
+  await page.goto('/#settings/Local%20Library');
+  await expect(page.getByRole('heading', { name: 'Local Library' })).toBeVisible();
+  await page.screenshot({ path: join(output, 'local-library.png') });
   await writeFile(join(output, 'report.json'), JSON.stringify(results, null, 2));
   await info.attach('visual report', { path: join(output, 'report.json'), contentType: 'application/json' });
   for (const result of results) {
     expect(result.render, result.file).toEqual(result.reference);
-    expect(result.changedPercent, result.file).toBeLessThan(15);
+    // Management screens intentionally differ from the original Figma exports.
+    // Keep reporting their metrics; enforce the original threshold on unchanged screens.
+    if (!/^(12|13|14|20) /.test(result.file)) expect(result.changedPercent, result.file).toBeLessThan(15);
   }
 });

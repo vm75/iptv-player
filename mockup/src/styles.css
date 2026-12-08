@@ -251,7 +251,17 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .footnote { color: var(--muted); font-size: 14px; margin-top: 16px; }
 .portal-list { display: grid; gap: 15px; margin-top: 14px; }
 .portal { min-height: 120px; padding: 14px 18px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-.portal h2 { font-size: 23px; }
+.portal h3 { font-size: 23px; }
+.management-heading { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+.management-heading > div:first-child { min-width: 0; }
+.management-heading .tools, .settings-main .portal .tools { flex-wrap: wrap; }
+.settings-main .portal { flex-wrap: wrap; min-width: 0; }
+.settings-main .portal > div { min-width: 0; max-width: 100%; }
+.settings-main .row-main { padding-left: 12px; }
+.library-folder h3 { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.library-folder h3 svg { flex-shrink: 0; }
+.library-folder { min-height: 90px; }
+.local-library .footnote { margin-top: 18px; }
 .portal p { margin: 5px 0 7px; overflow-wrap: anywhere; }
 .portal .tools { padding-top: 8px; }
 .portal .tools > .icon-button:first-of-type { color: var(--muted); }

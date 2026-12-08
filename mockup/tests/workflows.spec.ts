@@ -116,7 +116,7 @@ test('YouTube connection, subscriptions and simulated phone queue', async ({ pag
 
 test('mobile layouts and TV directional focus', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  for (const route of ['home', 'live', 'movies', 'movies/oppenheimer', 'series', 'series/stranger', 'search/dune', 'favorites', 'history', 'categories', 'profiles', 'settings', 'settings/YouTube', 'portals', 'catchup/sky', 'downloads', 'youtube', 'youtube/Veritasium', 'pair', 'video/stranger', 'catch-player/sky/3/5', 'youtube-player/light']) {
+  for (const route of ['home', 'live', 'movies', 'movies/oppenheimer', 'series', 'series/stranger', 'search/dune', 'favorites', 'history', 'categories', 'profiles', 'settings', 'settings/Portal%20Management', 'settings/Profile%20Management', 'settings/Local%20Library', 'settings/YouTube', 'portals', 'catchup/sky', 'downloads', 'youtube', 'youtube/Veritasium', 'pair', 'video/stranger', 'catch-player/sky/3/5', 'youtube-player/light']) {
     await page.goto('/?mobile=' + encodeURIComponent(route) + '#' + route);
     await expect(page.locator('h1')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth), route).toBeLessThanOrEqual(390);
@@ -142,4 +142,32 @@ test('mobile layouts and TV directional focus', async ({ page }) => {
   expect(await page.getByRole('dialog').locator(':focus').count()).toBe(1);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('settings consolidate management and persist local library folders', async ({ page }) => {
+  await page.goto('/#settings');
+  await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Portals', exact: true })).toHaveCount(0);
+  const settings = page.locator('.settings-nav');
+  await expect(settings.getByRole('button')).toHaveText(['Portal Management', 'Profile Management', 'Local Library', 'YouTube']);
+  await expect(page.getByRole('heading', { name: 'Portal Management' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add Portal' })).toBeVisible();
+  await settings.getByRole('button', { name: 'Profile Management' }).click();
+  await expect(page.getByRole('button', { name: 'Add Profile' })).toBeVisible();
+  await settings.getByRole('button', { name: 'Local Library' }).click();
+  await page.getByRole('button', { name: 'Add Folder' }).click();
+  await page.getByRole('textbox', { name: 'Folder path' }).fill('/media/documentaries');
+  await page.getByRole('dialog').getByRole('button', { name: 'Add Folder' }).click();
+  const folder = page.locator('.library-folder').filter({ hasText: '/media/documentaries' });
+  await expect(folder).toBeVisible();
+  await folder.getByRole('button', { name: 'Scan', exact: true }).click();
+  await expect(folder.getByText(/Last scanned:/)).toBeVisible();
+  await page.reload();
+  await expect(folder.getByText(/Last scanned:/)).toBeVisible();
+  await folder.getByRole('button', { name: 'Remove /media/documentaries' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Remove folder' }).click();
+  await expect(folder).toHaveCount(0);
+  await settings.getByRole('button', { name: 'YouTube' }).click();
+  await expect(page.getByText('Google account', { exact: true })).toBeVisible();
+  await page.goto('/#portals');
+  await expect(page.getByRole('heading', { name: 'Portal Management' })).toBeVisible();
 });

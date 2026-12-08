@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowDown, ChevronDown, Clapperboard, Clock, Film, Heart, House, List, Menu, Play, Search, Settings, Tv, Users, X } from 'lucide-react';
+import { ArrowDown, ChevronDown, Clapperboard, Clock, Film, Heart, House, Menu, Play, Search, Settings, Tv, Users, X } from 'lucide-react';
 import { createRoot } from 'react-dom/client';
 import { getMedia, recentChannels, type Media } from './catalog';
 import { Browse, Details, Home, LibraryList } from './library';
 import { useDirectionalFocus } from './navigation';
 import { Catchup, Live, Player } from './playback';
 import { SessionContext, useSession, type Modal } from './session';
-import { Downloads, ManageCategories, ModalView, Portals, Profiles, SettingsPage } from './settings';
+import { Downloads, ManageCategories, ModalView, SettingsPage } from './settings';
 import { toggle, useStore, type Profile } from './store';
 import { Button, IconButton } from './ui';
 import { Pair, YouTube } from './youtube';
@@ -16,7 +16,7 @@ const links = [
   ['home', 'Home', House], ['live', 'Live TV', Tv], ['movies', 'Movies', Film],
   ['series', 'TV Series', Clapperboard], ['youtube', 'YouTube', Play], ['search', 'Search', Search],
   ['favorites', 'Favorites', Heart], ['history', 'Watch History', Clock], ['downloads', 'Downloads', ArrowDown],
-  ['portals', 'Portals', List], ['settings', 'Settings', Settings],
+  ['settings', 'Settings', Settings],
 ] as const;
 
 function pathFromHash() {
@@ -30,7 +30,7 @@ function Sidebar({ page }: { page: string }) {
   const [expanded, setExpanded] = useState(false);
   const [mobile, setMobile] = useState(false);
   const compact = ['home', 'live', 'catchup'].includes(page);
-  const active = ({ catchup: 'live', pair: 'youtube', profiles: 'settings', categories: 'settings' } as Record<string, string>)[page] ?? page;
+  const active = ({ catchup: 'live', pair: 'youtube', profiles: 'settings', portals: 'settings', categories: 'settings' } as Record<string, string>)[page] ?? page;
   const visit = (path: string) => { setMobile(false); setExpanded(false); go(path); };
   return <aside className={`sidebar ${mobile ? 'mobile-open' : ''}`}>
     <div className="sidebar-brand"><span><Play fill="currentColor" /></span><strong>IPTV Desktop</strong>
@@ -39,7 +39,7 @@ function Sidebar({ page }: { page: string }) {
     <div className="sidebar-body"><div className="profile-control">
       <Button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><span className="avatar">●</span><strong>{profile.name}</strong><ChevronDown /></Button>
       {expanded && <div className="profile-popover panel">{state.profiles.map((entry, index) => <Button key={index} primary={state.active === index} onClick={() => { setState(current => ({ ...current, active: index })); setExpanded(false); }}>{entry.name}</Button>)}
-        <Button onClick={() => visit('profiles')}><Users />Manage profiles</Button></div>}
+        <Button onClick={() => visit('settings/Profile Management')}><Users />Manage profiles</Button></div>}
     </div><nav aria-label="Main navigation">{links.filter(([id]) => !compact || !['search', 'favorites', 'history'].includes(id)).map(([id, label, Icon]) =>
       <a key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={event => { event.preventDefault(); visit(id); }}><Icon /><span>{label}</span></a>)}
       {compact && <details className="library-nav"><summary>Library</summary>{links.filter(([id]) => ['search', 'favorites', 'history'].includes(id)).map(([id, label, Icon]) =>
@@ -77,6 +77,7 @@ function App() {
         else if (page === 'catch-player') go(`catchup/${route[1]}`);
         else if (page === 'youtube-player' || page === 'pair') go('youtube');
         else if (page === 'catchup') go(`live/${route[1]}`);
+        else if (page === 'profiles' || page === 'portals') go('settings');
         else if (route.length > 1) go(page);
         else go('home');
       }
@@ -151,9 +152,7 @@ function App() {
     case 'movies': case 'series': content = route[1] ? <Details key={route[1]} item={getMedia(route[1])} /> : <Browse key={page} section={page === 'movies' ? 'Movies' : 'TV Series'} />; break;
     case 'search': case 'favorites': case 'history': content = <LibraryList key={route.join('/')} mode={page === 'search' ? 'Search' : page === 'favorites' ? 'Favorites' : 'Watch History'} />; break;
     case 'categories': content = <ManageCategories />; break;
-    case 'profiles': content = <Profiles />; break;
-    case 'settings': content = <SettingsPage />; break;
-    case 'portals': content = <Portals />; break;
+    case 'profiles': case 'portals': case 'settings': content = <SettingsPage />; break;
     case 'downloads': content = <Downloads />; break;
     case 'youtube': content = <YouTube />; break;
     case 'pair': content = <Pair />; break;

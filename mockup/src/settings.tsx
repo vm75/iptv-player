@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { ArrowDown, Check, Edit3, MoreHorizontal, Play } from 'lucide-react';
+import { useState, type FormEvent, type ReactNode } from 'react';
+import { ArrowDown, Check, Edit3, FolderOpen, MoreHorizontal, RefreshCw, Trash2 } from 'lucide-react';
 import { getMedia, groups, sections, type Section } from './catalog';
 import { matches, type Modal, useSession } from './session';
 import { emptyProfile, toggle, type DownloadStatus } from './store';
@@ -23,40 +23,35 @@ export function ManageCategories() {
   </div>;
 }
 
+function ManagementHeading({ title, subtitle, children }: { title: string; subtitle: string; children?: ReactNode }) {
+  return <header className="management-heading"><div><h2>{title}</h2><p className="muted">{subtitle}</p></div>{children && <div className="tools">{children}</div>}</header>;
+}
+
 export function Profiles() {
   const { state, setModal, setState } = useSession();
-  return <div className="list-page"><Heading title="Profiles" subtitle="Manage IPTV profiles, favorites and history per profile."><Button primary onClick={() => setModal({ type: 'profile' })}>+ Add Profile</Button></Heading>
+  return <div className="list-page"><ManagementHeading title="Profile Management" subtitle="Manage IPTV profiles, favorites and history per profile."><Button primary onClick={() => setModal({ type: 'profile' })}>+ Add Profile</Button></ManagementHeading>
     <div className="rows">{state.profiles.map((profile, index) => <Row key={index} title={profile.name} open={() => setState(current => ({ ...current, active: index }))} detail={index === state.active ? 'Active · Last used now' : index === 2 ? 'Last used 1 week ago' : 'Last used 2 days ago'}
       trailing={<IconButton label={`Edit ${profile.name}`} onClick={() => setModal({ type: 'profile', index })}><Edit3 /></IconButton>} />)}</div>
   </div>;
 }
 
-const settingsTabs = ['General', 'Playback', 'Appearance', 'YouTube', 'UI & Behavior', 'Data & Cache', 'Categories', 'Shortcuts', 'Advanced', 'About'];
+const settingsTabs = ['Portal Management', 'Profile Management', 'Local Library', 'YouTube'] as const;
 export function SettingsPage() {
   const { route, go, state, setState, setModal } = useSession();
-  const tab = route[1] ?? 'General';
-  const setting = (name: string, options: string[]) => <div className="setting-row" key={name}><label htmlFor={name}>{name}</label>
-    <select id={name} value={state.settings[name] ?? options[0]} onChange={event => setState(current => ({ ...current, settings: { ...current.settings, [name]: event.target.value } }))}>{options.map(option => <option key={option}>{option}</option>)}</select></div>;
+  const requested = route[0] === 'profiles' ? 'Profile Management' : route[0] === 'portals' ? 'Portal Management' : route[1];
+  const tab = settingsTabs.find(name => name === requested) ?? settingsTabs[0];
   const flip = (label: string, value: boolean, change: () => void) => <div className="setting-row compact"><span>{label}</span><Button className={value ? 'accent' : ''} role="switch" aria-checked={value} aria-label={label} onClick={change}>● &nbsp;{value ? 'On' : 'Off'}</Button></div>;
-  const toggleSetting = (label: string) => flip(label, state.settings[label] !== 'Off', () =>
-    setState(current => ({ ...current, settings: { ...current.settings, [label]: current.settings[label] === 'Off' ? 'On' : 'Off' } })));
   return <><Heading title="Settings" /><div className="settings-layout">
-    <aside className="panel settings-nav">{settingsTabs.map(name => <Button primary={tab === name} key={name} onClick={() => go(name === 'General' ? 'settings' : `settings/${name}`)}>{name}</Button>)}</aside>
-    <section className="panel settings-main"><h2>{tab}</h2>
-      {tab === 'General' && <>{setting('Default profile', state.profiles.map(profile => profile.name))}{setting('Language', ['English', 'Spanish', 'French'])}{setting('Startup screen', ['Home', 'Live TV', 'Movies', 'YouTube'])}{toggleSetting('Auto connect to portal')}{toggleSetting('Remember last playback position')}</>}
-      {tab === 'YouTube' && <><p className="muted">One Google account for YouTube subscriptions on this server.</p><div className="account-box"><span className="avatar">G</span><div><strong>Google account</strong><small>{state.google ? 'viewer@example.com' : 'No account connected'}</small><small className={state.google ? 'good' : 'muted'}>● {state.google ? 'Connected' : 'Disconnected'}</small></div>
+    <aside className="panel settings-nav" aria-label="Settings sections">{settingsTabs.map(name => <Button primary={tab === name} aria-pressed={tab === name} key={name} onClick={() => go(`settings/${name}`)}>{name}</Button>)}</aside>
+    <section className="panel settings-main">
+      {tab === 'Portal Management' && <Portals />}
+      {tab === 'Profile Management' && <Profiles />}
+      {tab === 'Local Library' && <LocalLibrary />}
+      {tab === 'YouTube' && <><h2>YouTube</h2><p className="muted">One Google account for YouTube subscriptions on this server.</p><div className="account-box"><span className="avatar">G</span><div><strong>Google account</strong><small>{state.google ? 'viewer@example.com' : 'No account connected'}</small><small className={state.google ? 'good' : 'muted'}>● {state.google ? 'Connected' : 'Disconnected'}</small></div>
         <Button onClick={() => state.google ? setState(current => ({ ...current, google: false })) : setModal({ type: 'google' })}>{state.google ? 'Disconnect' : 'Connect Google'}</Button></div>
         <div className="setting-block"><div><h3>Subscriptions</h3><p className="muted">{state.google ? `42 channels · Last synced ${state.synced}` : 'Connect an account to sync subscriptions'}</p></div><Button disabled={!state.google} onClick={() => setState(current => ({ ...current, synced: `at ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` }))}>Sync now</Button></div>
         <div className="setting-block vertical"><h3>Home integration</h3>{flip('Include YouTube in Continue Watching', state.includeContinue, () => setState(current => ({ ...current, includeContinue: !current.includeContinue })))}{flip('Include YouTube in Watch Next', state.includeNext, () => setState(current => ({ ...current, includeNext: !current.includeNext })))}</div>
         <p className="footnote">Watch progress is stored by Media Player, not imported from YouTube.</p><p className="footnote">Phone pairing is managed separately on each TV.</p></>}
-      {tab === 'Categories' && <div className="setting-row"><span>Choose which categories appear in browsing and search.</span><Button onClick={() => go('categories')}>Manage Categories</Button></div>}
-      {tab === 'Playback' && <>{setting('Preferred quality', ['Auto', '1080p', '720p'])}{toggleSetting('Remember last playback position')}</>}
-      {tab === 'Appearance' && setting('Theme', ['Dark', 'System'])}
-      {tab === 'UI & Behavior' && <Button onClick={() => go('profiles')}>Manage profiles</Button>}
-      {tab === 'Data & Cache' && <Button onClick={() => go('history')}>View Watch History</Button>}
-      {tab === 'Shortcuts' && <p>Use arrow keys to move focus, Enter to select, and Escape to go back.</p>}
-      {tab === 'Advanced' && <Button onClick={() => go('portals')}>Manage portals</Button>}
-      {tab === 'About' && <p>IPTV Desktop · Interactive prototype</p>}
     </section>
   </div></>;
 }
@@ -64,13 +59,55 @@ export function SettingsPage() {
 export function Portals() {
   const { state, setState, setModal } = useSession();
   const [menu, setMenu] = useState(-1);
-  return <div className="list-page"><Heading title="Portals" subtitle="Manage IPTV portals (Stalker / Ministra)."><Button primary onClick={() => setModal({ type: 'portal' })}>+ Add Portal</Button></Heading>
+  return <div className="list-page"><ManagementHeading title="Portal Management" subtitle="Manage IPTV portals (Stalker / Ministra)."><Button primary onClick={() => setModal({ type: 'portal' })}>+ Add Portal</Button></ManagementHeading>
     <div className="portal-list">{state.portals.map((portal, index) => <div className="panel portal" key={index}>
-      <div><h2>{portal.name}</h2><p className="muted">{portal.url}</p><small className={state.portal === index ? 'good' : 'muted'}>● {state.portal === index ? 'Connected' : 'Disconnected'}</small></div>
+      <div><h3>{portal.name}</h3><p className="muted">{portal.url}</p><small className={state.portal === index ? 'good' : 'muted'}>● {state.portal === index ? 'Connected' : 'Disconnected'}</small></div>
       <div className="tools">{menu === index && <Button onClick={() => { setState(current => ({ ...current, portal: current.portal === index ? -1 : index })); setMenu(-1); }}>{state.portal === index ? 'Disconnect' : 'Connect'}</Button>}
         <IconButton label={`Edit ${portal.name}`} onClick={() => setModal({ type: 'portal', index })}><Edit3 /></IconButton>
         <IconButton label={`Actions for ${portal.name}`} onClick={() => setMenu(menu === index ? -1 : index)}><MoreHorizontal /></IconButton></div>
     </div>)}</div>
+  </div>;
+}
+
+function LocalLibrary() {
+  const { state, setState } = useSession();
+  const [path, setPath] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const add = (event: FormEvent) => {
+    event.preventDefault();
+    const folder = path.trim();
+    if (!folder || state.libraryFolders.some(entry => entry.path === folder)) return;
+    setState(current => ({ ...current, libraryFolders: [...current.libraryFolders, { path: folder, scanned: null }] }));
+    setPath('');
+    setAdding(false);
+  };
+  const scan = (folder?: string) => {
+    const scanned = new Date().toLocaleString();
+    setState(current => ({ ...current, libraryFolders: current.libraryFolders.map(entry => !folder || entry.path === folder ? { ...entry, scanned } : entry) }));
+  };
+  return <div className="list-page local-library">
+    <ManagementHeading title="Local Library" subtitle="Manage media folders on the server.">
+      <Button primary onClick={() => setAdding(true)}>+ Add Folder</Button>
+      <Button disabled={!state.libraryFolders.length} onClick={() => scan()}><RefreshCw size={16} /> Scan all</Button>
+    </ManagementHeading>
+    {adding && <Dialog title="Add library folder" close={() => { setAdding(false); setPath(''); }}>
+      <form className="editor" onSubmit={add}>
+        <label>Folder path<input required placeholder="/media/movies" value={path} onChange={event => setPath(event.target.value)} /></label>
+        <p className="muted">Enter a folder path on the media server.</p>
+        {state.libraryFolders.some(entry => entry.path === path.trim()) && <p role="alert">This folder is already in the library.</p>}
+        <footer><Button onClick={() => { setAdding(false); setPath(''); }}>Cancel</Button><Button primary type="submit" disabled={!path.trim() || state.libraryFolders.some(entry => entry.path === path.trim())}>Add Folder</Button></footer>
+      </form>
+    </Dialog>}
+    <div className="portal-list">{state.libraryFolders.length ? state.libraryFolders.map(folder => <div className="panel portal library-folder" key={folder.path}>
+      <div><h3><FolderOpen size={20} /> {folder.path}</h3><p className="muted">{folder.scanned ? `Last scanned: ${folder.scanned}` : 'Not scanned yet'}</p></div>
+      <div className="tools"><Button onClick={() => scan(folder.path)}><RefreshCw size={16} /> Scan</Button><IconButton label={`Remove ${folder.path}`} onClick={() => setRemoving(folder.path)}><Trash2 /></IconButton></div>
+    </div>) : <Empty>No library folders configured</Empty>}</div>
+    <p className="footnote">Folder scanning is simulated in this mockup. Removing a source does not delete media files.</p>
+    {removing !== null && <Dialog title="Remove library folder" close={() => setRemoving(null)}>
+      <p>Remove {removing} from the library? Media files will not be deleted.</p>
+      <footer><Button onClick={() => setRemoving(null)}>Cancel</Button><Button primary onClick={() => { setState(current => ({ ...current, libraryFolders: current.libraryFolders.filter(folder => folder.path !== removing) })); setRemoving(null); }}>Remove folder</Button></footer>
+    </Dialog>}
   </div>;
 }
 
