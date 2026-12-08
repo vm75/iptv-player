@@ -1,7 +1,7 @@
 // A2 HTTP contract. Keep provider credentials and raw provider responses on the server.
 export type ServerKind = 'live' | 'movie' | 'series';
 export type ServerItem = {
-  id: string; kind: ServerKind | 'episode'; parent: string; title: string;
+  id: string; kind: ServerKind | 'episode'; parent: string | null; title: string;
   added: number | string | null; favorite: boolean; watched: boolean; position: number;
 };
 export type ServerCategory = { id: string; name: string; hidden: boolean };
@@ -14,6 +14,7 @@ export type Selection = { kind: 'live' | 'movie'; id: string } | { kind: 'series
 export type Lease = { id: number; url: string; user_agent: string; resume: number; lease_seconds: number };
 export type Checkpoint = { position: number; duration: number; played: number; finished: boolean };
 export type ServerEvent = { topic: string; account?: string; profile?: number; revision?: number };
+export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 export interface Transport {
   request(method: Method, path: string, body?: object, idempotencyKey?: string): Promise<{ status: number; data: unknown }>;
@@ -69,7 +70,7 @@ export class ServerApi {
   favorite(kind: ServerKind, id: string, value: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value });
   }
-  history() { return this.call<{ item: ServerItem; episode: string | null; last_played: number }[]>('GET', endpoint('history')); }
+  history(view: 'recent' | 'live' | 'resume' | 'next' = 'recent') { return this.call<HistoryRow[]>('GET', endpoint('history', { view })); }
   watch(kind: ServerKind, id: string) { return this.call<ServerItem>('GET', endpoint('watch', { kind, id })); }
   markMovie(id: string, watched: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'movie', id, watched }); }
   start(selection: Selection, key: string) { return this.call<Lease>('POST', endpoint('playback'), selection, key); }
