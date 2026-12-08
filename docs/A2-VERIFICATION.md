@@ -1,12 +1,12 @@
-# A2 server foundation — work in progress
+# A2 server foundation — verification
 
 Base: `04d2894c7ed85ac7efccd8a8749fa4ba2cf94812` (accepted A0/A1).
-A2 is **not accepted**. No changes to Python reference implementation, Android
+A2 awaits acceptance. No changes to Python reference implementation, Android
 TV or GTK. This branch introduces a separate Axum/Tokio composition root.
 
 ## Configuration and operation
 
-The first implementation uses explicit administrator-provisioned bearer tokens:
+The server uses explicit administrator-provisioned bearer tokens:
 one unique client ID and 256-bit random token per account/profile grant. Two
 clients may share a profile deliberately; other clients cannot select it by
 passing its ID. Account aliases are configured separately from the existing
@@ -50,14 +50,48 @@ cargo run --locked -p iptv-server -- /path/to/server.json
 curl http://127.0.0.1:8080/api/v1/health
 ```
 
-All routes except health require `Authorization: Bearer TOKEN`. Implemented
-route code: capabilities, portals, portal connection GET/POST, profiles,
-cached categories, paged cached catalog, catalog refresh, watch GET/PUT
-(movie mark/unmark), recent history, and WebSocket events. Catalog responses
-omit raw provider JSON. Events contain an account alias, optional profile ID,
-topic and process-local revision; after disconnect or a resync message refetch
-snapshots. Connection status indicates last successful connection, not a
-continuous portal health check. No client can modify server-side credentials.
+All routes except health require `Authorization: Bearer TOKEN`. Each token is
+bound to a single client, account and profile. The administrator manages
+credentials, account and profile provisioning by editing the private config
+and restarting. No client can modify server-side credentials. Existing profile
+IDs may be reused across restarts and migrations.
+
+| Method | Route (prefix /api/v1) | Purpose |
+| --- | --- | --- |
+| GET | /health, /capabilities | Readiness and implemented features |
+| GET | /portals, /profiles | Authorized account and profile |
+| GET/POST | /portals/{id}/connection | Status/connect |
+| GET | /categories?kind=movie | Cached categories |
+| POST | /catalog/refresh | JSON kind and optional category |
+| GET | /catalog?kind=movie&limit=50 | Scoped cached rows; category, q, offset optional |
+| GET | /search?q=title | Global visible search |
+| GET | /details?kind=movie&id=ID | Sanitized title details |
+| GET | /epg?id=ID | Channel guide; force=true optional |
+| GET/POST | /series | Cached hierarchy by id / refresh JSON id |
+| GET/PUT | /watch | Entry by kind and id / movie mark JSON kind, id, watched |
+| GET/PUT | /favorites | Read / set local favorite (kind, id, value) |
+| GET/POST | /portal-favorites | Read / refresh JSON kind; optional toggle explicitly changes portal account favorites |
+| GET | /history | Recent viewing history |
+| POST | /playback | JSON kind, id; series also requires season, episode |
+| PUT/DELETE | /playback/{id} | Checkpoint JSON position, duration, played, finished / close |
+| GET (upgrade) | /events | Native authenticated WebSocket invalidations |
+
+Playback returns a signed URL, media user agent, numeric lease ID, resume
+position and lease duration. These responses are not cacheable. Only the
+owning client can checkpoint or close a lease. Use seconds, and send a
+checkpoint at least every 30 seconds even when paused; `played` is cumulative
+actual playing time. One lease per client, with a 120-second inactivity
+timeout. Close a lease on stop; shutdown also releases active links using
+the resolving portal. Clients never receive API cookies, credentials, or raw
+catalog JSON. Signed media URLs are sensitive: do not log or store them.
+Provider release is best effort, as in the shared core. A hard kill cannot
+guarantee release; restart never restores an in-memory lease.
+
+Events contain account alias, optional profile ID, topic and process-local
+revision; after disconnect or a resync message refetch snapshots. Connection
+status indicates last successful connection, not a continuous health check.
+Account-wide portal favorites changes affect all profiles on that account;
+local favorites do not.
 
 ## Verification
 
@@ -71,21 +105,54 @@ cargo build --locked -p iptv-providers --example a2_protocol_probe
 uv run --no-sync python tests/protocol_differential.py
 ```
 
-The server test source exercises authorization, two account caches with the
-same item ID, separate profiles within an account, database restart, redaction,
-and the existing provider worker against a loopback synthetic portal.
-The differential harness runs actual Python and Rust clients against identical
-synthetic responses for Generic MAG250 (including handshake 404 fallback) and
-MAG520 (shell, initialization, watchdog), and compares request order, method,
-path, decoded query fields, selected headers and token replacement. Query-key
-ordering differences are printed; metrics JSON formatting is normalized.
-These are not full byte-level parity checks.
+The server suite covers account/profile isolation, cache restart, raw provider
+data redaction, actual HTTP provider requests, playback link resolution,
+checkpoint/resume/close, client ownership, and authenticated WebSocket
+delivery and reconnect. The differential suite runs both actual provider
+implementations against the same synthetic responses. Request sequence,
+method, path, decoded query fields and selected headers are compared;
+timestamps, random tokens and JSON formatting are normalized. Query key order
+differences are reported rather than hidden. Byte-identical request ordering,
+all optional provider operations and live portal compatibility are not proven.
 
-**Not yet verified:** build/test execution in this environment (no Cargo and no
-direct clone/network), dependency lockfile regeneration, CI execution, broader
-differential coverage (pagination, auth refresh, metadata, EPG, favorites,
-series/files, catch-up and stream release), browser-origin policy, WebSocket
-transport and reconnect tests, complete account/profile CRUD and selection,
-credential rotation, playback/session cleanup and server-level M6 live tests.
-No authorized live portal or production data was accessed. Do not advance to
-A3 until the remaining A2 gates are met.
+## Manual acceptance on an authorized portal
+
+Use the private configuration above. In one terminal start the server:
+
+```sh
+cargo run --locked -p iptv-server -- /path/to/server.json
+```
+
+In a second terminal, set the six category/title environment variables
+described in [M6 verification](M6-VERIFICATION.md#authorized-portal), then run:
+
+```sh
+python3 tests/a2_server_smoke.py /path/to/server.json tv --media
+```
+
+This calls the real server API, refreshes live/movie/series catalogs, fetches
+details and EPG, checks series hierarchy, resolves and releases live/movie/
+episode links, reads a small media sample, and refreshes portal favorites
+without toggling them. Omit `--media` for a catalog and link-only check. Use
+`IPTV_M6_SKIP_LIVE_MEDIA=1` only to skip live link resolution. Run for each
+available Generic MAG250 and MAG520 configuration. A catalog-only pass is
+not playback acceptance. Use authorized accounts only, and keep credentials
+and signed URLs out of verification logs.
+
+For manual isolation, use two client grants for the same account with distinct
+profiles and a third grant for another account. Compare catalog, local
+favorites, resume/history and event delivery. Restart the server and confirm
+the database state is retained. Confirm a wrong token returns 401, a different
+account connection returns 403, and another client's lease returns 404.
+
+## Remaining gates and scope
+
+CI must pass for the final commit. Authorized live checks remain user-run;
+no live portal or production database was accessed. The existing provider
+regression suite covers additional M6 scenarios (transient failure,
+pagination, favorites and release). Differential parity is a normalized
+protocol comparison, not full byte-for-byte proof. Pairing and credential
+rotation UI, dynamic multi-account/profile selection, downloads/recordings,
+catch-up, collections, full episode watch editing and Android TV integration
+remain later-phase work; administrative provisioning is sufficient for the
+standalone A2 verification. Do not start A3 until A2 is accepted.

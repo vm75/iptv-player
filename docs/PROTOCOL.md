@@ -11,4 +11,4 @@ The Python clients in `src/stalker_tui/lib/stalker.py` and `stbemu.py` are the r
 
 [Run the M6 checks](M6-VERIFICATION.md) for synthetic HTTP fixtures and the opt-in authorized portal test. The fixtures use synthetic data modeled on the Python tests and sanitized capture summaries. Keep raw captures and provisioned device data out of the fixtures.
 
-The [A2 differential fixture](A2-VERIFICATION.md#verification) begins comparing actual Python and Rust HTTP traces against the same synthetic portal. It is additional to M6, not evidence of complete parity; raw query ordering, additional operations and live validation remain open.
+The [A2 differential fixture](A2-VERIFICATION.md#verification) compares actual Python and Rust HTTP traces against the same synthetic portal. It is additional to M6, not evidence of complete parity; raw query ordering, remaining optional operations and live validation remain open.

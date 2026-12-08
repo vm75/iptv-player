@@ -31,6 +31,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/series", get(crate::media::series).post(crate::media::sync_series))
         .route("/api/v1/search", get(crate::media::search))
         .route("/api/v1/favorites", get(crate::media::favorites).put(crate::media::favorite))
+        .route("/api/v1/portal-favorites", get(crate::media::portal_favorites).post(crate::media::refresh_portal_favorites))
         .route("/api/v1/playback", post(crate::sessions::start))
         .route("/api/v1/playback/{id}", axum::routing::put(crate::sessions::checkpoint).delete(crate::sessions::stop))
         .with_state(app)

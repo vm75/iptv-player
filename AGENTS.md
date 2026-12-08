@@ -15,7 +15,7 @@ This project is a Stalker IPTV client with a [fixture-based Android TV app](docs
 | `crates/iptv-providers/` | Stalker transport and request profiles |
 | `crates/iptv-library/` | SQLite schema, migrations, and library queries |
 | `crates/iptv-core/` | Shared application services and typed commands and events |
-| `crates/iptv-server/` | Standalone Axum/Tokio server (A2 work in progress) |
+| `crates/iptv-server/` | Standalone Axum/Tokio server (A2 verification pending) |
 | `apps/web-ui/` | Shared React UI, fixtures and client contracts |
 | `apps/android-tv/` | Kotlin TV host and Media3 playback |
 | `apps/desktop/` | GTK interface and GStreamer playback |

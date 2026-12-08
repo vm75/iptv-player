@@ -123,3 +123,34 @@ pub async fn favorite(State(app): State<Shared>, headers: HeaderMap, Json(q): Js
     if !changed {return Err(Error::missing());}
     Ok(Json(json!({"updated":true})))
 }
+
+pub async fn portal_favorites(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    let grant=api::auth(&app,&headers)?;
+    let rows=app.store.run(move |db| db.personal_items(grant.profile,PersonalView::PortalFavorites,200))
+        .await.map_err(|_|Error::internal())?;
+    Ok(Json(json!(rows.into_iter().map(|r|api::entry(r.entry)).collect::<Vec<_>>())))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortalFavorite {kind:String, toggle:Option<String>}
+
+pub async fn refresh_portal_favorites(State(app):State<Shared>,headers:HeaderMap,Json(q):Json<PortalFavorite>) -> Result<Json<Value>> {
+    let grant=api::auth(&app,&headers)?;
+    let kind=api::kind(&q.kind)?;
+    let toggle=if let Some(id)=q.toggle {
+        let row=visible(&app,&grant,kind_name(kind),&id).await?;
+        Some(if q.kind=="live" {row.item.id} else {series_id(&row)})
+    }else{None};
+    let portal=app.portal(&grant);
+    tokio::spawn(async move {
+        let mut connection=portal.try_lock().ok_or_else(Error::busy)?;
+        portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
+        let (reply,done)=oneshot::channel();
+        portal.commands.send(Command::PortalFavorites{account:portal.key.clone(),kind,toggle,reply})
+            .map_err(|_|Error::portal())?;
+        let count=done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
+        app.events.publish(grant.account,None,"favorites");
+        Ok(Json(json!({"count":count})))
+    }).await.map_err(|_|Error::internal())?
+}
