@@ -1,0 +1,78 @@
+// A2 HTTP contract. Keep provider credentials and raw provider responses on the server.
+export type ServerKind = 'live' | 'movie' | 'series';
+export type ServerItem = {
+  id: string; kind: ServerKind | 'episode'; parent: string; title: string;
+  added: number | string | null; favorite: boolean; watched: boolean; position: number;
+};
+export type ServerCategory = { id: string; name: string; hidden: boolean };
+export type Portal = { id: string; label: string };
+export type ServerProfile = { id: number; name: string; account: string; client: string };
+export type Connection = { connected: boolean | null; busy?: boolean };
+export type Guide = { fetched: number; refresh_failed: boolean; programs: { start: number; end: number; title: string; description: string }[] };
+export type Series = { complete: boolean; caught_up: boolean; episodes: { season: string; id: string; watch_id: string; title: string; watched: boolean; position: number; favorite: boolean }[] };
+export type Selection = { kind: 'live' | 'movie'; id: string } | { kind: 'series'; id: string; season: string; episode: string };
+export type Lease = { id: number; url: string; user_agent: string; resume: number; lease_seconds: number };
+export type Checkpoint = { position: number; duration: number; played: number; finished: boolean };
+export type ServerEvent = { topic: string; account?: string; profile?: number; revision?: number };
+export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
+export interface Transport {
+  request(method: Method, path: string, body?: object, idempotencyKey?: string): Promise<{ status: number; data: unknown }>;
+}
+
+export class ServerError extends Error {
+  constructor(readonly status: number, readonly code: string, readonly retryable: boolean) {
+    super(status === 401 ? 'Invalid server grant' : status === 403 ? 'Not authorized for this account' :
+      status === 429 ? 'Portal is busy; try again' : status === 404 ? 'Item or session no longer available' :
+      'Server request failed');
+  }
+}
+
+const endpoint = (path: string, query?: Record<string, string | number | boolean>) =>
+  '/api/v1/' + path + (query ? '?' + new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])).toString() : '');
+
+export const itemKey = (kind: ServerItem['kind'], id: string) => kind + ':' + encodeURIComponent(id);
+
+export class ServerApi {
+  constructor(private readonly transport: Transport) {}
+
+  private async call<T>(method: Method, path: string, body?: object, key?: string): Promise<T> {
+    const { status, data } = await this.transport.request(method, path, body, key);
+    if (status < 200 || status >= 300) {
+      const envelope = data as { error?: { code?: string; retryable?: boolean } } | null;
+      throw new ServerError(status, envelope?.error?.code ?? 'request_failed', envelope?.error?.retryable ?? false);
+    }
+    return data as T;
+  }
+
+  health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }
+  portals() { return this.call<Portal[]>('GET', endpoint('portals')); }
+  profiles() { return this.call<ServerProfile[]>('GET', endpoint('profiles')); }
+  capabilities() { return this.call<Record<string, boolean | number>>('GET', endpoint('capabilities')); }
+  connection(id: string, connect = false) {
+    return this.call<Connection>(connect ? 'POST' : 'GET', endpoint('portals/' + encodeURIComponent(id) + '/connection'), connect ? {} : undefined);
+  }
+  categories(kind: ServerKind) { return this.call<ServerCategory[]>('GET', endpoint('categories', { kind })); }
+  refresh(kind: ServerKind, category?: string) {
+    return this.call<{ count: number }>('POST', endpoint('catalog/refresh'), { kind, ...(category === undefined ? {} : { category }) });
+  }
+  catalog(kind: ServerKind, offset = 0, category?: string, q = '', limit = 100) {
+    return this.call<{ items: ServerItem[]; limit: number }>('GET', endpoint('catalog', { kind, offset, q, limit, ...(category === undefined ? {} : { category }) }));
+  }
+  search(q: string, offset = 0, limit = 100) {
+    return this.call<{ items: ServerItem[]; limit: number }>('GET', endpoint('search', { q, offset, limit }));
+  }
+  details(kind: ServerKind, id: string) { return this.call<{ details: string }>('GET', endpoint('details', { kind, id })); }
+  epg(id: string, force = false) { return this.call<Guide>('GET', endpoint('epg', { id, force })); }
+  series(id: string) { return this.call<Series>('GET', endpoint('series', { id })); }
+  refreshSeries(id: string) { return this.call<{ count: number }>('POST', endpoint('series'), { id }); }
+  favorites() { return this.call<ServerItem[]>('GET', endpoint('favorites')); }
+  favorite(kind: ServerKind, id: string, value: boolean) {
+    return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value });
+  }
+  history() { return this.call<{ item: ServerItem; episode: string | null; last_played: number }[]>('GET', endpoint('history')); }
+  watch(kind: ServerKind, id: string) { return this.call<ServerItem>('GET', endpoint('watch', { kind, id })); }
+  markMovie(id: string, watched: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'movie', id, watched }); }
+  start(selection: Selection, key: string) { return this.call<Lease>('POST', endpoint('playback'), selection, key); }
+  checkpoint(id: number, progress: Checkpoint) { return this.call<{ updated: boolean }>('PUT', endpoint('playback/' + id), progress); }
+  stop(id: number) { return this.call<{ closed: boolean }>('DELETE', endpoint('playback/' + id)); }
+}
