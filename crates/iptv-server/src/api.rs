@@ -49,7 +49,8 @@ impl Error {
 }
 
 fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
-    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let all_values = headers.get_all(header::AUTHORIZATION);
+    let mut values = all_values.iter();
     let token = values.next().and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer ")).ok_or_else(Error::unauthorized)?;
     if values.next().is_some() { return Err(Error::unauthorized()); }
