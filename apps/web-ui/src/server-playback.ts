@@ -1,0 +1,78 @@
+import { ServerApi, type Lease, type Selection, type Checkpoint } from './server-api';
+import type { MediaDescriptor, PlayerState } from './contracts';
+
+export interface PlaybackSource {
+  open(signal: AbortSignal): Promise<MediaDescriptor>;
+  sample(media: MediaDescriptor, state: PlayerState): void;
+  close(media: MediaDescriptor): Promise<void>;
+}
+
+type Active = { lease: Lease; progress: Checkpoint; playedMs: number; last: number; playing: boolean; saved: number; sampled: boolean };
+
+// Serialize lease transitions across rapid channel changes. An aborted POST may
+// still create a lease, so wait for its response and explicitly close it.
+export class ServerPlayback {
+  private tail: Promise<unknown> = Promise.resolve();
+  private active = new Map<string, Active>();
+
+  constructor(private api: ServerApi) {}
+
+  private queue<T>(work: () => Promise<T>): Promise<T> {
+    const task = this.tail.then(work, work);
+    this.tail = task.catch(() => undefined);
+    return task;
+  }
+
+  source(selection: Selection): PlaybackSource {
+    return {
+      open: signal => this.queue(async () => {
+        if (signal.aborted) throw new DOMException('Playback cancelled', 'AbortError');
+        // Same key permits recovery if the first response was lost.
+        const key = crypto.randomUUID();
+        let lease: Lease;
+        try { lease = await this.api.start(selection, key); }
+        catch (error) {
+          if (signal.aborted) throw error;
+          lease = await this.api.start(selection, key);
+        }
+        const id = String(lease.id);
+        if (signal.aborted) {
+          await this.api.stop(lease.id);
+          throw new DOMException('Playback cancelled', 'AbortError');
+        }
+        this.active.set(id, { lease, progress: { position: lease.resume, duration: 0, played: 0, finished: false },
+          playedMs: 0, last: performance.now(), playing: false, saved: performance.now(), sampled: false });
+        const pathname = new URL(lease.url).pathname.toLowerCase();
+        return { id, url: lease.url, userAgent: lease.user_agent, serverLease: true,
+          kind: pathname.endsWith('.m3u8') ? 'hls' : pathname.endsWith('.ts') ? 'mpeg-ts' : 'progressive',
+          resumeMs: selection.kind === 'live' ? 0 : lease.resume * 1000 };
+      }),
+      sample: (media, state) => {
+        const active = this.active.get(media.id);
+        if (!active) return;
+        const now = performance.now();
+        if (active.playing) active.playedMs += Math.min(now - active.last, 1000);
+        active.playing = state.status === 'playing';
+        active.last = now;
+        if (!['loading', 'released', 'error'].includes(state.status)) {
+          active.sampled = true;
+          active.progress = { position: Math.floor(state.positionMs / 1000), duration: Math.floor(state.durationMs / 1000),
+            played: Math.floor(active.playedMs / 1000), finished: state.status === 'ended' };
+        }
+        if (now - active.saved >= 20_000 || state.status === 'ended' && !active.progress.finished) {
+          active.saved = now;
+          const progress = { ...active.progress };
+          void this.queue(() => this.api.checkpoint(active.lease.id, progress)).catch(() => undefined);
+        }
+      },
+      close: media => this.queue(async () => {
+        const active = this.active.get(media.id);
+        if (!active) return;
+        this.active.delete(media.id);
+        try {
+          if (active.sampled) await this.api.checkpoint(active.lease.id, active.progress);
+        } finally { await this.api.stop(active.lease.id); }
+      }),
+    };
+  }
+}
