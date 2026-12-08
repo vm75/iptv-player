@@ -1,4 +1,4 @@
-import { ServerApi, type Lease, type Selection, type Checkpoint } from './server-api';
+import { ServerApi, ServerError, type Lease, type Selection, type Checkpoint } from './server-api';
 import type { MediaDescriptor, PlayerState } from './contracts';
 
 export interface PlaybackSource {
@@ -7,7 +7,7 @@ export interface PlaybackSource {
   close(media: MediaDescriptor): Promise<void>;
 }
 
-type Active = { lease: Lease; progress: Checkpoint; playedMs: number; last: number; playing: boolean; saved: number; sampled: boolean };
+type Active = { lease: Lease; progress: Checkpoint; playedMs: number; last: number; playing: boolean; timer?: number; sampled: boolean };
 
 // Serialize lease transitions across rapid channel changes. An aborted POST may
 // still create a lease, so wait for its response and explicitly close it.
@@ -32,7 +32,8 @@ export class ServerPlayback {
         let lease: Lease;
         try { lease = await this.api.start(selection, key); }
         catch (error) {
-          if (signal.aborted) throw error;
+          if (error instanceof ServerError && !error.retryable) throw error;
+          // A transport failure can hide a successful server-side POST. Recover with the same key even if cancelled.
           lease = await this.api.start(selection, key);
         }
         const id = String(lease.id);
@@ -40,9 +41,23 @@ export class ServerPlayback {
           await this.api.stop(lease.id);
           throw new DOMException('Playback cancelled', 'AbortError');
         }
-        this.active.set(id, { lease, progress: { position: lease.resume, duration: 0, played: 0, finished: false },
-          playedMs: 0, last: performance.now(), playing: false, saved: performance.now(), sampled: false });
-        const pathname = new URL(lease.url).pathname.toLowerCase();
+        let pathname: string;
+        try {
+          const url = new URL(lease.url);
+          if (url.protocol !== 'https:') throw new Error('Server media must use HTTPS');
+          pathname = url.pathname.toLowerCase();
+        } catch (error) {
+          await this.api.stop(lease.id);
+          throw error;
+        }
+        const active: Active = { lease, progress: { position: lease.resume, duration: 0, played: 0, finished: false },
+          playedMs: 0, last: performance.now(), playing: false, sampled: false };
+        this.active.set(id, active);
+        // Player state is deduplicated by the native host. Heartbeat even while paused.
+        active.timer = window.setInterval(() => {
+          const progress = { ...active.progress };
+          void this.queue(() => this.api.checkpoint(active.lease.id, progress)).catch(() => undefined);
+        }, 20_000);
         return { id, url: lease.url, userAgent: lease.user_agent, serverLease: true,
           kind: pathname.endsWith('.m3u8') ? 'hls' : pathname.endsWith('.ts') ? 'mpeg-ts' : 'progressive',
           resumeMs: selection.kind === 'live' ? 0 : lease.resume * 1000 };
@@ -54,13 +69,13 @@ export class ServerPlayback {
         if (active.playing) active.playedMs += Math.min(now - active.last, 1000);
         active.playing = state.status === 'playing';
         active.last = now;
+        const newlyEnded = state.status === 'ended' && !active.progress.finished;
         if (!['loading', 'released', 'error'].includes(state.status)) {
           active.sampled = true;
           active.progress = { position: Math.floor(state.positionMs / 1000), duration: Math.floor(state.durationMs / 1000),
             played: Math.floor(active.playedMs / 1000), finished: state.status === 'ended' };
         }
-        if (now - active.saved >= 20_000 || state.status === 'ended' && !active.progress.finished) {
-          active.saved = now;
+        if (newlyEnded) {
           const progress = { ...active.progress };
           void this.queue(() => this.api.checkpoint(active.lease.id, progress)).catch(() => undefined);
         }
@@ -69,6 +84,7 @@ export class ServerPlayback {
         const active = this.active.get(media.id);
         if (!active) return;
         this.active.delete(media.id);
+        if (active.timer !== undefined) window.clearInterval(active.timer);
         try {
           if (active.sampled) await this.api.checkpoint(active.lease.id, active.progress);
         } finally { await this.api.stop(active.lease.id); }
