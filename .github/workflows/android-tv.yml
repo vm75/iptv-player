@@ -2,7 +2,7 @@ name: Android TV A1
 on:
   workflow_dispatch:
   push:
-    branches: [main, a1-tv-followup]
+    branches: [main]
     paths:
       - 'apps/android-tv/**'
       - 'apps/web-ui/**'
