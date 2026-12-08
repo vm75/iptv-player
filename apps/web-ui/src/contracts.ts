@@ -23,6 +23,8 @@ export interface MediaDescriptor {
   url: string;
   subtitles?: { url: string; language: string; label: string }[];
   resumeMs?: number;
+  userAgent?: string;
+  serverLease?: boolean;
   loop?: boolean;
 }
 
