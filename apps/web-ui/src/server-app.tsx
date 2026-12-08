@@ -51,6 +51,7 @@ export function ServerApp({ bridge }: { bridge: NativeServerBridge }) {
   const [label, setLabel] = useState('');
   const [url, setUrl] = useState('');
   const [token, setToken] = useState('');
+  const [allowHttpMedia, setAllowHttpMedia] = useState(false);
   useDirectionalFocus();
   useLayoutEffect(() => { document.documentElement.classList.add('tv'); }, []);
   useEffect(() => {
@@ -66,9 +67,10 @@ export function ServerApp({ bridge }: { bridge: NativeServerBridge }) {
     setError('');
     setLoading(true);
     try {
-      const next = await bridge.save(label, url, token);
+      const next = await bridge.save(label, url, token, allowHttpMedia);
       setGrants(next);
       setToken('');
+      setAllowHttpMedia(false);
       const added = next.find(grant => !grants.some(old => old.id === grant.id));
       if (added) choose(added.id);
       setLabel('');
@@ -91,6 +93,7 @@ export function ServerApp({ bridge }: { bridge: NativeServerBridge }) {
       <label>Connection label<input value={label} required onChange={event => setLabel(event.target.value)} /></label>
       <label>Server HTTPS URL<input type="url" value={url} required placeholder="https://iptv.example.net" onChange={event => setUrl(event.target.value)} /></label>
       <label>Client token<input type="password" autoComplete="off" value={token} required onChange={event => setToken(event.target.value)} /></label>
+      <label><input type="checkbox" checked={allowHttpMedia} onChange={event => setAllowHttpMedia(event.target.checked)} />Allow unencrypted direct media (only if your authorized portal requires it)</label>
       <Button primary type="submit" disabled={loading || !label.trim() || !url.trim() || !token.trim()}>Connect</Button>
     </form>
   </div>;
@@ -98,7 +101,7 @@ export function ServerApp({ bridge }: { bridge: NativeServerBridge }) {
 
 function Connected({ bridge, grant, chooseGrant }: { bridge: NativeServerBridge; grant: SavedGrant; chooseGrant: () => void }) {
   const api = useMemo(() => new ServerApi(bridge.transport(grant.id)), [bridge, grant.id]);
-  const playback = useMemo(() => new ServerPlayback(api), [api]);
+  const playback = useMemo(() => new ServerPlayback(api, grant.allowHttpMedia), [api, grant.allowHttpMedia]);
   const [route, setRoute] = useState<Route>({ page: 'Home' });
   const [revision, setRevision] = useState(0);
   const [online, setOnline] = useState<boolean | null>(null);
