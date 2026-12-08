@@ -1,8 +1,8 @@
 # A2 server foundation — verification
 
 Base: `04d2894c7ed85ac7efccd8a8749fa4ba2cf94812` (accepted A0/A1).
-A2 awaits acceptance. No changes to Python reference implementation, Android
-TV or GTK. This branch introduces a separate Axum/Tokio composition root.
+A2 introduces a separate Axum/Tokio composition root. See the
+[manual acceptance record](#manual-acceptance-record-december-8-2026) below.
 
 ## Configuration and operation
 
@@ -144,10 +144,10 @@ favorites, resume/history and event delivery. Restart the server and confirm
 the database state is retained. Confirm a wrong token returns 401, a different
 account connection returns 403, and another client's lease returns 404.
 
-## Remaining gates and scope
+## Acceptance gates and scope
 
-CI must pass for the final implementation commit. Authorized live playback
-and manual isolation checks remain user-run. The existing provider
+CI must pass for the final implementation commit. Authorized live playback,
+manual isolation and restart persistence must be verified. The existing provider
 regression suite covers additional M6 scenarios (transient failure,
 pagination, favorites and release). Differential parity is a normalized
 protocol comparison, not full byte-for-byte proof. Pairing and credential
@@ -169,6 +169,30 @@ Implementation tested at `2111aa72c0af3efdc534824bffb568fde4b9e60c`.
 | Standalone server integration | Both synthetic portals passed catalog and metadata checks and live, movie and episode media reads. MAG520 signed-link cleanup passed. |
 | Playback lease follow-up | A separate Generic fixture check confirmed that a matching idempotent retry returned the same lease, a changed selection returned 409, and a second client on the account received 429 until the lease closed. |
 | GitHub Actions | All four A2 test steps passed. [A2 server run 48171633053](https://github.com/vm75/iptv-player/actions/runs/48171633053). |
-| Authorized live portal and manual isolation | Pending. No authorized portal configuration or selected media IDs were supplied for this run. |
 
-A2 remains open pending authorized live-portal verification.
+## Manual acceptance record (December 8, 2026)
+
+The authorized server was running on loopback with one MAG520 account and
+one client grant. The smoke ran on that server. The isolation and checkpoint
+checks used a disposable SQLite backup, two new profiles on the authorized
+account, an additional client sharing the owner profile, and a separately
+provisioned offline test account.
+
+| Check | Status | Evidence |
+| --- | --- | --- |
+| API media discovery | Passed | The API supplied visible category and catalog IDs for live, movie and series. The chosen series had a complete episode hierarchy. |
+| Authorized MAG520 smoke with `--media` | Passed | The repository smoke exited successfully. It refreshed the selected catalogs, fetched metadata and the live EPG, verified the series hierarchy, resolved all three playback links, read a nonempty sample from each, and refreshed portal favorites with read-only requests to the portal. |
+| Smoke session cleanup and existing viewing history | Passed | All three sessions closed with zero saved progress, and the viewing-history snapshot stayed the same. Their lease IDs returned 404 after restart. The user authorized the MAG520 last-tuned channel update. |
+| Authentication and account isolation | Passed | An unknown token received 401. The two provisioned accounts each received 403 for the other's connection route. The offline grant could access its own scope only, returned an empty catalog, and received 404 for the authorized account's movie even when given the other profile ID. |
+| Profile and event isolation | Passed | The authorized account's profiles shared the catalog. Local favorites, resume and history stayed within the owner profile and were visible to its second client. Catalog invalidations reached the authorized account's clients. The favorite invalidation reached only clients on the owner profile. The offline account received neither event. |
+| Client lease ownership and explicit cleanup | Passed | The owner read the lease and recovered it with an idempotent retry. The other clients received 404 for GET, PUT and DELETE, including the client sharing the owner profile. A same-account playback start received 429 while the lease was active. The owner's DELETE removed the lease, and a subsequent start reopened the movie at the saved 43-second position. |
+| Original server restart | Passed | After an approved graceful restart, the original server returned to ready on port 8080. Grants, sampled catalogs, the series hierarchy, watch state, history and favorites matched their pre-restart snapshots. |
+| Checkpoint persistence on the backup | Passed | A separate restart preserved the disposable profile's movie checkpoint, history and local favorite. The first movie lease after restart resumed at 43 seconds. |
+| Active lease cleanup on shutdown | Passed | The disposable server closed the active movie session during graceful shutdown. After restart the old lease returned 404. |
+| Immediate provider-side URL revocation | Failed comparison | The same expiry-bearing movie URL returned HTTP 206 before and after graceful shutdown. Media access persisted at the time of the check. The server performs provider release on a best-effort basis and exposes no acknowledgment. Provider-side release on the authorized portal remains unverified. |
+| Exact equality of the combined favorites response across the smoke | Failed comparison | The endpoint combines local favorites and the portal cache that the smoke refreshes. The smoke sent no local favorite writes or portal favorite toggles. The combined snapshot is unsuitable for checking whether local favorites changed. |
+| Additional live account and Generic MAG250 | Blocked | No second authorized portal identity or Generic MAG250 grant was provisioned. The offline grant exercised the server's account boundary. Prior fixture results cover both device modes. |
+
+The documented A2 acceptance gates are satisfied for the provisioned MAG520
+configuration. CI passed on the implementation commit, and the authorized
+media smoke, server-side lease cleanup, isolation and restart checks passed.
