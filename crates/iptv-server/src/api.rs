@@ -242,9 +242,19 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
     Ok(Json(json!({"updated": true})))
 }
 
-async fn history(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+#[derive(Deserialize)]
+struct HistoryQuery { view: Option<String> }
+
+async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<HistoryQuery>) -> Result<Json<Value>> {
     let grant = auth(&app, &headers)?;
-    let rows = app.store.run(move |db| db.personal_items(grant.profile, PersonalView::Recent, 50))
+    let view = match query.view.as_deref() {
+        None | Some("recent") => PersonalView::Recent,
+        Some("live") => PersonalView::LiveHistory,
+        Some("resume") => PersonalView::Resume,
+        Some("next") => PersonalView::ContinueSeries,
+        _ => return Err(Error::invalid()),
+    };
+    let rows = app.store.run(move |db| db.personal_items(grant.profile, view, 50))
         .await.map_err(|_| Error::internal())?;
     Ok(Json(json!(rows.into_iter().map(|r| json!({"item": entry(r.entry),
         "episode": r.episode, "last_played": r.last_played})).collect::<Vec<_>>())))
