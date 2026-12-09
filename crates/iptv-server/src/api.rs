@@ -8,7 +8,7 @@ use axum::{
     Json, Router,
 };
 use iptv_core::{diagnostics, kind_name, Command};
-use iptv_library::{Entry, PersonalView};
+use iptv_library::{BrowseSort, Entry, PersonalView};
 use iptv_providers::stalker::Kind;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -261,12 +261,23 @@ async fn category_visibility(State(app): State<Shared>, headers: HeaderMap, Json
 #[derive(Deserialize)]
 struct CatalogQuery {
     kind: String,
+    sort: Option<String>,
+    pin_favorites: Option<bool>,
     category: Option<String>,
     #[serde(default)]
     q: String,
     limit: Option<u32>,
     #[serde(default)]
     offset: u32,
+}
+
+pub(crate) fn browse_sort(value: Option<&str>) -> Result<BrowseSort> {
+    match value {
+        None | Some("name") => Ok(BrowseSort::Name),
+        Some("name_desc") => Ok(BrowseSort::NameDescending),
+        Some("updated") => Ok(BrowseSort::Updated),
+        _ => Err(Error::invalid()),
+    }
 }
 
 async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<CatalogQuery>) -> Result<Json<Value>> {
@@ -278,8 +289,11 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
         return Err(Error::invalid());
     }
     diagnostics::log(format_args!("catalog read kind={kind} category_selected={} filtered={} limit={limit} offset={}", query.category.is_some(), !query.q.is_empty(), query.offset));
+    let sort = browse_sort(query.sort.as_deref())?;
+    let pin = query.pin_favorites.unwrap_or(true);
+    diagnostics::log(format_args!("catalog order sort={sort:?} pin_favorites={pin}"));
     let rows = app.reads.run(move |db| db.server_catalog(grant.profile, kind, query.category.as_deref(),
-        &query.q, limit, query.offset)).await.map_err(|_| Error::internal())?;
+        &query.q, limit, query.offset, sort, pin)).await.map_err(|_| Error::internal())?;
     let portal = app.portal(&grant);
     diagnostics::log(format_args!("catalog result kind={kind} rows={}", rows.len()));
     let _trace = diagnostics::Span::new("catalog.serialize");
