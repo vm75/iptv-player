@@ -51,9 +51,9 @@ export function Favorite({ title, active, portal, action }: { title: string; act
   return <IconButton className={`favorite ${highlighted ? 'is-favorite' : ''}`} label={label} aria-pressed={active} onClick={action}><Heart fill={highlighted ? 'currentColor' : 'none'} /></IconButton>;
 }
 
-export function Card({ item, open, favorite, active, portalFavorite, progress, caption, onHold }: {
+export function Card({ item, open, favorite, active, portalFavorite, progress, caption, onHold, passiveFavorite }: {
   item: Media; open: () => void; favorite?: () => void; active?: boolean; portalFavorite?: boolean;
-  progress?: number; caption?: string; onHold?: () => void;
+  progress?: number; caption?: string; onHold?: () => void; passiveFavorite?: boolean;
 }) {
   const holdTimer = useRef<number | undefined>(undefined);
   const held = useRef(false);
@@ -96,7 +96,7 @@ export function Card({ item, open, favorite, active, portalFavorite, progress, c
       <strong>{item.title}</strong>
       {item.kind !== 'Live TV' && <small>{caption ?? item.meta}</small>}
     </button>
-    {favorite && <Favorite title={item.title} active={!!active} portal={portalFavorite} action={favorite} />}
+    {passiveFavorite ? <span className={`favorite favorite-indicator ${active || portalFavorite ? 'is-favorite' : ''}`} aria-hidden="true"><Heart fill={active || portalFavorite ? 'currentColor' : 'none'} /></span> : favorite && <Favorite title={item.title} active={!!active} portal={portalFavorite} action={favorite} />}
   </article>;
 }
 
