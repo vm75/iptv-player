@@ -306,6 +306,12 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert_eq!(request(&router,"GET","/api/v1/catalog?kind=movie&sort=updated&pin_favorites=false",Some(A),None).await.0,StatusCode::OK);
     assert_eq!(request(&router,"GET","/api/v1/catalog?kind=movie&sort=bad",Some(A),None).await.0,StatusCode::BAD_REQUEST);
     assert_eq!(request(&router,"GET","/api/v1/favorites?sort=bad",Some(A),None).await.0,StatusCode::BAD_REQUEST);
+    for sort in ["channel_number","channel_number_desc"] {
+        assert_eq!(request(&router,"GET",&format!("/api/v1/catalog?kind=live&sort={sort}"),Some(A),None).await.0,StatusCode::OK);
+        assert_eq!(request(&router,"GET",&format!("/api/v1/favorites?kind=live&sort={sort}"),Some(A),None).await.0,StatusCode::OK);
+        assert_eq!(request(&router,"GET",&format!("/api/v1/catalog?kind=movie&sort={sort}"),Some(A),None).await.0,StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(request(&router,"GET","/api/v1/catalog?kind=live&sort=updated",Some(A),None).await.0,StatusCode::BAD_REQUEST);
     app.stop().await;
     server.abort();
 }
