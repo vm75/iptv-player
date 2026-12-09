@@ -48,6 +48,8 @@ impl Events {
 
 pub struct App {
     pub store: Store,
+    pub reads: Store,
+    pub history_reads: Store,
     pub portals: HashMap<String, Arc<Portal>>,
     grants: Vec<Grant>,
     pub sessions: crate::sessions::Sessions,
@@ -110,12 +112,34 @@ impl App {
                 profile_name: profile.name, digest: token_digest(&client.token),
             });
         }
+        let mut migrated = HashSet::new();
+        for grant in &grants {
+            if migrated.insert(grant.account.clone()) {
+                library.migrate_shared_favorites(&accounts[&grant.account].0, grant.base_profile)
+                    .map_err(|_| "Cannot migrate shared favorites")?;
+            }
+        }
+        library.enable_server_wal().map_err(|_| "Cannot enable SQLite WAL")?;
+        let (reads, history_reads) = if config.database.as_os_str() == ":memory:" {
+            (None, None)
+        } else {
+            (Some(Store::new(Library::open_server_reader(&config.database).map_err(|_| "Cannot open catalog reader")?)),
+             Some(Store::new(Library::open_server_reader(&config.database).map_err(|_| "Cannot open history reader")?)))
+        };
         let store = Store::new(library);
+        let reads = reads.unwrap_or_else(|| store.clone());
+        let history_reads = history_reads.unwrap_or_else(|| store.clone());
         let portals = accounts.into_iter().map(|(id, (key, label, config))|
             (id, Arc::new(Portal::new(key, label, config, store.clone())))).collect();
         let (shutdown, _) = watch::channel(false);
         let sessions = grants.iter().map(|grant| (grant.client.clone(), tokio::sync::Mutex::new(None))).collect();
-        Ok(Arc::new(Self { store, portals, grants, sessions, events: Events::new(), shutdown }))
+        Ok(Arc::new(Self { store, reads, history_reads, portals, grants, sessions, events: Events::new(), shutdown }))
+    }
+
+    /// Deterministic default: the first configured grant on each account.
+    pub fn default_grants(&self) -> Vec<Grant> {
+        let mut seen = HashSet::new();
+        self.grants.iter().filter(|g| seen.insert(g.account.clone())).cloned().collect()
     }
 
     pub fn authenticate(&self, token: &str) -> Option<Grant> {
