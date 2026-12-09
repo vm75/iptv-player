@@ -149,8 +149,9 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
     assert_eq!(profile_request(&router,"GET",path,Some(A),Some(child_id),None).await.1["items"][0]["watched"],false);
     assert_eq!(profile_request(&router,"GET","/api/v1/history?view=next",Some(A),Some(child_id),None).await.1,json!([]));
     assert_eq!(profile_request(&router,"PUT","/api/v1/favorites",Some(A),Some(child_id),Some(json!({"kind":"movie","id":"same-id","value":true}))).await.0,StatusCode::OK);
-    assert_eq!(request(&router,"GET",path,Some(A),None).await.1["items"][0]["favorite"],true);
-    assert_eq!(request(&router,"GET",path,Some(B),None).await.1["items"][0]["favorite"],true);
+    assert_eq!(profile_request(&router,"GET",path,Some(A),Some(child_id),None).await.1["items"][0]["favorite"],true);
+    assert_eq!(request(&router,"GET",path,Some(A),None).await.1["items"][0]["favorite"],false);
+    assert_eq!(request(&router,"GET",path,Some(B),None).await.1["items"][0]["favorite"],false);
     assert_eq!(request(&router,"GET",path,Some(C),None).await.1["items"][0]["favorite"],false);
     assert_eq!(profile_request(&router,"PUT","/api/v1/watch",Some(A),Some(child_id),Some(json!({"kind":"movie","id":"same-id","watched":true}))).await.0,StatusCode::OK);
     let rename=format!("/api/v1/profiles/{child_id}");
@@ -237,7 +238,7 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert_eq!(request(&router,"GET","/api/v1/search?q=Movie",Some(A),None).await.1["items"][0]["id"], "7");
     assert_eq!(request(&router,"PUT","/api/v1/favorites",Some(A),Some(json!({"kind":"movie","id":"7","value":true}))).await.0, StatusCode::OK);
     assert_eq!(request(&router,"GET","/api/v1/catalog?kind=movie",Some(A),None).await.1["items"][0]["favorite"], true);
-    assert_eq!(request(&router,"GET","/api/v1/favorites",Some(B),None).await.1[0]["id"],"7");
+    assert_eq!(request(&router,"GET","/api/v1/favorites",Some(B),None).await.1,json!([]));
     assert_eq!(request(&router,"GET","/api/v1/favorites",Some(C),None).await.1,json!([]));
     let (status, session) = request(&router,"POST","/api/v1/playback",Some(A),Some(json!({"kind":"movie","id":"7"}))).await;
     assert_eq!(status,StatusCode::OK);
@@ -297,16 +298,14 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert_eq!(request(&router, "POST", "/api/v1/series", Some(A), Some(json!({"id":"9"}))).await.1["count"], 1);
     assert_eq!(trace.lock().unwrap().len(), count + 4, "manual refresh still contacts the provider");
     let before = trace.lock().unwrap().len();
-    let (status, movies) = request(&router, "GET", "/api/v1/favorites?kind=movie&sync=true", Some(A), None).await;
+    let (status, movies) = request(&router, "GET", "/api/v1/favorites?kind=movie&sort=name_desc", Some(A), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(movies.as_array().unwrap().iter().any(|r| r["id"]=="71" && r["portal_favorite"]==true));
-    assert!(movies.as_array().unwrap().iter().all(|r| r["kind"]=="movie"));
-    let (status, shows) = request(&router, "GET", "/api/v1/favorites?kind=series&sync=true", Some(B), None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(shows[0]["id"], "93");
-    assert_eq!(shows[0]["portal_favorite"], true);
-    assert_eq!(trace.lock().unwrap().len(), before + 1, "movie and series share one VOD refresh");
-    assert_eq!(request(&router, "GET", "/api/v1/favorites?kind=series", Some(C), None).await.1, json!([]));
+    assert_eq!(movies[0]["id"],"7");
+    assert_eq!(request(&router,"GET","/api/v1/favorites?kind=series&sort=updated",Some(B),None).await.1,json!([]));
+    assert_eq!(trace.lock().unwrap().len(),before,"favorite reads do not access the provider");
+    assert_eq!(request(&router,"GET","/api/v1/catalog?kind=movie&sort=updated&pin_favorites=false",Some(A),None).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET","/api/v1/catalog?kind=movie&sort=bad",Some(A),None).await.0,StatusCode::BAD_REQUEST);
+    assert_eq!(request(&router,"GET","/api/v1/favorites?sort=bad",Some(A),None).await.0,StatusCode::BAD_REQUEST);
     app.stop().await;
     server.abort();
 }
