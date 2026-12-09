@@ -94,13 +94,21 @@ test('native A3 uses server data, sends favorite, and resumes and closes a lease
   await expect(page.getByText('Oppenheimer')).toHaveCount(0);
   await page.getByRole('link', { name: 'Movies', exact: true }).click();
   await expect(page.locator('#content :focus')).toHaveCount(1);
-  const inactive = page.getByRole('button', { name: 'Add Authorized test movie to favorites' });
-  const inactiveColor = await inactive.evaluate(button => getComputedStyle(button).color);
-  await inactive.click();
-  const active = page.getByRole('button', { name: 'Remove Authorized test movie from favorites' });
-  await expect(active).toHaveAttribute('aria-pressed', 'true');
-  await expect(active.locator('svg')).toHaveAttribute('fill', 'currentColor');
-  expect(await active.evaluate(button => getComputedStyle(button).color)).not.toBe(inactiveColor);
+  const grid = page.locator('.poster-grid');
+  const card = grid.getByRole('button', { name: /Authorized test movie Resume at/ });
+  const indicator = grid.locator('.favorite-indicator');
+  await expect(grid.getByRole('button')).toHaveCount(1);
+  await expect(indicator).toHaveAttribute('aria-hidden', 'true');
+  await expect(indicator.locator('svg')).toHaveAttribute('fill', 'none');
+  await card.focus();
+  await page.keyboard.down('Enter');
+  const menu = page.getByRole('dialog', { name: 'Authorized test movie' });
+  await expect(menu).toBeVisible();
+  await page.keyboard.up('Enter');
+  await menu.getByRole('button', { name: 'Add to favorites' }).click();
+  await expect(indicator).toHaveClass(/is-favorite/);
+  await expect(indicator.locator('svg')).toHaveAttribute('fill', 'currentColor');
+  await expect(card).toBeFocused();
   await page.getByRole('button', { name: /Authorized test movie Resume at/ }).click();
   await expect(page.getByText('Real API description')).toBeVisible();
   await page.getByRole('button', { name: 'Resume', exact: true }).click();
@@ -186,6 +194,7 @@ test('server catalog renders artwork and edits profile category visibility', asy
   await categories.getByRole('button', { name: 'Test category' }).click();
   await categories.getByRole('button', { name: 'Edit categories' }).click();
   const editor = page.getByRole('dialog', { name: 'Edit categories' });
+  await expect(editor.getByRole('searchbox')).toHaveCount(0);
   await editor.getByRole('checkbox', { name: /Test category/ }).focus();
   await page.keyboard.press('Enter');
   await expect(editor.getByText('Excluded')).toBeVisible();
@@ -314,4 +323,23 @@ test('Back from Home playback returns to the exact card, including fullscreen li
     await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
     await expect(card).toBeFocused();
   }
+});
+
+test('revisiting a cached page avoids duplicate catalog and history reads', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('region', { name: 'Watch Next' }).getByText('Next test episode')).toBeVisible();
+  const count = (path: string) => page.evaluate(prefix => (window as any).a3Test.requests.filter(
+    (request: any) => request.method === 'GET' && request.path.startsWith(prefix)).length, path);
+  const history = await count('/api/v1/history?');
+  await page.getByRole('link', { name: 'Movies', exact: true }).click();
+  await expect(page.locator('.poster-grid .card')).toHaveCount(1);
+  const catalog = await count('/api/v1/catalog?');
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Watch Next' }).getByText('Next test episode')).toBeVisible();
+  expect(await count('/api/v1/history?')).toBe(history);
+  await page.getByRole('link', { name: 'Movies', exact: true }).click();
+  await expect(page.locator('.poster-grid .card')).toHaveCount(1);
+  expect(await count('/api/v1/catalog?')).toBe(catalog);
+  await page.evaluate(() => (window as any).a3Test.event('catalog'));
+  await expect.poll(() => count('/api/v1/catalog?')).toBeGreaterThan(catalog);
 });
