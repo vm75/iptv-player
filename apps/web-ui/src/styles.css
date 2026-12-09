@@ -135,6 +135,8 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .favorite { color: inherit; }
 .favorite.is-favorite, .rows .favorite { color: var(--accent); }
 .card > .favorite { position: absolute; top: 7px; right: 7px; background: var(--bg); border-radius: 50%; }
+.card > .favorite-indicator { display: grid; place-items: center; width: 34px; height: 34px; pointer-events: none; color: var(--muted); }
+.card > .favorite-indicator.is-favorite { color: var(--accent); }
 .card > .favorite svg { width: 19px; height: 19px; }
 .browse-layout { display: grid; grid-template-columns: 228px minmax(0, 1fr); gap: 20px; }
 .categories { padding: 8px; min-height: 0; align-self: stretch; }
