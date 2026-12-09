@@ -143,6 +143,12 @@ export class ServerApi {
   markEpisode(id: string, season: string, episode: string, watched: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'episode', id, season, episode, watched });
   }
+  markSeason(id: string, season: string, watched: boolean) {
+    return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'season', id, season, watched });
+  }
+  markSeries(id: string, watched: boolean) {
+    return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'series', id, watched });
+  }
   start(selection: Selection, key: string, browser = false) { return this.call<Lease>('POST', endpoint(browser ? 'browser/playback' : 'playback'), selection, key); }
   checkpoint(id: number, progress: Checkpoint) { return this.call<{ updated: boolean }>('PUT', endpoint('playback/' + id), progress); }
   stop(id: number) { return this.call<{ closed: boolean }>('DELETE', endpoint('playback/' + id)); }
