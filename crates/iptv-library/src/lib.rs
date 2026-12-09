@@ -559,6 +559,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_channel_numbers_sort_numerically_with_unknowns_last() {
+        let mut db=Library::memory().unwrap();
+        let p=db.profile("portal","Default").unwrap();
+        db.category("portal","live","news","News").unwrap();
+        let items=[
+            ("a",r#"{"number":"10"}"#),
+            ("b",r#"{"number":2}"#),
+            ("c",r#"{"number":"1"}"#),
+            ("d",r#"{"number":"unknown"}"#),
+            ("e","{}"),
+        ].map(|(id,raw)|Item{id:id.into(),kind:"live".into(),parent:None,title:id.into(),raw:raw.into(),added:None});
+        db.merge_category("portal","live","news",&items,true).unwrap();
+        db.favorite(p,"live","a",true).unwrap();
+        for (sort,pin,expected) in [
+            (BrowseSort::ChannelNumber,false,["c","b","a","d","e"]),
+            (BrowseSort::ChannelNumber,true,["a","c","b","d","e"]),
+            (BrowseSort::ChannelNumberDescending,false,["a","b","c","d","e"]),
+            (BrowseSort::ChannelNumberDescending,true,["a","b","c","d","e"]),
+        ] {
+            for category in [None,Some("news")] {
+                let mut ids=Vec::new();
+                for offset in 0..5 {
+                    let rows=db.server_catalog(p,"live",category,"",1,offset,sort,pin).unwrap();
+                    ids.push(rows[0].item.id.clone());
+                }
+                assert_eq!(ids,expected);
+            }
+        }
+        db.favorite(p,"live","b",true).unwrap();
+        assert_eq!(db.server_favorite_entries_sorted(p,Some("live"),false,1,0,BrowseSort::ChannelNumber).unwrap()[0].item.id,"b");
+        assert_eq!(db.server_favorite_entries_sorted(p,Some("live"),false,1,0,BrowseSort::ChannelNumberDescending).unwrap()[0].item.id,"a");
+    }
+
+    #[test]
     fn server_browse_sort_and_pin_are_consistent_across_pages_and_profiles() {
         let mut db=Library::memory().unwrap();
         let a=db.profile("portal","A").unwrap();
