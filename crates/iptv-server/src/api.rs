@@ -369,15 +369,18 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
     let rows = app.store.run(move |db| {
         let mut rows = Vec::new();
         for mut row in db.personal_items(grant.profile, view, 50)? {
+            let mut known_catalog_id = None;
             if matches!(view, PersonalView::ContinueSeries) {
                 let Some(mut next) = db.next_episode(grant.profile, &crate::media::series_id(&row.entry))? else { continue; };
+                if row.entry.item.kind == "series" { known_catalog_id = Some(row.entry.item.id.clone()); }
                 next.entry.item.title = format!("{} · {}", row.entry.item.title, next.entry.item.title);
                 next.entry.item.raw = row.entry.item.raw;
                 row = next;
             }
-            let catalog_id = match &row.episode {
-                Some(e) => db.series_catalog_id(grant.profile, &e.0)?,
-                None => None,
+            let catalog_id = match (known_catalog_id, &row.episode) {
+                (Some(id), _) => Some(id),
+                (None, Some(e)) => db.series_catalog_id(grant.profile, &e.0)?,
+                (None, None) => None,
             };
             rows.push(json!({"item": entry(row.entry, portal.artwork_base()), "episode": row.episode,
                 "catalog_id": catalog_id, "last_played": row.last_played}));
