@@ -1,4 +1,5 @@
 // A2 HTTP contract. Keep provider credentials and raw provider responses on the server.
+export type BrowseSort = 'name' | 'name_desc' | 'updated';
 export type ServerKind = 'live' | 'movie' | 'series';
 export type ServerItem = {
   id: string; kind: ServerKind | 'episode'; parent: string | null; title: string;
@@ -100,8 +101,8 @@ export class ServerApi {
   refresh(kind: ServerKind, category?: string) {
     return this.call<{ count: number }>('POST', endpoint('catalog/refresh'), { kind, ...(category === undefined ? {} : { category }) });
   }
-  catalog(kind: ServerKind, offset = 0, category?: string, q = '', limit = 100) {
-    return this.call<{ items: ServerItem[]; limit: number }>('GET', endpoint('catalog', { kind, offset, q, limit, ...(category === undefined ? {} : { category }) }));
+  catalog(kind: ServerKind, offset = 0, category?: string, q = '', limit = 100, sort: BrowseSort = 'name', pinFavorites = true) {
+    return this.call<{ items: ServerItem[]; limit: number }>('GET', endpoint('catalog', { kind, offset, q, limit, sort, pin_favorites: pinFavorites, ...(category === undefined ? {} : { category }) }));
   }
   search(q: string, offset = 0, limit = 100) {
     return this.call<{ items: ServerItem[]; limit: number }>('GET', endpoint('search', { q, offset, limit }));
@@ -110,8 +111,8 @@ export class ServerApi {
   epg(id: string, force = false) { return this.call<Guide>('GET', endpoint('epg', { id, force })); }
   series(id: string) { return this.call<Series>('GET', endpoint('series', { id })); }
   refreshSeries(id: string) { return this.call<{ count: number }>('POST', endpoint('series'), { id }); }
-  favorites(kind?: ServerKind, offset = 0, force = false) {
-    return this.call<ServerItem[]>('GET', endpoint('favorites', { sync: true, offset, limit: kind ? 100 : 200, ...(kind ? { kind } : {}), ...(force ? { force: true } : {}) }));
+  favorites(kind?: ServerKind, offset = 0, force = false, sort: BrowseSort = 'name') {
+    return this.call<ServerItem[]>('GET', endpoint('favorites', { sort, sync: true, offset, limit: kind ? 100 : 200, ...(kind ? { kind } : {}), ...(force ? { force: true } : {}) }));
   }
   favorite(kind: ServerKind, id: string, value: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value });
