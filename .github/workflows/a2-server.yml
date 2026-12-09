@@ -1,7 +1,7 @@
 name: A2 server
 on:
   push:
-    branches: [a2-server-foundation]
+    branches: [a2-server-foundation, a3-android-tv-core]
   pull_request:
     paths:
       - 'crates/**'
@@ -11,6 +11,9 @@ on:
       - 'Cargo.lock'
       - '.github/workflows/a2-server.yml'
   workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

@@ -1,13 +1,14 @@
-use crate::state::{Grant, Shared};
+use crate::{portals::Portal, state::{Grant, Shared}};
 use axum::{
-    extract::{Path, Query, State, WebSocketUpgrade, ws::{Message, WebSocket}},
+    extract::{MatchedPath, Path, Query, Request, State, WebSocketUpgrade, ws::{Message, WebSocket}},
+    middleware::{self, Next},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
-use iptv_core::{kind_name, Command};
-use iptv_library::{Entry, PersonalView, Sort};
+use iptv_core::{diagnostics, kind_name, Command};
+use iptv_library::{BrowseSort, Entry, PersonalView};
 use iptv_providers::stalker::Kind;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -19,10 +20,12 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/capabilities", get(capabilities))
         .route("/api/v1/portals", get(portals))
         .route("/api/v1/portals/{id}/connection", get(connection).post(connect))
-        .route("/api/v1/profiles", get(profiles))
-        .route("/api/v1/categories", get(categories))
+        .route("/api/v1/profiles", get(profiles).post(create_profile))
+        .route("/api/v1/profiles/{id}", put(rename_profile))
+        .route("/api/v1/categories", get(categories).put(category_visibility))
         .route("/api/v1/catalog", get(catalog))
         .route("/api/v1/catalog/refresh", post(refresh))
+        .route("/api/v1/catalog/sync", post(sync))
         .route("/api/v1/watch", get(watch).put(mark))
         .route("/api/v1/history", get(history))
         .route("/api/v1/events", get(events))
@@ -34,7 +37,35 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/portal-favorites", get(crate::media::portal_favorites).post(crate::media::refresh_portal_favorites))
         .route("/api/v1/playback", post(crate::sessions::start))
         .route("/api/v1/playback/{id}", get(crate::sessions::describe).put(crate::sessions::checkpoint).delete(crate::sessions::stop))
+        .route_layer(middleware::from_fn(log_slow_request))
         .with_state(app)
+}
+
+// Record latency without logging bearer tokens, query strings, IDs or stream URLs.
+async fn log_slow_request(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let route = request.extensions().get::<MatchedPath>().map(|p| p.as_str().to_owned()).unwrap_or_default();
+    let started = std::time::Instant::now();
+    let id = diagnostics::id();
+    diagnostics::log(format_args!("api start id={id} method={method} route={route}"));
+    let response = if diagnostics::enabled() {
+        let future = next.run(request);
+        tokio::pin!(future);
+        loop {
+            tokio::select! {
+                response = &mut future => break response,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+                    diagnostics::log(format_args!("api pending id={id} method={method} route={route} elapsed_ms={}", started.elapsed().as_millis()));
+                }
+            }
+        }
+    } else { next.run(request).await };
+    let elapsed = started.elapsed().as_millis();
+    diagnostics::log(format_args!("api end id={id} method={method} route={route} status={} elapsed_ms={elapsed}", response.status().as_u16()));
+    if elapsed >= 500 {
+        eprintln!("slow API: {method} {route} status={} duration_ms={elapsed}", response.status().as_u16());
+    }
+    response
 }
 
 pub(crate) struct Error(StatusCode, &'static str, &'static str, bool);
@@ -57,17 +88,33 @@ impl Error {
     pub(crate) fn missing() -> Self { Self(StatusCode::NOT_FOUND, "not_found", "Item not found in this profile", false) }
 }
 
-pub(crate) fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
+pub(crate) async fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
     let all_values = headers.get_all(header::AUTHORIZATION);
     let mut values = all_values.iter();
     let token = values.next().and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer ")).ok_or_else(Error::unauthorized)?;
     if values.next().is_some() { return Err(Error::unauthorized()); }
-    app.authenticate(token).ok_or_else(Error::unauthorized)
+    let mut grant = app.authenticate(token).ok_or_else(Error::unauthorized)?;
+    let all = headers.get_all("x-profile-id");
+    let mut selected = all.iter();
+    if let Some(value) = selected.next() {
+        let id = value.to_str().ok().and_then(|v| v.parse::<i64>().ok())
+            .filter(|id| *id > 0).ok_or_else(Error::invalid)?;
+        if selected.next().is_some() { return Err(Error::invalid()); }
+        if id != grant.base_profile {
+            let (account, client, base) = (app.portal(&grant).key.clone(), grant.client.clone(), grant.base_profile);
+            let profile = app.reads.run(move |db| db.connection_profiles(&account, &client, base))
+                .await.map_err(|_| Error::internal())?.into_iter().find(|p| p.id == id)
+                .ok_or_else(Error::forbidden)?;
+            grant.profile = profile.id;
+            grant.profile_name = profile.name;
+        }
+    }
+    Ok(grant)
 }
 
-fn scoped(app: &Shared, headers: &HeaderMap, id: &str) -> Result<Grant> {
-    let grant = auth(app, headers)?;
+async fn scoped(app: &Shared, headers: &HeaderMap, id: &str) -> Result<Grant> {
+    let grant = auth(app, headers).await?;
     if grant.account != id { return Err(Error::forbidden()); }
     Ok(grant)
 }
@@ -86,50 +133,94 @@ pub(crate) fn identifier(value: &str) -> bool {
 }
 
 // The raw provider JSON may contain commands, credentials or signed URLs.
-pub(crate) fn entry(row: Entry) -> Value {
+pub(crate) fn entry(row: Entry, artwork_base: &str) -> Value {
+    let artwork = entry_artwork(&row.item.raw, artwork_base);
     json!({"id": row.item.id, "kind": row.item.kind, "parent": row.item.parent,
-        "title": row.item.title, "added": row.item.added, "favorite": row.favorite,
-        "watched": row.watched, "position": row.position})
+        "title": row.item.title, "added": row.item.added, "favorite": row.favorite, "portal_favorite": row.portal_favorite,
+        "watched": row.watched, "position": row.position, "artwork": artwork})
+}
+
+pub(crate) fn entry_artwork(raw: &str, base: &str) -> Option<String> {
+    let raw = serde_json::from_str(raw).ok()?;
+    let artwork = iptv_core::artwork::artwork_url(&raw)?;
+    iptv_core::artwork::resolve_artwork_url(base, &artwork)
 }
 
 async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
-    app.store.run(|_| Ok::<_, std::convert::Infallible>(())).await.map_err(|_| Error::internal())?;
+    app.reads.run(|_| Ok::<_, std::convert::Infallible>(())).await.map_err(|_| Error::internal())?;
     Ok(Json(json!({"status": "ready", "api": 1})))
 }
 
 async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
-    auth(&app, &headers)?;
+    auth(&app, &headers).await?;
     Ok(Json(json!({"api": 1, "cached_catalog": true, "catalog_refresh": true,
         "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true})))
 }
 
 async fn portals(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     let portal = app.portal(&grant);
     Ok(Json(json!([{"id": grant.account, "label": portal.label}])))
 }
 
+fn profile_json(grant: &Grant, profile: iptv_library::Named) -> Value {
+    json!({"id":profile.id,"name":profile.name,"account":grant.account,"client":grant.client,
+        "default":profile.id==grant.base_profile})
+}
+
 async fn profiles(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
-    Ok(Json(json!([{"id": grant.profile, "name": grant.profile_name,
-        "account": grant.account, "client": grant.client}])))
+    let grant = auth(&app, &headers).await?;
+    let (account, client, base) = (app.portal(&grant).key.clone(), grant.client.clone(), grant.base_profile);
+    let rows = app.store.run(move |db| db.connection_profiles(&account, &client, base))
+        .await.map_err(|_| Error::internal())?;
+    Ok(Json(json!(rows.into_iter().map(|p| profile_json(&grant, p)).collect::<Vec<_>>())))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileName { name: String }
+
+async fn create_profile(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<ProfileName>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    if input.name.trim().is_empty() || input.name.len()>128 || input.name.chars().any(char::is_control) {
+        return Err(Error::invalid());
+    }
+    let (account, client, base) = (app.portal(&grant).key.clone(), grant.client.clone(), grant.base_profile);
+    let profile = app.store.run(move |db| db.create_connection_profile(&account, &client, base, &input.name))
+        .await.map_err(|_| Error::internal())?
+        .ok_or_else(|| Error(StatusCode::CONFLICT, "profile_unavailable", "Profile name unavailable or limit reached", false))?;
+    Ok(Json(profile_json(&grant, profile)))
+}
+
+async fn rename_profile(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<ProfileName>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    if id <= 0 || input.name.trim().is_empty() || input.name.len()>128 || input.name.chars().any(char::is_control) {
+        return Err(Error::invalid());
+    }
+    let (account, client, base) = (app.portal(&grant).key.clone(), grant.client.clone(), grant.base_profile);
+    let updated = app.store.run(move |db| db.rename_connection_profile(&account, &client, base, id, &input.name))
+        .await.map_err(|_| Error::internal())?;
+    if !updated { return Err(Error(StatusCode::CONFLICT, "profile_unavailable", "Profile cannot be renamed or name unavailable", false)); }
+    Ok(Json(json!({"updated":true})))
 }
 
 async fn connection(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
-    let grant = scoped(&app, &headers, &id)?;
+    let grant = scoped(&app, &headers, &id).await?;
     let portal = app.portal(&grant);
     let connected = portal.try_lock().map(|state| state.connected);
     Ok(Json(json!({"connected": connected, "busy": connected.is_none()})))
 }
 
 async fn connect(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
-    let grant = scoped(&app, &headers, &id)?;
+    let grant = scoped(&app, &headers, &id).await?;
     let portal = app.portal(&grant);
     // Own the operation independently of the HTTP response; a disconnect
     // cannot leave an unconsumed Connect event for the next request.
     tokio::spawn(async move {
         let mut state = portal.try_lock().ok_or_else(Error::busy)?;
         portal.connect(&mut state, grant.profile).await.map_err(|_| Error::portal())?;
+        // Connection and background catalog sync are separate operations.
+        // Explicit refresh clients must not race an unsolicited sync.
         Ok(Json(json!({"connected": true})))
     }).await.map_err(|_| Error::internal())?
 }
@@ -138,17 +229,40 @@ async fn connect(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<S
 struct CategoryQuery { kind: String }
 
 async fn categories(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<CategoryQuery>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
-    let rows = app.store.run(move |db| db.cached_categories(grant.profile, kind))
+    let rows = app.reads.run(move |db| db.cached_categories(grant.profile, kind))
         .await.map_err(|_| Error::internal())?;
     Ok(Json(json!(rows.into_iter().map(|r| json!({"id": r.id, "name": r.name,
         "hidden": r.hidden})).collect::<Vec<_>>())))
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CategoryVisibility { kind: String, id: String, hidden: bool }
+
+async fn category_visibility(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<CategoryVisibility>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    let kind = kind_name(kind(&input.kind)?);
+    if input.id == "*" || !identifier(&input.id) { return Err(Error::invalid()); }
+    let events = app.events.clone();
+    let updated = app.store.run(move |db| {
+        if !db.cached_categories(grant.profile, kind)?.iter().any(|row| row.id == input.id) {
+            return Ok(false);
+        }
+        db.exclude(grant.profile, kind, &input.id, input.hidden)?;
+        events.publish(grant.account, Some(grant.profile), "catalog");
+        Ok::<_, rusqlite::Error>(true)
+    }).await.map_err(|_| Error::internal())?;
+    if !updated { return Err(Error::missing()); }
+    Ok(Json(json!({"updated": true})))
+}
+
+#[derive(Deserialize)]
 struct CatalogQuery {
     kind: String,
+    sort: Option<String>,
+    pin_favorites: Option<bool>,
     category: Option<String>,
     #[serde(default)]
     q: String,
@@ -157,17 +271,35 @@ struct CatalogQuery {
     offset: u32,
 }
 
+pub(crate) fn browse_sort(value: Option<&str>, kind: Option<&str>) -> Result<BrowseSort> {
+    match value {
+        None | Some("name") => Ok(BrowseSort::Name),
+        Some("name_desc") => Ok(BrowseSort::NameDescending),
+        Some("updated") if kind != Some("live") => Ok(BrowseSort::Updated),
+        Some("channel_number") if kind == Some("live") => Ok(BrowseSort::ChannelNumber),
+        Some("channel_number_desc") if kind == Some("live") => Ok(BrowseSort::ChannelNumberDescending),
+        _ => Err(Error::invalid()),
+    }
+}
+
 async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<CatalogQuery>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
     let limit = query.limit.unwrap_or(50);
     if !(1..=200).contains(&limit) || query.q.len() > 512 ||
         query.category.as_ref().is_some_and(|c| c == "*" || !identifier(c)) {
         return Err(Error::invalid());
     }
-    let rows = app.store.run(move |db| db.query(grant.profile, kind, query.category.as_deref(),
-        &query.q, Sort::Name, limit, query.offset)).await.map_err(|_| Error::internal())?;
-    Ok(Json(json!({"items": rows.into_iter().map(entry).collect::<Vec<_>>(), "limit": limit})))
+    diagnostics::log(format_args!("catalog read kind={kind} category_selected={} filtered={} limit={limit} offset={}", query.category.is_some(), !query.q.is_empty(), query.offset));
+    let sort = browse_sort(query.sort.as_deref(),Some(kind))?;
+    let pin = query.pin_favorites.unwrap_or(true);
+    diagnostics::log(format_args!("catalog order sort={sort:?} pin_favorites={pin}"));
+    let rows = app.reads.run(move |db| db.server_catalog(grant.profile, kind, query.category.as_deref(),
+        &query.q, limit, query.offset, sort, pin)).await.map_err(|_| Error::internal())?;
+    let portal = app.portal(&grant);
+    diagnostics::log(format_args!("catalog result kind={kind} rows={}", rows.len()));
+    let _trace = diagnostics::Span::new("catalog.serialize");
+    Ok(Json(json!({"items": rows.into_iter().map(|row| entry(row, portal.artwork_base())).collect::<Vec<_>>(), "limit": limit})))
 }
 
 #[derive(Deserialize)]
@@ -175,7 +307,7 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
 struct Refresh { kind: String, category: Option<String> }
 
 async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Refresh>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     let kind = kind(&input.kind)?;
     if input.category.as_ref().is_some_and(|c| c == "*" || !identifier(c)) {
         return Err(Error::invalid());
@@ -184,57 +316,167 @@ async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Jso
     tokio::spawn(async move {
         let mut state = portal.try_lock().ok_or_else(Error::busy)?;
         portal.connect(&mut state, grant.profile).await.map_err(|_| Error::portal())?;
-        let key = portal.key.clone();
-        let events = app.events.clone();
-        let account = grant.account.clone();
         let count = if let Some(category) = input.category {
-            let (reply, result) = oneshot::channel();
-            portal.commands.send(Command::CategoryItems {
-                account: key.clone(), kind, id: category.clone(), refresh_live: kind == Kind::Live, reply,
-            }).map_err(|_| Error::portal())?;
-            let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
-            app.store.run(move |db| {
-                db.merge_category(&key, kind_name(kind), &category, &rows, true)?;
-                events.publish(account, None, "catalog");
-                Ok::<_, rusqlite::Error>(rows.len())
-            }).await.map_err(|_| Error::internal())?
+            refresh_items(&app, &portal, &grant, kind, category, kind == Kind::Live, true).await?
         } else {
-            let (reply, result) = oneshot::channel();
-            portal.commands.send(Command::Categories(key.clone(), kind, reply)).map_err(|_| Error::portal())?;
-            let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
-            app.store.run(move |db| {
-                let rows = db.register_categories(&key, grant.profile, kind_name(kind), rows)?;
-                events.publish(account, None, "catalog");
-                Ok::<_, rusqlite::Error>(rows.len())
-            }).await.map_err(|_| Error::internal())?
+            refresh_categories(&app, &portal, &grant, kind).await?.len()
         };
         Ok(Json(json!({"count": count})))
     }).await.map_err(|_| Error::internal())?
+}
+
+async fn refresh_categories(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind) -> Result<Vec<iptv_library::Category>> {
+    let _trace = diagnostics::Span::new("catalog.refresh_categories");
+    diagnostics::log(format_args!("catalog refresh categories kind={}", kind_name(kind)));
+    let (reply, result) = oneshot::channel();
+    portal.commands.send(Command::Categories(portal.key.clone(), kind, reply)).map_err(|_| Error::portal())?;
+    let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+    let (key, account, profile, events) = (portal.key.clone(), grant.account.clone(), grant.profile, app.events.clone());
+    app.store.run(move |db| {
+        let rows = db.register_categories(&key, profile, kind_name(kind), rows)?;
+        events.publish(account, None, "catalog");
+        Ok::<_, rusqlite::Error>(rows)
+    }).await.map_err(|_| Error::internal())
+}
+
+async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind, category: String,
+                       refresh_live: bool, notify: bool) -> Result<usize> {
+    let _trace = diagnostics::Span::new("catalog.refresh_items");
+    diagnostics::log(format_args!("catalog refresh items kind={} notify={notify}", kind_name(kind)));
+    let (reply, result) = oneshot::channel();
+    portal.commands.send(Command::CategoryItems {
+        account: portal.key.clone(), kind, id: category.clone(), refresh_live, reply,
+    }).map_err(|_| Error::portal())?;
+    let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+    diagnostics::log(format_args!("catalog provider result kind={} rows={}", kind_name(kind), rows.len()));
+    let (key, account, events) = (portal.key.clone(), grant.account.clone(), app.events.clone());
+    app.store.run(move |db| {
+        db.merge_category(&key, kind_name(kind), &category, &rows, true)?;
+        if notify { events.publish(account, None, "catalog"); }
+        Ok::<_, rusqlite::Error>(rows.len())
+    }).await.map_err(|_| Error::internal())
+}
+
+async fn sync(State(app): State<Shared>, headers: HeaderMap) -> Result<impl IntoResponse> {
+    let grant = auth(&app, &headers).await?;
+    start_catalog_sync(app, grant);
+    Ok((StatusCode::ACCEPTED, Json(json!({"scheduled":true}))))
+}
+
+pub async fn maintain_catalog(app: Shared, grant: Grant) {
+    let mut shutdown = app.shutdown.subscribe();
+    // Give explicit startup callers priority; cached reads are available immediately.
+    tokio::select! { _=shutdown.changed()=>return, _=tokio::time::sleep(std::time::Duration::from_secs(5))=>{} }
+    loop {
+        if *shutdown.borrow() { break; }
+        start_catalog_sync(app.clone(), grant.clone());
+        tokio::select! {
+            _ = shutdown.changed() => break,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(3600)) => {}
+        }
+    }
+}
+
+fn start_catalog_sync(app: Shared, grant: Grant) {
+    let portal = app.portal(&grant);
+    let Ok(permit) = portal.catalog_sync.clone().try_acquire_owned() else { diagnostics::log(format_args!("catalog sync already running")); return; };
+    tokio::spawn(async move {
+        let _permit = permit;
+        let _trace = diagnostics::Span::new("catalog.background_sync");
+        let mut shutdown = app.shutdown.subscribe();
+        if *shutdown.borrow() { return; }
+        tokio::select! {
+            _ = shutdown.changed() => {},
+            _ = async {
+                let mut categories = Vec::new();
+                for kind in [Kind::Live, Kind::Movie, Kind::Series] {
+                    let (profile, account) = (grant.profile, portal.key.clone());
+                    let warm = app.reads.run(move |db| {
+                        let rows = db.cached_categories(profile, kind_name(kind))?;
+                        if rows.is_empty() { return Ok::<_, rusqlite::Error>(false); }
+                        for row in rows {
+                            if !db.category_fresh(&account, kind_name(kind), &row.id)? { return Ok(false); }
+                        }
+                        Ok(true)
+                    }).await.unwrap_or(false);
+                    diagnostics::log(format_args!("catalog freshness kind={} warm={warm}",kind_name(kind)));
+                    if warm { continue; }
+                    let mut state = portal.lock().await;
+                    if portal.connect(&mut state, grant.profile).await.is_err() { return; }
+                    if let Ok(rows) = refresh_categories(&app, &portal, &grant, kind).await {
+                        categories.push((kind, rows));
+                    }
+                }
+                // Use the account's existing worker, issuing one request at a time so
+                // a foreground playback request can enter the queue between categories.
+                for (kind, rows) in categories {
+                    let mut refresh_live = kind == Kind::Live;
+                    let mut last_event = std::time::Instant::now() - std::time::Duration::from_secs(5);
+                    for category in rows {
+                        let (account, id) = (portal.key.clone(), category.id.clone());
+                        if app.reads.run(move |db| db.category_fresh(&account, kind_name(kind), &id))
+                            .await.unwrap_or(false) { continue; }
+                        // Yield the account lock between categories so playback and
+                        // foreground requests can acquire it before more background work.
+                        let _guard = portal.lock().await;
+                        if refresh_items(&app, &portal, &grant, kind, category.id, refresh_live, last_event.elapsed().as_secs() >= 5).await.is_ok() {
+                            refresh_live = false;
+                            if last_event.elapsed().as_secs() >= 5 { last_event = std::time::Instant::now(); }
+                        }
+                    }
+                    let (events, account) = (app.events.clone(), grant.account.clone());
+                    let _ = app.store.run(move |_| {
+                        events.publish(account, None, "catalog");
+                        Ok::<_, std::convert::Infallible>(())
+                    }).await;
+                }
+            } => {},
+        }
+    });
 }
 
 #[derive(Deserialize)]
 struct WatchQuery { kind: String, id: String }
 
 async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<WatchQuery>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
     if !identifier(&query.id) { return Err(Error::invalid()); }
-    let row = app.store.run(move |db| db.entry(grant.profile, kind, &query.id))
+    let row = app.reads.run(move |db| db.entry(grant.profile, kind, &query.id))
         .await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
-    Ok(Json(entry(row)))
+    Ok(Json(entry(row, app.portal(&grant).artwork_base())))
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Mark { kind: String, id: String, watched: bool }
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum Mark {
+    Movie { id: String, watched: bool },
+    Episode { id: String, season: String, episode: String, watched: bool },
+}
 
 async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Mark>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
-    if input.kind != "movie" || !identifier(&input.id) { return Err(Error::invalid()); }
+    let grant = auth(&app, &headers).await?;
+    let (id, episode, watched) = match input {
+        Mark::Movie { id, watched } => (id, None, watched),
+        Mark::Episode { id, season, episode, watched } if identifier(&season) && identifier(&episode) => {
+            (id, Some((season, episode)), watched)
+        }
+        _ => return Err(Error::invalid()),
+    };
+    if !identifier(&id) { return Err(Error::invalid()); }
     let events = app.events.clone();
     let changed = app.store.run(move |db| {
-        if db.entry(grant.profile, "movie", &input.id)?.is_none() { return Ok(false); }
-        db.mark(grant.profile, "movie", &input.id, input.watched)?;
+        if let Some((season, episode)) = episode {
+            let Some(series) = db.entry(grant.profile, "series", &id)? else { return Ok(false); };
+            let series = crate::media::series_id(&series);
+            let Some(episode) = db.series_status(grant.profile, &series)?.episodes.into_iter()
+                .find(|row| row.episode.season == season && row.episode.id == episode)
+                else { return Ok(false); };
+            db.mark(grant.profile, "episode", &episode.episode.watch_id, watched)?;
+        } else {
+            if db.entry(grant.profile, "movie", &id)?.is_none() { return Ok(false); }
+            db.mark(grant.profile, "movie", &id, watched)?;
+        }
         events.publish(grant.account, Some(grant.profile), "watch");
         Ok::<_, rusqlite::Error>(true)
     }).await.map_err(|_| Error::internal())?;
@@ -242,16 +484,46 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
     Ok(Json(json!({"updated": true})))
 }
 
-async fn history(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
-    let rows = app.store.run(move |db| db.personal_items(grant.profile, PersonalView::Recent, 50))
-        .await.map_err(|_| Error::internal())?;
-    Ok(Json(json!(rows.into_iter().map(|r| json!({"item": entry(r.entry),
-        "episode": r.episode, "last_played": r.last_played})).collect::<Vec<_>>())))
+#[derive(Deserialize)]
+struct HistoryQuery { view: Option<String> }
+
+async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<HistoryQuery>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    let view = match query.view.as_deref() {
+        None | Some("recent") => PersonalView::Recent,
+        Some("live") => PersonalView::LiveHistory,
+        Some("resume") => PersonalView::Resume,
+        Some("next") => PersonalView::ContinueSeries,
+        _ => return Err(Error::invalid()),
+    };
+    let portal = app.portal(&grant);
+    diagnostics::log(format_args!("history read view={}", query.view.as_deref().filter(|v| matches!(*v,"recent"|"live"|"resume"|"next")).unwrap_or("recent")));
+    let rows = app.history_reads.run(move |db| {
+        let mut rows = Vec::new();
+        for mut row in db.personal_items(grant.profile, view, 50)? {
+            let mut known_catalog_id = None;
+            if matches!(view, PersonalView::ContinueSeries) {
+                let Some(mut next) = db.next_episode(grant.profile, &crate::media::series_id(&row.entry))? else { continue; };
+                if row.entry.item.kind == "series" { known_catalog_id = Some(row.entry.item.id.clone()); }
+                next.entry.item.title = format!("{} · {}", row.entry.item.title, next.entry.item.title);
+                next.entry.item.raw = row.entry.item.raw;
+                row = next;
+            }
+            let catalog_id = match (known_catalog_id, &row.episode) {
+                (Some(id), _) => Some(id),
+                (None, Some(e)) => db.series_catalog_id(grant.profile, &e.0)?,
+                (None, None) => None,
+            };
+            rows.push(json!({"item": entry(row.entry, portal.artwork_base()), "episode": row.episode,
+                "catalog_id": catalog_id, "last_played": row.last_played}));
+        }
+        Ok::<_, rusqlite::Error>(rows)
+    }).await.map_err(|_| Error::internal())?;
+    Ok(Json(json!(rows)))
 }
 
 async fn events(State(app): State<Shared>, headers: HeaderMap, ws: WebSocketUpgrade) -> Result<Response> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     // Only authenticated native connections for this milestone. Browser
     // origin/session integration is an A3 concern; no token in a query string.
     if headers.contains_key(header::ORIGIN) { return Err(Error::forbidden()); }

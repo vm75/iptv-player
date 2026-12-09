@@ -1,6 +1,6 @@
-# Android TV fixture client
+# Android TV client
 
-Stalker TV packages the shared React UI in Android WebView and plays test streams with Media3. Catalog, accounts, library scans, downloads, phone pairing and most Settings actions use local fixture state. The [Android TV-first plan](ANDROID-TV-FIRST-IMPLEMENTATION.md) defines the device gate for server and desktop work.
+Stalker TV packages React in Android WebView and plays server-authorized streams with Media3. A3 integrates the Rust API through a native HTTPS and WebSocket bridge. The browser fixture client remains for A1 regression tests. See [A3 verification](A3-VERIFICATION.md) for setup and the authorized Chromecast checklist; the historical fixture checklist below is retained for A1.
 
 ## Build and install
 
@@ -11,7 +11,9 @@ npm --prefix apps/web-ui ci
 apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:lintDebug
 ```
 
-The installable debug APK is `apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`. The app targets Android TV and requires Android API 26 or later and a Chromium 105 or newer Android System WebView with AndroidX WebMessageListener support. Use the same debug signing key for in-place upgrades. A signature mismatch requires a matching build or a reinstall that erases the fixture state.
+Alternatively, use `make apk-dev` to build and `DEVICE_SERIAL=TV_IP:5555 make apk-install` to install. If `DEVICE_SERIAL` is unset, ADB uses its default device selection.
+
+The installable debug APK is `apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`. The app targets Android TV and requires Android API 26 or later and a Chromium 105 or newer Android System WebView with AndroidX WebMessageListener support. Use the same debug signing key for in-place upgrades. A signature mismatch requires a matching build or a reinstall that erases locally saved connections.
 
 On Chromecast with Google TV, enable developer options and debugging. With Wireless debugging, use the pairing address while the pairing code is showing and then the separate connection address displayed on the main debugging screen. Some versions expose network debugging directly on port 5555 and require approval on the TV.
 
@@ -25,7 +27,37 @@ adb -s TV_IP:DEBUG_PORT shell am start -n org.stalker.tv/.TvActivity
 
 Omit `adb pair` when using the device's direct network debugging mode, and use the serial reported by `adb devices -l` for `-s`. The app also appears as **Stalker TV** in the TV launcher.
 
-## Playback fixtures
+## Server-backed browsing and playback
+
+In Settings → Profile Management, add named profiles to the saved connection, rename added profiles, and switch between them using the sidebar profile menu. The configured default profile remains administrator-managed. The selected profile is remembered per connection; Home, watch history, watched marks, resume positions and category visibility are separate. Favorites are shared across the portal account, including existing local favorites imported at schema v8. Profile selection does not require another token.
+
+Use the pencil beside **Categories** in Live TV, Movies or TV Series to hide or show categories for the current profile. A filled heart marks a shared server or provider favorite. Grid and Home shelf hearts are indicators, not focus targets: hold the D-pad center button on a title to add or remove a shared server favorite. List rows and details retain their favorite controls. The category editor lists all categories without a filter. Opening Favorites fetches the provider list if it has never been cached, then serves indexed results by media kind. A cached portal list is refreshed in the background after five minutes; Movies and TV Series share the VOD snapshot. Refresh favorites explicitly reloads the provider list. Posters and channel logos appear where the portal supplies supported artwork.
+
+Every Live TV, Movies and TV Series category (including All and Favorites) has **Sort** and **Pin favorites** controls in the top toolbar on the same non-wrapping action row as Refresh and List/Grid view. At narrower widths the filter or title can wrap, but the action controls stay together. The fixture preview uses the same controls; its channel numbers and update order follow the supplied fixture catalog. Movies and TV Series support Alphabetical (A–Z), Reverse alphabetical (Z–A), and Last update (newest first). Live TV supports both alphabetical directions and channel number ascending or descending instead of Last update. Channel numbers use the provider's numeric `number` field, not channel IDs; missing or invalid numbers sort last within each group. **Pin favorites** defaults to checked and moves the selected profile's favorites ahead of other titles, keeping the chosen sort within each group. Uncheck it to sort the whole category together. It is disabled inside Favorites, where every title is already a favorite. Both controls apply across server pages and are retained when navigating back to the browse view. Last update means the server's last observed change to the title's catalog record; for unchanged existing records it falls back to the provider's numeric added timestamp or the local first-seen time. It does not represent the time of an unchanged cache refresh.
+
+Select a sidebar item to open the section and move focus into it. On Home, each shelf shows its titles as soon as it loads. Up and Down move between shelves with available items. Press Left from the first item in a shelf to return to the sidebar. Hold the D-pad center button on a movie or episode in Continue Watching or Watch Next to open **Mark as watched**. Watch Next advances to the next eligible episode. Opening a series with an empty episode cache automatically fetches its seasons and episodes from the portal; a populated hierarchy opens from SQLite. Refresh episodes explicitly rechecks the portal. A genuinely empty result is shown as such, and a failed request exposes Retry.
+
+When a saved connection opens, the server fills missing or stale Live TV, Movies and TV Series categories in the background. Completed catalog snapshots are reused for six hours; manual refresh still requests fresh data. The client coalesces and caches reads per connection for 60 seconds (five minutes for details) and invalidates affected reads on server events. Fresh SQLite metadata and guides bypass the portal worker. Playback leases and signed URLs are never cached.
+
+Live TV starts a preview and tunes to the focused channel after a short pause. Select a channel to play it fullscreen. Press Back to return to the channel list while the same stream continues in the inset. The inset has no transport controls.
+
+Opening a channel, movie or episode from Home starts playback. Press Back from the player to return to the Home card you opened.
+
+Use Left and Right to move through the player controls. For seekable movies and episodes, press Up to reach the seek bar, Left or Right to seek, and Down to return to the control you came from.
+
+If the portal provides HTTP streams or artwork, enable **Allow unencrypted provider media and artwork** for the connection in **Settings → Portal Management**. The API connection still uses HTTPS.
+
+For performance measurements, run the Rust server in release mode. Slow API requests (500 ms or longer) are logged by default. To diagnose stalls, stop the running server and use:
+
+```bash
+IPTV_TRACE=1 cargo run --release --locked -p iptv-server -- ~/.config/iptv-server/server.json 2>&1 | tee iptv-server-trace.log
+```
+
+Wait until readiness, open the affected TV page, reproduce the stall, and record the time. Capture the log from server startup through the stall, including unfinished `start` and `queued` lines. If CPU is high, run `top -H -p "$(pgrep -n -x iptv-server)"` in a separate terminal (or `pidstat -t -p "$(pgrep -n -x iptv-server)" 1` if installed). Named threads identify browse/history/writer and portal work.
+
+Trace lines include epoch milliseconds, operation IDs, request method and route template, SQLite source locations, queue and execution times, catalog kind/page sizes/result counts, provider operation/page timings, portal lock waits, playback resolution, startup and invalidation events. IDs pair start/end within each subsystem; provider IDs are separate. Pending API requests log every five seconds. No raw URLs, tokens, query strings, titles, credentials or request bodies are included in these trace messages. Review any other output before sharing. Disable `IPTV_TRACE` after collecting diagnostics to avoid verbose logging. Server diagnostics do not measure Media3 buffering or the TV rendering time after the API responds.
+
+## Historical A1 playback fixtures
 
 | Action | Media |
 | --- | --- |
@@ -39,6 +71,8 @@ Omit `adb pair` when using the device's direct network debugging mode, and use t
 The local fixtures are generated from FFmpeg test patterns and tones. The BBC fixture uses a public Shaka demo input and an internet connection. [Shaka Player demo](https://shaka-player-demo.appspot.com/demo/)
 
 ## Chromecast acceptance checklist
+
+Historical A1 checklist; use the [A3 checklist](A3-VERIFICATION.md) for the server-backed APK.
 
 Record the Chromecast model (HD or 4K), Android build, WebView version, display resolution and refresh rate, APK SHA-256, media fixture, and observed results. Use the physical remote and capture any failures with their focused control, key sequence, and screen. Record the owner's acceptance alongside the results.
 

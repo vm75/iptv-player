@@ -52,8 +52,13 @@ fn client(id: &str, token: &str, account: &str, profile: &str) -> Client {
 }
 
 async fn request(router: &Router, method: &str, path: &str, token: Option<&str>, payload: Option<Value>) -> (StatusCode, Value) {
+    profile_request(router, method, path, token, None, payload).await
+}
+
+async fn profile_request(router: &Router, method: &str, path: &str, token: Option<&str>, profile: Option<i64>, payload: Option<Value>) -> (StatusCode, Value) {
     let mut req = Request::builder().method(method).uri(path);
     if let Some(token) = token { req = req.header("authorization", format!("Bearer {token}")); }
+    if let Some(profile) = profile { req = req.header("x-profile-id", profile.to_string()); }
     let body = if let Some(payload) = payload {
         req = req.header("content-type", "application/json");
         Body::from(payload.to_string())
@@ -74,7 +79,16 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
         db.merge_category(&key, "movie", "category", &[Item {
             id: "same-id".into(), kind: "movie".into(), parent: None, title: "One movie".into(),
             raw: r#"{"cmd":"https://private.invalid/secret"}"#.into(), added: None,
-        }], true)
+        }], true)?;
+        db.category(&key, "series", "series-category", "Series")?;
+        db.merge_category(&key, "series", "series-category", &[Item {
+            id: "catalog-show".into(), kind: "series".into(), parent: None, title: "Show".into(),
+            raw: r#"{"movie_id":"show"}"#.into(), added: None,
+        }], true)?;
+        db.merge_series(&key, "show", &["one", "two"].map(|id| iptv_library::EpisodeRecord {
+            season: "season".into(), id: id.into(), watch_id: json!(["show","season",id]).to_string(),
+            title: id.into(), season_order: 0, episode_order: i64::from(id == "two"),
+        }), true)
     }).await.unwrap();
     let other = app.portals["two"].key.clone();
     app.store.run(move |db| {
@@ -108,6 +122,41 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
     let _ = request(&router, "PUT", "/api/v1/watch", Some(A),
         Some(json!({"kind":"movie","id":"unknown","watched":true}))).await;
     assert!(events.try_recv().is_err());
+    let episode = json!({"kind":"episode","id":"catalog-show","season":"season","episode":"two","watched":true});
+    assert_eq!(request(&router, "PUT", "/api/v1/watch", Some(C), Some(episode.clone())).await.0,
+        StatusCode::NOT_FOUND);
+    assert_eq!(request(&router, "PUT", "/api/v1/watch", Some(A), Some(episode)).await.0, StatusCode::OK);
+    let series = "/api/v1/series?id=catalog-show";
+    let marked = request(&router, "GET", series, Some(A), None).await.1;
+    assert_eq!(marked["episodes"][0]["watched"], false);
+    assert_eq!(marked["episodes"][1]["watched"], true);
+    assert_eq!(request(&router, "GET", series, Some(B), None).await.1["episodes"][1]["watched"], false);
+    let next = request(&router, "GET", "/api/v1/history?view=next", Some(A), None).await.1;
+    assert_eq!(next[0]["item"]["kind"], "episode");
+    assert_eq!(next[0]["episode"][2], "one");
+    assert_eq!(next[0]["catalog_id"], "catalog-show");
+    // A single connection may create additional profiles, without acquiring another
+    // administrator-provisioned profile or any profile on another portal.
+    let (status, child) = request(&router,"POST","/api/v1/profiles",Some(A),Some(json!({"name":"Guest"}))).await;
+    assert_eq!(status,StatusCode::OK);
+    let child_id=child["id"].as_i64().unwrap();
+    assert_eq!(request(&router,"GET","/api/v1/profiles",Some(A),None).await.1.as_array().unwrap().len(),2);
+    assert_eq!(request(&router,"GET","/api/v1/profiles",Some(B),None).await.1.as_array().unwrap().len(),1);
+    for token in [B,C] {
+        assert_eq!(profile_request(&router,"GET",path,Some(token),Some(child_id),None).await.0,StatusCode::FORBIDDEN);
+    }
+    assert_eq!(profile_request(&router,"GET",path,Some(A),Some(app.authenticate(B).unwrap().profile),None).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(profile_request(&router,"GET",path,Some(A),Some(child_id),None).await.1["items"][0]["watched"],false);
+    assert_eq!(profile_request(&router,"GET","/api/v1/history?view=next",Some(A),Some(child_id),None).await.1,json!([]));
+    assert_eq!(profile_request(&router,"PUT","/api/v1/favorites",Some(A),Some(child_id),Some(json!({"kind":"movie","id":"same-id","value":true}))).await.0,StatusCode::OK);
+    assert_eq!(profile_request(&router,"GET",path,Some(A),Some(child_id),None).await.1["items"][0]["favorite"],true);
+    assert_eq!(request(&router,"GET",path,Some(A),None).await.1["items"][0]["favorite"],false);
+    assert_eq!(request(&router,"GET",path,Some(B),None).await.1["items"][0]["favorite"],false);
+    assert_eq!(request(&router,"GET",path,Some(C),None).await.1["items"][0]["favorite"],false);
+    assert_eq!(profile_request(&router,"PUT","/api/v1/watch",Some(A),Some(child_id),Some(json!({"kind":"movie","id":"same-id","watched":true}))).await.0,StatusCode::OK);
+    let rename=format!("/api/v1/profiles/{child_id}");
+    assert_eq!(request(&router,"PUT",&rename,Some(A),Some(json!({"name":"Family"}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET","/api/v1/profiles",Some(A),None).await.1[1]["name"],"Family");
     app.stop().await;
     drop(router);
     drop(app);
@@ -116,6 +165,8 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
     let key = iptv_library::portal_account_key("http://127.0.0.1:9/stalker_portal/server/load.php", "02:00:00:00:00:01");
     let profile = db.profile(&key, "Alice").unwrap();
     assert_eq!(db.watch_state(profile, "movie", "same-id").unwrap(), Some((0, true)));
+    assert_eq!(db.connection_profiles(&key,"a",profile).unwrap()[1].name,"Family");
+    assert_eq!(db.watch_state(child_id,"movie","same-id").unwrap(),Some((0,true)));
 }
 
 #[tokio::test]
@@ -133,10 +184,22 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
                 let js = match action {
                     "handshake" => json!({"token":"handshake-token","random":"fixture"}),
                     "get_profile" => json!({"token":"profile-token"}),
-                    "get_categories" => json!([{"id":"4","title":"Movies"}]),
+                    "get_categories" => json!([{"id":"4","title":"Movies"},{"id":"5","title":"Series"}]),
+                    "get_genres" => json!([{"id":"6","title":"Live"}]),
+                    "get_ordered_list" if query.get("fav").is_some_and(|v| v == "1") =>
+                        json!({"total_items":2,"max_page_items":2,"data":[
+                            {"id":"71","movie_id":"700","name":"Portal movie favorite","fav":1,"category_id":"4"},
+                            {"id":"93","movie_id":"900","name":"Portal series favorite","is_series":1,"fav":1,"category_id":"5"}
+                        ]}),
+                    "get_ordered_list" if query.get("movie_id").is_some_and(|id| id == "9") && query.get("season_id").is_some_and(|id| id == "0") =>
+                        json!({"total_items":1,"max_page_items":1,"data":[{"id":"91","season_id":"91","name":"Season 1","is_season":true}]}),
+                    "get_ordered_list" if query.get("movie_id").is_some_and(|id| id == "9") && query.get("season_id").is_some_and(|id| id == "91") =>
+                        json!({"total_items":1,"max_page_items":1,"data":[{"id":"92","episode_id":"92","name":"Episode 1","is_episode":true,"series_number":1}]}),
                     "get_ordered_list" if query.contains_key("movie_id") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"8","is_file":true,"cmd":"/media/file_8.mpg"}]}),
-                    "get_ordered_list" => json!({"total_items":1,"max_page_items":1,"data":[{"id":"7","name":"Movie"}]}),
-                    "get_movie_details" => json!({"name":"Movie","plot":"Fixture description","cmd":"secret"}),
+                    "get_ordered_list" if query.get("category").is_some_and(|id| id == "5") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"9","name":"Series","is_series":true}]}),
+                    "get_ordered_list" if query.get("genre").is_some_and(|id| id == "6") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"10","name":"Channel"}]}),
+                    "get_ordered_list" => json!({"total_items":1,"max_page_items":1,"data":[{"id":"7","name":"Movie","screenshot_uri":"/catalog.png"}]}),
+                    "get_movie_details" => json!({"name":"Movie","plot":"Fixture description","cmd":"secret","poster":"/poster.png"}),
                     "create_link" => json!({"cmd":"ffmpeg https://media.invalid/movie?token=fixture"}),
                     _ => panic!("unexpected fixture operation"),
                 };
@@ -155,13 +218,28 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     }
     assert_eq!(request(&router, "GET", "/api/v1/catalog?kind=movie", Some(B), None).await.1["items"][0]["title"], "Movie");
     assert_eq!(request(&router, "GET", "/api/v1/catalog?kind=movie", Some(C), None).await.1["items"], json!([]));
+    for hidden in [true, false] {
+        assert_eq!(request(&router, "PUT", "/api/v1/categories", Some(A),
+            Some(json!({"kind":"movie","id":"4","hidden":hidden}))).await.0, StatusCode::OK);
+        let a = request(&router, "GET", "/api/v1/catalog?kind=movie", Some(A), None).await.1;
+        let b = request(&router, "GET", "/api/v1/catalog?kind=movie", Some(B), None).await.1;
+        assert_eq!(a["items"].as_array().unwrap().is_empty(), hidden);
+        assert_eq!(b["items"][0]["artwork"], format!("{url}/catalog.png"));
+    }
+    assert_eq!(request(&router, "PUT", "/api/v1/categories", Some(C),
+        Some(json!({"kind":"movie","id":"4","hidden":true}))).await.0, StatusCode::NOT_FOUND);
     let (status, details) = request(&router, "GET", "/api/v1/details?kind=movie&id=7", Some(A), None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(details["details"].as_str().unwrap().contains("Fixture description"));
+    assert_eq!(details["artwork"], format!("{url}/poster.png"));
     assert!(!details.to_string().contains("secret"));
+    // A second request uses the cached metadata; the provider trace below must stay unchanged.
+    assert_eq!(request(&router, "GET", "/api/v1/details?kind=movie&id=7", Some(A), None).await.1, details);
     assert_eq!(request(&router,"GET","/api/v1/search?q=Movie",Some(A),None).await.1["items"][0]["id"], "7");
     assert_eq!(request(&router,"PUT","/api/v1/favorites",Some(A),Some(json!({"kind":"movie","id":"7","value":true}))).await.0, StatusCode::OK);
+    assert_eq!(request(&router,"GET","/api/v1/catalog?kind=movie",Some(A),None).await.1["items"][0]["favorite"], true);
     assert_eq!(request(&router,"GET","/api/v1/favorites",Some(B),None).await.1,json!([]));
+    assert_eq!(request(&router,"GET","/api/v1/favorites",Some(C),None).await.1,json!([]));
     let (status, session) = request(&router,"POST","/api/v1/playback",Some(A),Some(json!({"kind":"movie","id":"7"}))).await;
     assert_eq!(status,StatusCode::OK);
     assert_eq!(session["url"],"https://media.invalid/movie?token=fixture");
@@ -186,6 +264,54 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert_eq!(request(&router,"DELETE",&path,Some(A),None).await.0,StatusCode::OK);
     assert_eq!(*trace.lock().unwrap(), ["handshake", "get_profile", "get_categories", "get_ordered_list",
         "get_movie_details","get_ordered_list","create_link","get_ordered_list","create_link"]);
+    assert_eq!(request(&router, "POST", "/api/v1/catalog/sync", Some(A), Some(json!({}))).await.0,
+        StatusCode::ACCEPTED);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let live = request(&router, "GET", "/api/v1/catalog?kind=live", Some(A), None).await.1;
+            let series = request(&router, "GET", "/api/v1/catalog?kind=series", Some(A), None).await.1;
+            if live["items"][0]["id"] == "10" && series["items"][0]["id"] == "9" { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.expect("background refresh published the TV and series catalog");
+    let portal = app.portals["one"].clone();
+    drop(tokio::time::timeout(std::time::Duration::from_secs(5), portal.catalog_sync.acquire()).await.unwrap().unwrap());
+    let count = trace.lock().unwrap().len();
+    assert_eq!(request(&router, "POST", "/api/v1/catalog/sync", Some(A), Some(json!({}))).await.0,
+        StatusCode::ACCEPTED);
+    drop(tokio::time::timeout(std::time::Duration::from_secs(5), portal.catalog_sync.acquire()).await.unwrap().unwrap());
+    assert_eq!(trace.lock().unwrap().len(), count, "warm catalog sync must not contact the provider");
+    // The catalog contains the title but its episode hierarchy has not been fetched.
+    let series = "/api/v1/series?id=9";
+    assert_eq!(request(&router, "GET", series, Some(C), None).await.0, StatusCode::NOT_FOUND);
+    let (a, b) = tokio::join!(request(&router, "GET", series, Some(A), None),
+        request(&router, "GET", series, Some(B), None));
+    for (status, data) in [a, b] {
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(data["complete"], true);
+        assert_eq!(data["episodes"][0]["season"], "91");
+        assert_eq!(data["episodes"][0]["id"], "92");
+    }
+    assert_eq!(trace.lock().unwrap().len(), count + 2, "concurrent cold opens share one hierarchy fetch");
+    assert_eq!(request(&router, "GET", series, Some(A), None).await.1["episodes"][0]["id"], "92");
+    assert_eq!(trace.lock().unwrap().len(), count + 2, "cached series must not contact the provider");
+    assert_eq!(request(&router, "POST", "/api/v1/series", Some(A), Some(json!({"id":"9"}))).await.1["count"], 1);
+    assert_eq!(trace.lock().unwrap().len(), count + 4, "manual refresh still contacts the provider");
+    let before = trace.lock().unwrap().len();
+    let (status, movies) = request(&router, "GET", "/api/v1/favorites?kind=movie&sort=name_desc", Some(A), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(movies[0]["id"],"7");
+    assert_eq!(request(&router,"GET","/api/v1/favorites?kind=series&sort=updated",Some(B),None).await.1,json!([]));
+    assert_eq!(trace.lock().unwrap().len(),before,"favorite reads do not access the provider");
+    assert_eq!(request(&router,"GET","/api/v1/catalog?kind=movie&sort=updated&pin_favorites=false",Some(A),None).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET","/api/v1/catalog?kind=movie&sort=bad",Some(A),None).await.0,StatusCode::BAD_REQUEST);
+    assert_eq!(request(&router,"GET","/api/v1/favorites?sort=bad",Some(A),None).await.0,StatusCode::BAD_REQUEST);
+    for sort in ["channel_number","channel_number_desc"] {
+        assert_eq!(request(&router,"GET",&format!("/api/v1/catalog?kind=live&sort={sort}"),Some(A),None).await.0,StatusCode::OK);
+        assert_eq!(request(&router,"GET",&format!("/api/v1/favorites?kind=live&sort={sort}"),Some(A),None).await.0,StatusCode::OK);
+        assert_eq!(request(&router,"GET",&format!("/api/v1/catalog?kind=movie&sort={sort}"),Some(A),None).await.0,StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(request(&router,"GET","/api/v1/catalog?kind=live&sort=updated",Some(A),None).await.0,StatusCode::BAD_REQUEST);
     app.stop().await;
     server.abort();
 }

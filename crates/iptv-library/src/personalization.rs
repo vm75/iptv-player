@@ -27,6 +27,37 @@ impl Library {
         let mut s=self.db.prepare("SELECT id,name FROM profiles WHERE account=?1 ORDER BY name COLLATE NOCASE,id")?;
         let rows=s.query_map([account],|r|Ok(Named{id:r.get(0)?,name:r.get(1)?}))?;rows.collect()
     }
+    /// The configured default profile and profiles created by this exact connection.
+    pub fn connection_profiles(&self, account: &str, client: &str, base: i64) -> Result<Vec<Named>> {
+        let mut stmt = self.db.prepare("SELECT p.id,p.name FROM profiles p WHERE p.account=?1 AND
+            (p.id=?3 OR EXISTS(SELECT 1 FROM client_profiles c WHERE c.client=?2 AND c.base_profile=?3 AND c.profile=p.id))
+            ORDER BY (p.id=?3) DESC,p.name COLLATE NOCASE,p.id")?;
+        let rows = stmt.query_map(params![account,client,base], |r| Ok(Named { id:r.get(0)?, name:r.get(1)? }))?;
+        rows.collect()
+    }
+    pub fn create_connection_profile(&mut self, account: &str, client: &str, base: i64, name: &str) -> Result<Option<Named>> {
+        let name = name.trim();
+        if name.is_empty() || name.len()>128 { return Ok(None); }
+        let tx = self.db.transaction()?;
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM profiles WHERE account=?1 AND id=?2)",params![account,base],|r|r.get::<_,bool>(0))? {
+            return Ok(None);
+        }
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM client_profiles WHERE client=?1 AND base_profile=?2",params![client,base],|r|r.get(0))?;
+        if count >= 31 || tx.execute("INSERT OR IGNORE INTO profiles(account,name) VALUES(?1,?2)",params![account,name])? != 1 {
+            return Ok(None);
+        }
+        let id = tx.last_insert_rowid();
+        tx.execute("INSERT INTO client_profiles(client,base_profile,profile) VALUES(?1,?2,?3)",params![client,base,id])?;
+        tx.commit()?;
+        Ok(Some(Named{id,name:name.to_owned()}))
+    }
+    pub fn rename_connection_profile(&self, account: &str, client: &str, base: i64, id: i64, name: &str) -> Result<bool> {
+        let name = name.trim();
+        if name.is_empty() || name.len()>128 { return Ok(false); }
+        Ok(self.db.execute("UPDATE OR IGNORE profiles SET name=?5 WHERE account=?1 AND id=?4 AND
+            EXISTS(SELECT 1 FROM client_profiles WHERE client=?2 AND base_profile=?3 AND profile=?4)",
+            params![account,client,base,id,name])? == 1)
+    }
     pub fn rename_profile(&self,account:&str,id:i64,name:&str)->Result<()> {
         if name.trim().is_empty(){return Err(rusqlite::Error::InvalidQuery);}
         if self.db.execute("UPDATE profiles SET name=?3 WHERE account=?1 AND id=?2",params![account,id,name.trim()])?!=1{return Err(rusqlite::Error::InvalidQuery);}Ok(())
@@ -146,9 +177,114 @@ impl Library {
         for id in ids {
             tx.execute("INSERT OR IGNORE INTO portal_favorites VALUES(?1,?2,?3)", params![account,scope,id])?;
         }
+        tx.execute("INSERT INTO portal_favorite_refresh VALUES(?1,?2,unixepoch()) ON CONFLICT(account,scope) DO UPDATE SET fetched=excluded.fetched",params![account,scope])?;
         tx.commit()
     }
+
+    pub fn portal_favorites_fresh(&self, account: &str, vod: bool) -> Result<Option<bool>> {
+        self.db.query_row("SELECT fetched >= unixepoch()-300 FROM portal_favorite_refresh WHERE account=?1 AND scope=?2",
+            params![account, if vod {"vod"} else {"live"}], |r|r.get(0)).optional()
+    }
+
+    /// Preserve old per-profile rows and assign formerly shared favorites
+    /// without an owner to the configured default profile, once per account.
+    pub fn migrate_shared_favorites(&mut self, account: &str, default: i64) -> Result<()> {
+        let tx=self.db.transaction()?;
+        tx.execute("INSERT OR IGNORE INTO favorites(profile,kind,id)
+            SELECT ?2,s.kind,s.id FROM server_favorites s WHERE s.account=?1
+            AND NOT EXISTS(SELECT 1 FROM profiles p JOIN favorites f ON f.profile=p.id
+                WHERE p.account=s.account AND f.kind=s.kind AND f.id=s.id)",params![account,default])?;
+        tx.execute("DELETE FROM server_favorites WHERE account=?1",[account])?;
+        tx.commit()
+    }
+    pub fn needs_favorite_import(&self, account:&str, vod:bool) -> Result<bool> {
+        self.db.query_row("SELECT NOT EXISTS(SELECT 1 FROM server_favorite_import WHERE account=?1 AND scope=?2)",
+            params![account,if vod {"vod"} else {"live"}],|r|r.get(0))
+    }
+    /// Import the first verified provider snapshot into the default profile.
+    /// Never mark the import complete if any provider ID cannot be mapped.
+    pub fn import_portal_favorites(&mut self, account:&str, default:i64, vod:bool) -> Result<bool> {
+        let scope=if vod {"vod"} else {"live"};
+        let tx=self.db.transaction()?;
+        let match_sql=if vod {format!("SELECT 1 FROM media m INDEXED BY media_provider_video WHERE m.account=pf.account AND m.kind IN ('movie','series') AND {SERIES_ID}=+pf.id")}
+            else {"SELECT 1 FROM media m WHERE m.account=pf.account AND m.kind='live' AND m.id=pf.id".into()};
+        let missing=tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM portal_favorites pf WHERE pf.account=?1 AND pf.scope=?2
+            AND NOT EXISTS({match_sql}))"),
+            params![account,scope],|r|r.get::<_,bool>(0))?;
+        if missing { return Ok(false); }
+        tx.execute(&format!("INSERT OR IGNORE INTO favorites(profile,kind,id)
+            SELECT ?3,m.kind,m.id FROM portal_favorites pf CROSS JOIN media m
+            ON m.account=pf.account AND m.kind='live' AND m.id=pf.id
+            WHERE pf.account=?1 AND pf.scope=?2 AND pf.scope='live'
+            UNION
+            SELECT ?3,m.kind,m.id FROM portal_favorites pf CROSS JOIN media m INDEXED BY media_provider_video
+            ON m.account=pf.account AND m.kind IN ('movie','series') AND {SERIES_ID}=+pf.id
+            WHERE pf.account=?1 AND pf.scope=?2 AND pf.scope='vod'"),params![account,scope,default])?;
+        tx.execute("INSERT OR IGNORE INTO server_favorite_import VALUES(?1,?2)",params![account,scope])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Desired portal IDs are the union across ALL profiles, not the current
+    /// client's visible categories or profile. Missing media blocks destructive sync.
+    pub fn desired_portal_favorites(&self, account:&str, vod:bool) -> Result<Option<std::collections::BTreeSet<String>>> {
+        let kinds=if vod {"f.kind IN ('movie','series')"} else {"f.kind='live'"};
+        let sql=format!("SELECT CASE WHEN m.id IS NULL THEN NULL WHEN m.kind='live' THEN m.id ELSE {SERIES_ID} END
+            FROM profiles p JOIN favorites f ON f.profile=p.id
+            LEFT JOIN media m ON m.account=p.account AND m.kind=f.kind AND m.id=f.id
+            WHERE p.account=?1 AND {kinds}");
+        let mut stmt=self.db.prepare_cached(&sql)?;
+        let mut result=std::collections::BTreeSet::new();
+        for id in stmt.query_map([account],|r|r.get::<_,Option<String>>(0))? {
+            let Some(id)=id? else { return Ok(None); };
+            result.insert(id);
+        }
+        Ok(Some(result))
+    }
+
+    /// Normal server reads are strictly profile-owned. The provider snapshot
+    /// is available only through the separate diagnostic endpoint.
+    pub fn server_favorite_entries(&self, profile: i64, kind: Option<&str>, portal_only: bool,
+                                   limit: u32, offset: u32) -> Result<Vec<Entry>> {
+        self.server_favorite_entries_sorted(profile,kind,portal_only,limit,offset,BrowseSort::Name)
+    }
+
+    pub fn server_favorite_entries_sorted(&self, profile: i64, kind: Option<&str>, portal_only: bool,
+                                   limit: u32, offset: u32, sort: BrowseSort) -> Result<Vec<Entry>> {
+        let account = self.profile_account(profile)?;
+        if sort.is_channel_number() && kind != Some("live") { return Err(rusqlite::Error::InvalidQuery); }
+        let order = sort.order("m.",BROWSE_UPDATED,CHANNEL_NUMBER,&format!("({CHANNEL_NUMBER}) IS NULL"));
+        let candidates = if portal_only { format!("SELECT m.kind,m.id FROM portal_favorites pf
+              CROSS JOIN media m ON m.account=pf.account AND m.kind='live' AND m.id=pf.id
+              WHERE pf.account=?1 AND pf.scope='live' AND (?2 IS NULL OR ?2='live')
+            UNION
+            SELECT m.kind,m.id FROM portal_favorites pf
+              CROSS JOIN media m INDEXED BY media_provider_video ON m.account=pf.account
+                  AND m.kind IN ('movie','series') AND {SERIES_ID}=+pf.id
+              WHERE pf.account=?1 AND pf.scope='vod' AND (?2 IS NULL OR m.kind=?2)") }
+            else { "SELECT kind,id FROM favorites WHERE profile=?3 AND kind IN ('live','movie','series') AND (?2 IS NULL OR kind=?2)".to_owned() };
+        let portal_flag=if portal_only {portal_favorite_sql()} else {"0".into()};
+        let sql = format!("WITH candidates AS MATERIALIZED ({candidates})
+          SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),{portal_flag}
+          FROM candidates c CROSS JOIN media m ON m.account=?1 AND m.kind=c.kind AND m.id=c.id
+          JOIN profiles p ON p.id=?3 AND p.account=m.account
+          LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
+          LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
+          WHERE (EXISTS(SELECT 1 FROM membership mc WHERE mc.account=m.account AND mc.kind=m.kind AND mc.id=m.id AND mc.category!='*'
+            AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=mc.kind AND x.category=mc.category)) OR
+            (NOT EXISTS(SELECT 1 FROM membership mc WHERE mc.account=m.account AND mc.kind=m.kind AND mc.id=m.id AND mc.category!='*')
+            AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=m.kind)))
+          ORDER BY {order},m.kind LIMIT ?4 OFFSET ?5",series_watched_sql("p.id"));
+        let mut stmt=self.db.prepare_cached(&sql)?;
+        let rows=stmt.query_map(params![account,kind,profile,limit,offset],|r|Ok(Entry {
+            item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},
+            favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?
+        }))?;
+        rows.collect()
+    }
     pub fn personal_items(&self,profile:i64,view:PersonalView,limit:u32)->Result<Vec<PersonalItem>>{
+        let portal_favorites = portal_favorite_sql();
+        let favorite_join = self.favorite_join("?1", "m.account", "m.kind", "m.id");
         // A visible parent series gives its episodes visibility. Match both catalog ID
         // and portal movie_id because some Stalker portals use different identifiers.
         let favorite_visibility = if matches!(view, PersonalView::PortalFavorites | PersonalView::AllFavorites) {
@@ -156,30 +292,53 @@ impl Library {
         } else {
             String::new()
         };
-        let source=format!("WITH visible AS (
-          SELECT m.* FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 AND (EXISTS(
-            SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
-            AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)) {favorite_visibility})),
-          items AS (
-            SELECT account,kind,id,parent,title,raw,added,NULL AS series,NULL AS season,NULL AS episode,NULL AS number FROM visible
+        // History only needs media with qualifying watch rows. Joining those IDs before
+        // expanding the catalog avoids looking up watch state for every movie and episode.
+        let candidates = match view {
+            PersonalView::Recent => Some("SELECT kind,id FROM watch WHERE profile=?1 AND last_played IS NOT NULL
+                UNION SELECT kind,media_id FROM recent WHERE last IS NOT NULL"),
+            PersonalView::Resume => Some("SELECT kind,id FROM watch WHERE profile=?1 AND position>0 AND watched=0"),
+            _ => None,
+        };
+        let candidates_cte = candidates.map_or_else(String::new, |sql| format!("candidates AS ({sql}),"));
+        let movie_candidates = candidates.map_or("", |_| "JOIN candidates k ON k.kind='movie' AND k.kind=m.kind AND k.id=m.id");
+        let episode_candidates = candidates.map_or("", |_| "JOIN candidates k ON k.kind='episode' AND k.id=i.watch_id");
+        // Live and Watch Next return only catalog rows. Expanding the entire
+        // episode hierarchy for these views wastes CPU and blocks the shared store.
+        let catalog_only = matches!(view, PersonalView::LiveHistory | PersonalView::ContinueSeries);
+        let visible_filter = match view {
+            PersonalView::LiveHistory => "AND m.kind='live' AND EXISTS(SELECT 1 FROM recent r WHERE r.kind='live' AND r.media_id=m.id AND r.last IS NOT NULL)".to_owned(),
+            PersonalView::ContinueSeries => format!("AND {SERIES_ROW} AND EXISTS(SELECT 1 FROM episode_identity i JOIN watch ew ON ew.profile=?1 AND ew.kind='episode' AND ew.id=i.watch_id WHERE i.account=m.account AND i.series={SERIES_ID} AND (ew.last_played IS NOT NULL OR ew.position>0 OR ew.watched=1))"),
+            _ => String::new(),
+        };
+        let episode_rows = if catalog_only { String::new() } else { format!("
             UNION ALL
             SELECT e.account,'episode',i.watch_id,e.series,MIN(m.title)||' · '||e.title,'{{}}',NULL,e.series,e.season,e.id,n.number
             FROM visible m JOIN series_episodes e ON e.account=m.account AND (e.series=m.id OR e.series={SERIES_ID})
             JOIN episode_identity i ON i.account=e.account AND i.series=e.series AND i.season=e.season AND i.id=e.id
+            {episode_candidates}
             LEFT JOIN series_nodes n ON n.account=e.account AND n.series=e.series AND n.season=e.season AND n.id=e.id
             WHERE {SERIES_ROW}
-            GROUP BY e.account,e.series,e.season,e.id,i.watch_id,e.title,n.number),
-          recent AS (SELECT kind,media_id,MAX(CASE WHEN played>=30 OR finished=1 THEN started END) AS last,MAX(CASE WHEN played>0 OR finished=1 THEN started END) AS latest FROM watch_sessions WHERE profile=?1 GROUP BY kind,media_id)
-          SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0),m.series,m.season,m.episode,m.number,COALESCE(r.last,w.last_played,0)
+            GROUP BY e.account,e.series,e.season,e.id,i.watch_id,e.title,n.number") };
+        let source=format!("WITH recent AS (
+          SELECT kind,media_id,MAX(CASE WHEN played>=30 OR finished=1 THEN started END) AS last,MAX(CASE WHEN played>0 OR finished=1 THEN started END) AS latest FROM watch_sessions WHERE profile=?1 GROUP BY kind,media_id),
+          {candidates_cte}
+          visible AS NOT MATERIALIZED (
+          SELECT m.* FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 {visible_filter} AND (EXISTS(
+            SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
+            AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)) {favorite_visibility})),
+          items AS (
+            SELECT m.account,m.kind,m.id,m.parent,m.title,m.raw,m.added,NULL AS series,NULL AS season,NULL AS episode,NULL AS number FROM visible m {movie_candidates}
+            {episode_rows})
+          SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0),m.series,m.season,m.episode,m.number,COALESCE(r.last,w.last_played,0),{portal_favorites}
           FROM items m LEFT JOIN watch w ON w.profile=?1 AND w.kind=m.kind AND w.id=m.id
-          LEFT JOIN favorites f ON f.profile=?1 AND f.kind=m.kind AND f.id=m.id
+          {favorite_join}
           LEFT JOIN recent r ON r.kind=m.kind AND r.media_id=m.id").replace("COALESCE(w.watched,0)",&series_watched_sql("?1"));
-        let continue_condition=format!("{SERIES_ROW} AND EXISTS(SELECT 1 FROM episode_identity i JOIN watch ew ON ew.profile=?1 AND ew.kind='episode' AND ew.id=i.watch_id WHERE i.account=m.account AND i.series={SERIES_ID} AND (ew.last_played IS NOT NULL OR ew.position>0 OR ew.watched=1)) AND NOT ({})",series_watched_sql("?1"));
-        let portal_favorites = portal_favorite_sql();
+        let continue_condition=format!("NOT ({})",series_watched_sql("?1"));
         let all_favorites = format!("(f.id IS NOT NULL OR {portal_favorites})");
         let (condition,order,collection)=match view{
-            PersonalView::Recent=>("m.kind IN('movie','episode') AND (r.last IS NOT NULL OR w.last_played IS NOT NULL)","COALESCE(r.last,w.last_played,0) DESC",0),
-            PersonalView::Resume=>("m.kind IN('movie','episode') AND w.position>0 AND w.watched=0","COALESCE(r.latest,w.last_played,0) DESC",0),
+            PersonalView::Recent=>("1","COALESCE(r.last,w.last_played,0) DESC",0),
+            PersonalView::Resume=>("1","COALESCE(r.latest,w.last_played,0) DESC",0),
             PersonalView::LiveHistory=>("m.kind='live' AND r.last IS NOT NULL","r.last DESC",0),
             PersonalView::Favorites=>("f.id IS NOT NULL","m.title COLLATE NOCASE",0),
             PersonalView::PortalFavorites=>(portal_favorites.as_str(),"m.title COLLATE NOCASE",0),
@@ -192,7 +351,7 @@ impl Library {
         let rows=s.query_map(params![profile,limit,collection],|r|{
             let series:Option<String>=r.get(9)?;
             let episode=if let Some(series)=series{Some((series,r.get(10)?,r.get(11)?,r.get(12)?))}else{None};
-            Ok(PersonalItem{entry:Entry{item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?},episode,last_played:r.get(13)?})
+            Ok(PersonalItem{entry:Entry{item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(14)?},episode,last_played:r.get(13)?})
         })?;rows.collect()
     }
     pub fn next_episode(&self,profile:i64,series:&str)->Result<Option<PersonalItem>>{
@@ -201,13 +360,17 @@ impl Library {
         let Some(e)=status.next_unwatched() else{return Ok(None);};
         self.episode_item(profile,series,e).map(Some)
     }
+    /// Resolve a canonical episode parent to a visible series catalog selection.
+    pub fn series_catalog_id(&self, profile: i64, series: &str) -> Result<Option<String>> {
+        self.db.query_row(&format!("SELECT m.id FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 AND m.kind='series' AND (m.id=?2 OR {SERIES_ID}=?2) AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)) ORDER BY (m.id=?2) DESC,m.id LIMIT 1"), params![profile,series], |r| r.get(0)).optional()
+    }
     fn series_visible(&self,profile:i64,series:&str)->Result<bool>{
         self.db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 AND {SERIES_ROW} AND (m.id=?2 OR {SERIES_ID}=?2) AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)))"),params![profile,series],|r|r.get(0))
 
     }
     fn episode_item(&self,profile:i64,series:&str,e:&EpisodeState)->Result<PersonalItem>{
         let number=self.db.query_row("SELECT n.number FROM profiles p JOIN series_nodes n ON n.account=p.account WHERE p.id=?1 AND n.series=?2 AND n.season=?3 AND n.id=?4",params![profile,series,e.episode.season,e.episode.id],|r|r.get::<_,Option<String>>(0)).optional()?.flatten();
-        Ok(PersonalItem{entry:Entry{item:Item{id:e.episode.watch_id.clone(),kind:"episode".into(),parent:Some(series.into()),title:e.episode.title.clone(),raw:"{}".into(),added:None},favorite:e.favorite,watched:e.watched,position:e.position},episode:Some((series.into(),e.episode.season.clone(),e.episode.id.clone(),number)),last_played:0})
+        Ok(PersonalItem{entry:Entry{item:Item{id:e.episode.watch_id.clone(),kind:"episode".into(),parent:Some(series.into()),title:e.episode.title.clone(),raw:"{}".into(),added:None},favorite:e.favorite,watched:e.watched,position:e.position,portal_favorite:false},episode:Some((series.into(),e.episode.season.clone(),e.episode.id.clone(),number)),last_played:0})
     }
     pub fn adjacent_media(&self,profile:i64,kind:&str,id:&str,series:Option<&str>,direction:i32)->Result<Option<PersonalItem>>{
         if !matches!(direction,-1|1){return Err(rusqlite::Error::InvalidQuery);}
@@ -310,6 +473,45 @@ mod tests {
         assert_eq!(db.watch_state(a,"episode",&id).unwrap(),Some((45,false)));
     }
     #[test]
+    fn indexed_server_favorites_match_provider_video_ids_and_keep_scope() {
+        let mut db = Library::memory().unwrap();
+        db.enable_server_favorites();
+        let p = db.profile("portal", "Default").unwrap();
+        let other = db.profile("other", "Default").unwrap();
+        let mut movie = item("movie", "catalog-movie", "Movie");
+        movie.raw = r#"{"movie_id":"700"}"#.into();
+        let mut series = item("series", "catalog-series", "Series");
+        series.raw = r#"{"video_id":"900"}"#.into();
+        db.cache_portal_favorites("portal", true, &["700".into(),"900".into()], &[(movie.clone(),vec![]),(series.clone(),vec![])]).unwrap();
+        assert_eq!(db.portal_favorites_fresh("portal",true).unwrap(),Some(true));
+        assert_eq!(db.portal_favorites_fresh("other",true).unwrap(),None);
+        let second=db.profile("portal","Other profile").unwrap();
+        assert!(db.server_favorite_entries(p,None,false,100,0).unwrap().is_empty());
+        assert!(db.import_portal_favorites("portal",p,true).unwrap());
+        assert!(!db.needs_favorite_import("portal",true).unwrap());
+        for (kind,id) in [("movie","catalog-movie"),("series","catalog-series")] {
+            let rows=db.server_favorite_entries(p,Some(kind),false,100,0).unwrap();
+            assert_eq!(rows.len(),1);
+            assert_eq!(rows[0].item.id,id);
+            assert!(rows[0].favorite);
+            assert!(!rows[0].portal_favorite);
+            assert!(db.server_favorite_entries(second,Some(kind),false,100,0).unwrap().is_empty());
+            assert!(db.server_favorite_entries(other,Some(kind),false,100,0).unwrap().is_empty());
+        }
+        assert_eq!(db.server_favorite_entries(p,None,false,1,1).unwrap().len(),1);
+        db.favorite(second,"movie","catalog-movie",true).unwrap();
+        db.favorite(p,"movie","catalog-movie",false).unwrap();
+        assert!(db.desired_portal_favorites("portal",true).unwrap().unwrap().contains("700"));
+        db.favorite(second,"movie","catalog-movie",false).unwrap();
+        assert_eq!(db.desired_portal_favorites("portal",true).unwrap().unwrap(),["900".to_owned()].into_iter().collect());
+        let query=format!("EXPLAIN QUERY PLAN SELECT m.id FROM portal_favorites pf
+            CROSS JOIN media m INDEXED BY media_provider_video ON m.account=pf.account AND m.kind IN ('movie','series') AND {SERIES_ID}=+pf.id
+            WHERE pf.account=?1 AND pf.scope='vod'");
+        let mut stmt=db.db.prepare(&query).unwrap();
+        let plan=stmt.query_map(["portal"],|r|r.get::<_,String>(3)).unwrap().collect::<Result<Vec<_>>>().unwrap();
+        assert!(plan.iter().any(|line|line.contains("media_provider_video") && line.contains("<expr>=?")), "{plan:?}");
+    }
+    #[test]
     fn portal_favorites_fill_an_empty_catalog_and_respect_profile_visibility() {
         let mut db = Library::memory().unwrap();
         let profile = db.profile("portal", "Default").unwrap();
@@ -328,9 +530,13 @@ mod tests {
         let rows = db.query_favorites(profile, "movie", "", Sort::Name, 100, 0).unwrap();
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].favorite);
+        assert!(rows[0].portal_favorite);
+        assert!(db.entry(profile, "movie", "10").unwrap().unwrap().portal_favorite);
+        assert!(db.personal_items(profile, PersonalView::AllFavorites, 100).unwrap()[0].entry.portal_favorite);
         assert!(db.personal_items(other, PersonalView::AllFavorites, 100).unwrap().is_empty());
         db.register_categories("portal", profile, "movie", vec![("3".into(), "Movies".into())]).unwrap();
         db.cache_portal_favorites("portal", true, &["20".into()], &[(movie, vec!["3".into()])]).unwrap();
+        assert!(db.search(profile, "Favorite title", 100, 0).unwrap()[0].portal_favorite);
         db.favorite(profile, "movie", "10", true).unwrap();
         assert_eq!(db.personal_items(profile, PersonalView::AllFavorites, 100).unwrap().len(), 1);
         db.exclude(profile, "movie", "3", true).unwrap();

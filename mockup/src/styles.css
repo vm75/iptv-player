@@ -138,7 +138,6 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .categories header .icon-button { background: var(--sidebar); color: var(--muted); }
 .categories > .button { border-color: transparent; width: 100%; min-height: 48px; margin-top: 5px; padding: 6px 11px; }
 .categories .button small { margin-left: auto; }
-.sort { display: flex; justify-content: end; margin: -24px 0 11px; }
 .poster-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 29px 16px; padding-right: 6px; }
 .poster-grid .artwork { aspect-ratio: 202 / 260; }
 .detail-hero { display: grid; grid-template-columns: 198px 1fr; gap: 46px; margin-bottom: 22px; }
@@ -419,7 +418,6 @@ dialog::backdrop { background: #080a10a8; }
   .sidebar nav svg { width: 17px; }
   .connection { padding-inline: 7px; font-size: 13px; }
   .heading { flex-wrap: wrap; min-height: auto; }
-  .sort { margin-top: 0; }
   .heading .tools .icon-button:last-child { margin-right: 0; }
   .heading .tools .filter { width: min(300px, 50vw); }
   .heading .tools > .button:not(.icon-button) { min-width: auto; }
@@ -506,3 +504,22 @@ dialog::backdrop { background: #080a10a8; }
   .player.youtube-player.with-queue .player-content { grid-template-columns: 1fr; grid-template-rows: minmax(110px, 1.2fr) minmax(100px, 1fr); padding: 0 10px; }
   .dialog-inner footer .button, .dialog-inner footer .selected { min-width: auto; }
 }
+
+/* The view toggle and ordering controls are one indivisible top-row group.
+   On narrow screens only the filter/title may move to another header row. */
+.heading:has(.browse-actions) { align-items: center; flex-wrap: wrap; gap: 10px 16px; }
+.heading:has(.browse-actions) > div:first-child { flex: none; }
+.heading:has(.browse-actions) .tools { flex: 1 1 500px; min-width: 0; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.heading:has(.browse-actions) .tools .filter { flex: 1 1 112px; width: auto; max-width: 230px; }
+.browse-actions { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 8px; max-width: 100%; }
+.browse-actions > .button { flex: none; white-space: nowrap; min-width: 0; padding-inline: 10px; font-size: 15px; }
+.browse-actions > .icon-button { min-width: 32px; padding-inline: 2px; }
+.browse-pin { display: inline-flex; flex: none; align-items: center; gap: 6px; min-height: 44px; cursor: pointer; white-space: nowrap; font-size: 15px; }
+.browse-pin input { accent-color: var(--selected); width: 20px; height: 20px; margin: 0; }
+.browse-pin:has(input:disabled) { color: var(--muted); cursor: default; }
+@media (max-width: 650px) {
+  .heading:has(.browse-actions) .tools { flex-basis: 100%; justify-content: flex-start; }
+  .browse-actions { overflow-x: auto; padding: 4px; margin: -4px; }
+}
+.sort-options { display: grid; gap: 10px; margin-top: 14px; }
+.sort-options .button { justify-content: flex-start; }

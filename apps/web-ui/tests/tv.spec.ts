@@ -64,6 +64,28 @@ test('D-pad scrolls a Home shelf and Back restores the exact card and horizontal
   expect(await back(page)).toBe(false);
 });
 
+test('Home D-pad moves vertically between shelves and reaches the sidebar from the left edge', async ({ page }) => {
+  await page.goto('/');
+  const recent = page.getByRole('region', { name: 'Recently Opened Channels' }).locator('.card-link');
+  const resume = page.getByRole('region', { name: 'Continue Watching' }).locator('.card-link');
+  const next = page.getByRole('region', { name: 'Watch Next' }).locator('.card-link');
+  await recent.first().focus();
+  await page.keyboard.press('ArrowUp');
+  await expect(recent.first()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(resume.first()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(next.first()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(next.first()).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(resume.first()).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(recent.first()).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByRole('link', { name: 'Home', exact: true })).toBeFocused();
+});
+
 test('Back dismisses a dialog and restores the catalog and its filter', async ({ page }) => {
   await page.goto('/#movies');
   const filter = page.getByRole('searchbox', { name: 'Filter movies' });
@@ -195,4 +217,23 @@ test('live fixtures switch generations and recover through the error overlay', a
   await page.goto('/?next#youtube-player/light');
   await expect(page.getByText('YouTube playback is unavailable in this fixture build.')).toBeVisible();
   expect(await commands(page)).toHaveLength(0);
+});
+
+test('preview places sort and pin next to both view buttons in the top toolbar', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 540 });
+  for (const route of ['movies','series','live']) {
+    await page.goto('/#' + route);
+    const group = page.locator('.heading .tools').getByRole('group', { name: 'Browse actions' });
+    await expect(group.getByRole('button', { name: 'List view' })).toBeVisible();
+    await expect(group.getByRole('button', { name: 'Grid view' })).toBeVisible();
+    await expect(group.getByRole('button', { name: /Sort:/ })).toBeVisible();
+    await expect(group.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
+    expect(await group.evaluate(node => {
+      const centers = [...node.querySelectorAll(':scope > button, :scope > label')].map(el => {
+        const r = el.getBoundingClientRect(); return r.top + r.height / 2;
+      });
+      return Math.max(...centers) - Math.min(...centers);
+    })).toBeLessThanOrEqual(2);
+    await expect(page.locator('.browse-layout .sort')).toHaveCount(0);
+  }
 });

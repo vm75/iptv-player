@@ -48,6 +48,7 @@ fn select(item: Item) -> Selection {
         entry: Entry {
             item,
             favorite: false,
+            portal_favorite: false,
             watched: false,
             position: 0,
         },

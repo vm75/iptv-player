@@ -1,5 +1,6 @@
 //! Shared application services independent of the GUI.
 pub mod artwork;
+pub mod diagnostics;
 pub mod epg;
 pub mod playback;
 pub mod portal_settings;
@@ -83,6 +84,12 @@ pub enum Command {
         season: Option<(String, String)>,
         reply: Reply<usize>,
     },
+    ReconcileFavorites {
+        account: String,
+        default_profile: i64,
+        kind: Kind,
+        reply: Reply<bool>,
+    },
     PortalFavorites {
         account: String,
         kind: Kind,
@@ -147,11 +154,29 @@ pub fn worker_with_store(
                 _ = captures.join_next(), if !captures.is_empty() => continue,
                 _ = watchdog.tick() => {
                     if let Some(portal) = portal.as_mut() {
+                        let _trace = diagnostics::Span::new("worker.watchdog");
                         let _ = portal.poll_events().await;
                     }
                     continue;
                 }
             };
+            let _trace = diagnostics::Span::new(match &command {
+                Command::Connect { .. } => "worker.connect",
+                Command::Categories(..) => "worker.categories",
+                Command::CategoryItems { .. } => "worker.catalog",
+                Command::SeriesEntries(..) => "worker.series_entries",
+                Command::Play(..) => "worker.play",
+                Command::Capture { .. } => "worker.capture",
+                Command::Details(..) | Command::DetailsReply(..) => "worker.details",
+                Command::SyncSeries(..) => "worker.series_sync",
+                Command::SeriesDownload { .. } => "worker.series_download",
+                Command::ReconcileFavorites { .. } => "worker.reconcile_favorites",
+                Command::PortalFavorites { .. } => "worker.portal_favorites",
+                Command::Finish(..) => "worker.finish",
+                Command::Epg { .. } => "worker.epg",
+                Command::Disconnect => "worker.disconnect",
+                Command::Shutdown(..) => "worker.shutdown",
+            });
             let event = match command {
                 Command::Connect {
                     config,
@@ -400,6 +425,42 @@ pub fn worker_with_store(
                             .await
                     })
                     .await;
+                    continue;
+                }
+                Command::ReconcileFavorites { account, default_profile, kind, reply } => {
+                    respond(reply, async {
+                        if active_account.as_deref() != Some(&account) {
+                            return Err("Connect to this catalog's portal first".into());
+                        }
+                        let portal = portal.as_mut().ok_or("Connect first")?;
+                        let store = store.as_ref().ok_or("Library unavailable")?;
+                        let vod = kind != Kind::Live;
+                        let key = account.clone();
+                        if store.run(move |db| db.needs_favorite_import(&key,vod)).await? {
+                            let (ids, rows) = portal.favorite_catalog(kind).await.map_err(|e| e.to_string())?;
+                            let entries: Vec<_> = rows.into_iter().filter_map(|(kind,row)| {
+                                let field_name = if kind == Kind::Live { "tv_genre_id" } else { "category_id" };
+                                let categories = field(&row,&[field_name]).unwrap_or_default();
+                                let categories = categories.split(',').map(str::trim)
+                                    .filter(|id| !matches!(*id, "" | "*" | "0")).map(str::to_owned).collect();
+                                Some((catalog_item(row,kind)?,categories))
+                            }).collect();
+                            let ids: Vec<_> = ids.into_iter().collect();
+                            let key=account.clone();
+                            let imported=store.run(move |db| {
+                                db.cache_portal_favorites(&key,vod,&ids,&entries)?;
+                                db.import_portal_favorites(&key,default_profile,vod)
+                            }).await?;
+                            if !imported { return Err("Provider favorites contain unresolved titles; retry without removing them".into()); }
+                        }
+                        let key=account.clone();
+                        let desired=store.run(move |db| db.desired_portal_favorites(&key,vod)).await?
+                            .ok_or("Favorite titles missing from the catalog")?;
+                        let (actual, complete)=portal.reconcile_favorites(kind,&desired).await.map_err(|e| e.to_string())?;
+                        let ids: Vec<_>=actual.into_iter().collect();
+                        store.run(move |db| db.replace_portal_favorites(&account,vod,&ids)).await?;
+                        Ok(complete)
+                    }).await;
                     continue;
                 }
                 Command::PortalFavorites {
@@ -745,7 +806,12 @@ async fn details(
             .run(move |db| db.cache_metadata(&a, &k, &id, &payload))
             .await?;
     }
-    Ok([
+    Ok(format_details(&data))
+}
+
+/// Format the same metadata for cached and provider-backed details.
+pub fn format_details(data: &Value) -> String {
+    [
         "name",
         "title",
         "description",
@@ -755,9 +821,9 @@ async fn details(
         "actors",
     ]
     .iter()
-    .filter_map(|key| field(&data, &[*key]).map(|value| format!("{key}: {value}")))
+    .filter_map(|key| field(data, &[*key]).map(|value| format!("{key}: {value}")))
     .collect::<Vec<_>>()
-    .join("\n"))
+    .join("\n")
 }
 
 #[cfg(test)]

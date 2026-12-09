@@ -12,6 +12,7 @@ pub struct Grant {
     pub client: String,
     pub account: String,
     pub profile: i64,
+    pub base_profile: i64,
     pub profile_name: String,
     digest: [u8; 32],
 }
@@ -39,6 +40,7 @@ impl Events {
     // Call from the serialized Store job, only after the SQLite write commits.
     pub fn publish(&self, account: String, profile: Option<i64>, topic: &'static str) {
         let revision = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
+        iptv_core::diagnostics::log(format_args!("event publish topic={topic} revision={revision} scoped={}", profile.is_some()));
         let _ = self.tx.send(Event { revision, account, profile, topic });
     }
 
@@ -47,6 +49,8 @@ impl Events {
 
 pub struct App {
     pub store: Store,
+    pub reads: Store,
+    pub history_reads: Store,
     pub portals: HashMap<String, Arc<Portal>>,
     grants: Vec<Grant>,
     pub sessions: crate::sessions::Sessions,
@@ -58,8 +62,7 @@ pub type Shared = Arc<App>;
 
 impl App {
     pub fn new(config: Config) -> Result<Shared, String> {
-        if !config.listen.ip().is_loopback() || config.accounts.len() > 32 ||
-            config.clients.is_empty() || config.clients.len() > 128 {
+        if config.accounts.len() > 32 || config.clients.is_empty() || config.clients.len() > 128 {
             return Err("Invalid server configuration or account/client limits".into());
         }
         let mut accounts = HashMap::new();
@@ -93,7 +96,10 @@ impl App {
             }
         }
 
-        let library = Library::open(&config.database).map_err(|_| "Cannot migrate/open library")?;
+        let migration = iptv_core::diagnostics::Span::new("server.open_migrate_db");
+        let mut library = Library::open(&config.database).map_err(|_| "Cannot migrate/open library")?;
+        drop(migration);
+        library.enable_server_favorites();
         let mut grants = Vec::new();
         for client in config.clients {
             let key = &accounts[&client.account].0;
@@ -105,16 +111,40 @@ impl App {
                     .map_err(|_| "Cannot create profile")?,
             };
             grants.push(Grant {
-                client: client.id, account: client.account, profile: profile.id,
+                client: client.id, account: client.account, profile: profile.id, base_profile: profile.id,
                 profile_name: profile.name, digest: token_digest(&client.token),
             });
         }
-        let store = Store::new(library);
+        let mut migrated = HashSet::new();
+        for grant in &grants {
+            if migrated.insert(grant.account.clone()) {
+                library.migrate_shared_favorites(&accounts[&grant.account].0, grant.base_profile)
+                    .map_err(|_| "Cannot migrate shared favorites")?;
+            }
+        }
+        let readers = iptv_core::diagnostics::Span::new("server.open_readers");
+        library.enable_server_wal().map_err(|_| "Cannot enable SQLite WAL")?;
+        let (reads, history_reads) = if config.database.as_os_str() == ":memory:" {
+            (None, None)
+        } else {
+            (Some(Store::named(Library::open_server_reader(&config.database).map_err(|_| "Cannot open catalog reader")?, "browse")),
+             Some(Store::named(Library::open_server_reader(&config.database).map_err(|_| "Cannot open history reader")?, "history")))
+        };
+        let store = Store::named(library, "writer");
+        let reads = reads.unwrap_or_else(|| store.clone());
+        let history_reads = history_reads.unwrap_or_else(|| store.clone());
+        drop(readers);
         let portals = accounts.into_iter().map(|(id, (key, label, config))|
             (id, Arc::new(Portal::new(key, label, config, store.clone())))).collect();
         let (shutdown, _) = watch::channel(false);
         let sessions = grants.iter().map(|grant| (grant.client.clone(), tokio::sync::Mutex::new(None))).collect();
-        Ok(Arc::new(Self { store, portals, grants, sessions, events: Events::new(), shutdown }))
+        Ok(Arc::new(Self { store, reads, history_reads, portals, grants, sessions, events: Events::new(), shutdown }))
+    }
+
+    /// Deterministic default: the first configured grant on each account.
+    pub fn default_grants(&self) -> Vec<Grant> {
+        let mut seen = HashSet::new();
+        self.grants.iter().filter(|g| seen.insert(g.account.clone())).cloned().collect()
     }
 
     pub fn authenticate(&self, token: &str) -> Option<Grant> {

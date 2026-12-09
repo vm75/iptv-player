@@ -1,4 +1,7 @@
-.PHONY: run-tui run-gtk test
+.PHONY: run-tui run-gtk test apk-dev apk-install
+
+DEV_APK := apps/android-tv/app/build/outputs/apk/debug/app-debug.apk
+ADB := adb $(if $(strip $(DEVICE_SERIAL)),-s "$(DEVICE_SERIAL)")
 
 run-tui:
 	uv run stalker-tui
@@ -8,3 +11,11 @@ run-gtk:
 
 test:
 	cargo test --locked --workspace
+
+apk-dev:
+	npm --prefix apps/web-ui ci
+	apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug
+
+apk-install:
+	@test -f "$(DEV_APK)" || { echo "Run make apk-dev first"; exit 1; }
+	$(ADB) install -r "$(DEV_APK)"

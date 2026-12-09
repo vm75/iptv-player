@@ -17,8 +17,12 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.core.view.doOnPreDraw
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewFeature
 import org.json.JSONArray
@@ -27,7 +31,8 @@ import org.json.JSONObject
 import kotlin.math.roundToInt
 
 @UnstableApi
-internal class TvPlayer(activity: Activity, private val video: PlayerView, private val root: FrameLayout) {
+internal class TvPlayer(private val activity: Activity, private val video: PlayerView, private val root: FrameLayout,
+                        private val mediaPolicy: (String, String, String) -> Boolean?) {
     private val engine = lazy(LazyThreadSafetyMode.NONE) {
         ExoPlayer.Builder(activity)
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
@@ -51,6 +56,7 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
     private var volume = 1f
     private var aspect = "fit"
     private var bounds: JSONObject? = null
+    private var surfaceClipPending = false
     private var lastState: String? = null
     private val tick = object : Runnable {
         override fun run() {
@@ -62,6 +68,7 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
     init {
         video.descendantFocusability = FrameLayout.FOCUS_BLOCK_DESCENDANTS
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyBounds() }
+        video.videoSurfaceView?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateSurfaceClip() }
     }
 
     fun receive(command: JSONObject, channel: JavaScriptReplyProxy) {
@@ -78,7 +85,7 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
         } catch (_: JSONException) {
             if (active) publish("Invalid player command")
         } catch (_: IllegalArgumentException) {
-            if (active) publish("Unsupported fixture or player command")
+            if (active) publish("Unsupported media or player command")
         }
     }
 
@@ -92,7 +99,11 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
         applyBounds()
         active = true
         lastState = null
-        val uri = checkedUri(media.getString("url"))
+        val serverLease = media.optBoolean("serverLease")
+        val url = media.getString("url")
+        val userAgent = media.optString("userAgent")
+        val allowHttp = if (serverLease) requireNotNull(mediaPolicy(media.getString("id"), url, userAgent)) else false
+        val uri = if (serverLease) Uri.parse(url) else checkedUri(url)
         val item = MediaItem.Builder().setUri(uri).setMediaId(generation.toString())
         if (media.getString("kind") == "hls") item.setMimeType(MimeTypes.APPLICATION_M3U8)
         val subtitles = media.optJSONArray("subtitles") ?: JSONArray()
@@ -111,7 +122,16 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
         aspect = "fit"
         video.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         video.subtitleView?.setBottomPaddingFraction(.12f)
-        player.setMediaItem(item.build(), media.optLong("resumeMs").coerceAtLeast(0))
+        val start = media.optLong("resumeMs").coerceAtLeast(0)
+        if (serverLease) {
+            val http = DefaultHttpDataSource.Factory().setUserAgent(userAgent).setAllowCrossProtocolRedirects(allowHttp)
+            if (media.optBoolean("onDemand") && media.getString("kind") == "progressive") {
+                // Match the STBEmu VOD byte request at offset zero. Media3 supplies Range for subsequent seeks.
+                http.setDefaultRequestProperties(mapOf("Accept-Encoding" to "identity", "Icy-MetaData" to "1", "Range" to "bytes=0-"))
+            }
+            val source = DefaultMediaSourceFactory(DefaultDataSource.Factory(activity, http)).createMediaSource(item.build())
+            player.setMediaSource(source, start)
+        } else player.setMediaItem(item.build(), start)
         player.prepare()
         setPlaying(true)
         if (resumed) {
@@ -210,6 +230,8 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
         val frame = bounds
         if (!active || frame == null) {
             video.visibility = View.INVISIBLE
+            video.clipBounds = null
+            video.videoSurfaceView?.clipBounds = null
             return
         }
         val scale = frame.optDouble("pixelRatio", 1.0).coerceIn(.25, 8.0)
@@ -236,18 +258,27 @@ internal class TvPlayer(activity: Activity, private val video: PlayerView, priva
         }
         visible.offset(-x, -y)
         video.clipBounds = visible
-        video.videoSurfaceView?.let { surface ->
-            // Translate the CSS clip into coordinates of the Media3 surface after aspect fitting.
-            surface.post {
-                val playerLocation = IntArray(2).also(video::getLocationInWindow)
-                val surfaceLocation = IntArray(2).also(surface::getLocationInWindow)
-                surface.clipBounds = Rect(visible).apply {
-                    offset(playerLocation[0] - surfaceLocation[0], playerLocation[1] - surfaceLocation[1])
-                    if (!intersect(0, 0, surface.width, surface.height)) setEmpty()
-                }
+        video.visibility = View.VISIBLE
+        updateSurfaceClip()
+    }
+
+    private fun updateSurfaceClip() {
+        val surface = video.videoSurfaceView ?: return
+        if (surfaceClipPending || video.visibility != View.VISIBLE) return
+        surfaceClipPending = true
+        video.doOnPreDraw {
+            surfaceClipPending = false
+            val visible = video.clipBounds ?: return@doOnPreDraw
+            if (video.visibility != View.VISIBLE || surface.width <= 0 || surface.height <= 0) return@doOnPreDraw
+            // Media3 can lay out its surface again when the decoded video's aspect ratio becomes known.
+            val playerLocation = IntArray(2).also(video::getLocationInWindow)
+            val surfaceLocation = IntArray(2).also(surface::getLocationInWindow)
+            visible.offset(playerLocation[0] - surfaceLocation[0], playerLocation[1] - surfaceLocation[1])
+            val surfaceBounds = Rect(0, 0, surface.width, surface.height)
+            surface.clipBounds = if (visible.contains(surfaceBounds)) null else visible.apply {
+                if (!intersect(surfaceBounds)) setEmpty()
             }
         }
-        video.visibility = View.VISIBLE
     }
 
     private fun setPlaying(value: Boolean) {

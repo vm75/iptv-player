@@ -9,6 +9,8 @@ pub struct Portal {
     config: Config,
     pub commands: PortalSender,
     pub playback_slot: Arc<Semaphore>,
+    pub catalog_sync: Arc<Semaphore>,
+    pub favorite_sync: tokio::sync::Notify,
     state: Mutex<Connection>,
 }
 
@@ -21,22 +23,37 @@ impl Portal {
     pub fn new(key: String, label: String, config: Config, store: Store) -> Self {
         let (commands, receiver) = mpsc::unbounded_channel();
         let (events, incoming) = mpsc::unbounded_channel();
-        std::thread::spawn(move || iptv_core::worker_with_store(Some(store), receiver, events));
+        std::thread::Builder::new().name("iptv-portal".into())
+            .spawn(move || iptv_core::worker_with_store(Some(store), receiver, events)).expect("portal worker");
         Self {
             key, label, config, commands,
             playback_slot: Arc::new(Semaphore::new(1)),
+            catalog_sync: Arc::new(Semaphore::new(1)),
+            favorite_sync: tokio::sync::Notify::new(),
             state: Mutex::new(Connection { connected: false, events: incoming }),
         }
     }
 
     pub fn try_lock(&self) -> Option<MutexGuard<'_, Connection>> {
-        self.state.try_lock().ok()
+        let lock=self.state.try_lock().ok();
+        if lock.is_none() { iptv_core::diagnostics::log(format_args!("portal lock busy")); }
+        lock
+    }
+
+    pub fn artwork_base(&self) -> &str {
+        self.config.endpoint.as_str()
+    }
+
+    pub async fn lock(&self) -> MutexGuard<'_, Connection> {
+        let _trace = iptv_core::diagnostics::Span::new("portal.lock_wait");
+        self.state.lock().await
     }
 
     pub async fn connect(&self, state: &mut Connection, profile: i64) -> Result<(), String> {
         if state.connected {
             return Ok(());
         }
+        let _trace = iptv_core::diagnostics::Span::new("portal.connect");
         self.commands.send(Command::Connect {
             config: self.config.clone(), account: self.key.clone(), profile,
         }).map_err(|_| "Portal worker unavailable")?;

@@ -1,13 +1,16 @@
-name: Android TV A1
+name: Android TV
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, a3-android-tv-core]
     paths:
       - 'apps/android-tv/**'
       - 'apps/web-ui/**'
       - 'mockup/**'
       - '.github/workflows/android-tv.yml'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -52,7 +55,13 @@ jobs:
       - name: Shared UI and TV bridge tests
         run: npm --prefix apps/web-ui test
       - name: Approved mockup parity tests
+        id: parity
         if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
         run: |
           cd mockup
           npm exec playwright test -- --config ../apps/web-ui/playwright.reference.config.mjs
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.parity.outcome == 'failure' }}
+        with:
+          name: mockup-parity-failure
+          path: apps/web-ui/reference-results/

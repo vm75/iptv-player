@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 7 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 12 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -90,6 +90,50 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         // The previous provider did not verify all pages or classify the raw title rows.
         tx.execute_batch("UPDATE sync_state SET complete=0;
             PRAGMA user_version=7;")?;
+        tx.commit()?;
+    }
+    if version < 8 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS client_profiles(
+            client TEXT NOT NULL, base_profile INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+            profile INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+            PRIMARY KEY(client,base_profile,profile), UNIQUE(profile));
+            CREATE TABLE IF NOT EXISTS server_favorites(account TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,
+            PRIMARY KEY(account,kind,id));
+            INSERT OR IGNORE INTO server_favorites SELECT p.account,f.kind,f.id FROM favorites f JOIN profiles p ON p.id=f.profile;
+            PRAGMA user_version=8;")?;
+        tx.commit()?;
+    }
+    if version < 9 {
+        let tx = db.unchecked_transaction()?;
+        // Match the canonical provider video identity, even when catalog IDs differ.
+        tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS media_provider_video ON media(account,kind,{});
+            CREATE TABLE IF NOT EXISTS portal_favorite_refresh(account TEXT NOT NULL,scope TEXT NOT NULL,fetched INTEGER NOT NULL,PRIMARY KEY(account,scope));
+            PRAGMA user_version=9;", SERIES_ID.replace("m.", "")))?;
+        tx.commit()?;
+    }
+    if version < 10 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch("CREATE INDEX IF NOT EXISTS media_browse_name ON media(account,kind,title COLLATE NOCASE,id);
+            CREATE TABLE IF NOT EXISTS server_favorite_import(account TEXT NOT NULL,scope TEXT NOT NULL,PRIMARY KEY(account,scope));
+            PRAGMA user_version=10;")?;
+        tx.commit()?;
+    }
+    if version < 11 {
+        let tx=db.unchecked_transaction()?;
+        tx.execute_batch("ALTER TABLE media ADD COLUMN updated_at INTEGER;
+            CREATE INDEX media_browse_updated ON media(account,kind,COALESCE(updated_at,added,first_seen) DESC,id);
+            PRAGMA user_version=11;")?;
+        tx.commit()?;
+    }
+    if version < 12 {
+        let tx=db.unchecked_transaction()?;
+        let number=CHANNEL_NUMBER.replace("m.","");
+        tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS media_browse_channel_asc
+            ON media(account,kind,({number}) IS NULL,{number},id) WHERE kind='live';
+            CREATE INDEX IF NOT EXISTS media_browse_channel_desc
+            ON media(account,kind,({number}) IS NULL,{number} DESC,id) WHERE kind='live';
+            PRAGMA user_version=12;"))?;
         tx.commit()?;
     }
     Ok(())
@@ -189,12 +233,13 @@ impl Library {
 
     pub fn series_status(&self, profile: i64, series: &str) -> Result<SeriesStatus> {
         let complete = self.db.query_row("SELECT c.complete FROM series_coverage c JOIN profiles p ON p.account=c.account WHERE p.id=?1 AND c.series=?2",params![profile,series],|r|r.get(0)).optional()?.unwrap_or(false);
-        let mut stmt = self.db.prepare("SELECT e.season,e.id,i.watch_id,e.title,e.season_order,e.episode_order,COALESCE(w.watched,0),COALESCE(w.position,0),f.id IS NOT NULL
+        let favorite_join = self.favorite_join("p.id", "e.account", "'episode'", "i.watch_id");
+        let mut stmt = self.db.prepare(&format!("SELECT e.season,e.id,i.watch_id,e.title,e.season_order,e.episode_order,COALESCE(w.watched,0),COALESCE(w.position,0),f.id IS NOT NULL
             FROM profiles p JOIN series_episodes e ON e.account=p.account
             JOIN episode_identity i ON i.account=e.account AND i.series=e.series AND i.season=e.season AND i.id=e.id
             LEFT JOIN watch w ON w.profile=p.id AND w.kind='episode' AND w.id=i.watch_id
-            LEFT JOIN favorites f ON f.profile=p.id AND f.kind='episode' AND f.id=i.watch_id
-            WHERE p.id=?1 AND e.series=?2 ORDER BY e.season_order,e.episode_order,e.season,e.id")?;
+            {favorite_join}
+            WHERE p.id=?1 AND e.series=?2 ORDER BY e.season_order,e.episode_order,e.season,e.id"))?;
         let episodes = stmt.query_map(params![profile,series],|r| Ok(EpisodeState {
             episode: EpisodeRecord {season:r.get(0)?,id:r.get(1)?,watch_id:r.get(2)?,title:r.get(3)?,season_order:r.get(4)?,episode_order:r.get(5)?},
             watched:r.get(6)?,position:r.get(7)?,favorite:r.get(8)?
@@ -281,7 +326,9 @@ mod migration_tests {
             parent: None, raw: "{}".into(), added: None,
         }], true).unwrap();
         lib.enqueue_transfer(&old, &crate::TransferTarget::Live("42".into()), "Channel").unwrap();
-        lib.db.execute_batch("DROP TABLE portal_favorites;
+        lib.db.execute_batch("DROP INDEX media_browse_updated;
+            ALTER TABLE media DROP COLUMN updated_at;
+            DROP TABLE portal_favorites;
             CREATE TABLE portal_favorites(account TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(account,id));
             PRAGMA user_version=6;").unwrap();
         lib.db.execute("INSERT INTO portal_favorites VALUES(?1,'42')", [&old]).unwrap();
@@ -306,9 +353,9 @@ mod migration_tests {
         db.execute("INSERT INTO watch VALUES(1,'movie','1',120,600,0,1)",[]).unwrap();
         migrate(&db).unwrap();
         migrate(&db).unwrap();
-        let lib=Library { db };
+        let lib=Library { db, server_favorites: false };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),7);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),12);
     }
     #[test]
     fn v2_episode_cache_and_legacy_watch_upgrade_without_losing_state() {
@@ -328,7 +375,7 @@ mod migration_tests {
         db.execute("INSERT INTO collection_items VALUES(1,'episode',?1)",[&id]).unwrap();
         migrate(&db).unwrap();
         migrate(&db).unwrap();
-        let lib=Library{db};
+        let lib=Library{db,server_favorites:false};
         assert_eq!(lib.watch_state(1,"episode",&id).unwrap(),Some((50,false)));
         assert_eq!(lib.series_status(1,"s").unwrap().episodes[0].episode.watch_id,id);
         assert!(lib.collection_member(1,1,"episode",&id).unwrap());
@@ -352,16 +399,18 @@ impl Library {
     }
     /// Search all visible content types, independent of the current quick filter.
     pub fn search(&self,profile:i64,term:&str,limit:u32,offset:u32)->Result<Vec<Entry>> {
-        let sql="SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0)
+        let portal_favorite = portal_favorite_sql();
+        let favorite_join = self.favorite_join("p.id", "m.account", "m.kind", "m.id");
+        let sql=format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0),{portal_favorite}
             FROM profiles p JOIN media m ON m.account=p.account
-            LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
+            {favorite_join}
             LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
             LEFT JOIN metadata d ON d.account=m.account AND d.kind=m.kind AND d.id=m.id
             WHERE p.id=?1 AND (instr(lower(m.title),lower(?2))>0 OR instr(lower(COALESCE(d.payload,'')),lower(?2))>0)
             AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category))
-            ORDER BY (f.id IS NOT NULL) DESC,m.title COLLATE NOCASE,m.kind,m.id LIMIT ?3 OFFSET ?4".replace("COALESCE(w.watched,0)",&series_watched_sql("p.id"));
+            ORDER BY (f.id IS NOT NULL) DESC,m.title COLLATE NOCASE,m.kind,m.id LIMIT ?3 OFFSET ?4").replace("COALESCE(w.watched,0)",&series_watched_sql("p.id"));
         let mut stmt=self.db.prepare(&sql)?;
-        let rows=stmt.query_map(params![profile,term,limit,offset],|r|Ok(Entry{item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?}))?;
+        let rows=stmt.query_map(params![profile,term,limit,offset],|r|Ok(Entry{item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?}))?;
         rows.collect()
     }
     pub fn cache_metadata(&self,account:&str,kind:&str,id:&str,payload:&str)->Result<()> {
@@ -370,6 +419,9 @@ impl Library {
     }
     pub fn cached_metadata(&self,account:&str,kind:&str,id:&str)->Result<Option<String>> {
         self.db.query_row("SELECT payload FROM metadata WHERE account=?1 AND kind=?2 AND id=?3",params![account,kind,id],|r|r.get(0)).optional()
+    }
+    pub fn fresh_metadata(&self,account:&str,kind:&str,id:&str)->Result<Option<String>> {
+        self.db.query_row("SELECT payload FROM metadata WHERE account=?1 AND kind=?2 AND id=?3 AND updated>=unixepoch()-3600",params![account,kind,id],|r|r.get(0)).optional()
     }
     pub fn cache_series_nodes(&mut self,account:&str,series:&str,season:Option<&str>,nodes:&[SeriesNode])->Result<()> {
         let scope=season.unwrap_or("");

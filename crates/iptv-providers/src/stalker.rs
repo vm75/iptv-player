@@ -353,7 +353,22 @@ impl Stalker {
     pub fn endpoint(&self) -> &Url {
         &self.config.endpoint
     }
-    async fn call(&self, module: &str, action: &str, mut params: Params, auth: bool, token_cookie: bool) -> Result<Value> {
+    async fn call(&self, module: &str, action: &str, params: Params, auth: bool, token_cookie: bool) -> Result<Value> {
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let trace=*TRACE.get_or_init(||std::env::var("IPTV_TRACE").is_ok_and(|v|v=="1"));
+        if !trace { return self.call_inner(module,action,params,auth,token_cookie).await; }
+        static NEXT: std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+        let id=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        let started=std::time::Instant::now();
+        let timestamp=||std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+        // Only fixed protocol operation names and numerical page numbers.
+        let page=params.iter().find(|(k,_)|*k=="p").and_then(|(_,v)|v.parse::<u32>().ok());
+        eprintln!("trace ts_ms={} provider start id={id} module={module} action={action} page={page:?}",timestamp());
+        let result=self.call_inner(module,action,params,auth,token_cookie).await;
+        eprintln!("trace ts_ms={} provider end id={id} module={module} action={action} elapsed_ms={} ok={}",timestamp(),started.elapsed().as_millis(),result.is_ok());
+        result
+    }
+    async fn call_inner(&self, module: &str, action: &str, mut params: Params, auth: bool, token_cookie: bool) -> Result<Value> {
         // Keep the Python reference's query-key order for API operations.
         let mut query = Vec::new();
         let mag_vod = matches!(&self.config.device, Device::Mag520 { .. }) && module == "vod" && action == "get_ordered_list";
@@ -854,6 +869,39 @@ impl Stalker {
             }).await?
         };
         Ok((ids, entries))
+    }
+
+    /// Reconcile the profile union without re-reading the entire VOD favorite
+    /// list for every individual change. Limit each pass to twenty VOD changes.
+    pub async fn reconcile_favorites(&mut self, kind: Kind, desired: &BTreeSet<String>) -> Result<(BTreeSet<String>, bool)> {
+        if desired.iter().any(|id| !numeric_id(id)) { return Err(Error::Configuration); }
+        let actual = self.favorite_ids(kind).await?;
+        if &actual == desired { return Ok((actual, true)); }
+        let mut expected = actual.clone();
+        if kind == Kind::Live {
+            let raw = self.live_favorite_ids().await?;
+            if favorite_ids(raw.clone())? != actual { return Err(Error::Response("favorite list changed")); }
+            let mut order: Vec<_> = raw.as_array().ok_or(Error::Response("favorite IDs"))?.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))
+                .filter(|id| desired.contains(id)).collect();
+            order.extend(desired.difference(&actual).cloned());
+            self.request("itv","set_fav",vec![("fav_ch",order.join(","))]).await?;
+            expected = desired.clone();
+        } else {
+            for id in desired.difference(&actual).take(20) {
+                self.request("vod","set_fav",vec![("video_id",id.clone())]).await?;
+                expected.insert(id.clone());
+            }
+            let remaining = 20usize.saturating_sub(desired.difference(&actual).count());
+            for id in actual.difference(desired).take(remaining) {
+                self.request("vod","del_fav",vec![("video_id",id.clone())]).await?;
+                expected.remove(id);
+            }
+        }
+        let verified = self.favorite_ids(kind).await?;
+        if verified != expected { return Err(Error::Response("favorite write unconfirmed")); }
+        let complete = &verified == desired;
+        Ok((verified, complete))
     }
 
     pub async fn toggle_favorite(&mut self, kind: Kind, id: &str) -> Result<BTreeSet<String>> {

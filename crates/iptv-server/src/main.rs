@@ -17,11 +17,18 @@ async fn run() -> Result<(), String> {
     let path = std::env::args_os().nth(1).ok_or("Usage: iptv-server CONFIG.json")?;
     let config = config::Config::load(std::path::Path::new(&path))?;
     let address = config.listen;
+    let startup = iptv_core::diagnostics::Span::new("server.startup");
     let app = state::App::new(config)?;
-    let listener = tokio::net::TcpListener::bind(address).await.map_err(|_| "Cannot bind listener")?;
+    let listener = tokio::net::TcpListener::bind(address).await
+        .map_err(|error| format!("Cannot bind listener at {address}: {error}"))?;
     let shutdown = app.shutdown.clone();
     let reaper = tokio::spawn(sessions::reap(app.clone()));
-    eprintln!("iptv-server ready");
+    for grant in app.default_grants() {
+        tokio::spawn(api::maintain_catalog(app.clone(), grant.clone()));
+        tokio::spawn(media::maintain_favorites(app.clone(), grant));
+    }
+    drop(startup);
+    eprintln!("iptv-server ready (performance trace: {})", if iptv_core::diagnostics::enabled() { "enabled" } else { "disabled" });
     let result = axum::serve(listener, api::router(app.clone()))
         .with_graceful_shutdown(async move {
             shutdown_signal().await;

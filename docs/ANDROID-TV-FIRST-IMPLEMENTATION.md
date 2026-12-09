@@ -1,14 +1,15 @@
 # Android TV-first implementation plan
 
-**Status:** A0 complete. A1 accepted for progression to A2 following the Chromecast smoke test and passing CI; detailed device validation remains outstanding. [Verification record](A0-A1-VERIFICATION.md)
+**Status:** A0 through A3 accepted. A4 is next. See [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md) and [A3](A3-VERIFICATION.md) for evidence and exceptions.
 
-**Scope:** Rust server, shared production UI, Android TV first, desktop second.  
+**Scope:** Rust server, shared production UI, Android TV first, browser support after Android TV release acceptance.
+
 **Precedence:** This plan defines the target sequencing in the [roadmap](ROADMAP.md). The [architecture overview](ARCHITECTURE.md) describes the current reference clients and backend. Existing requirements and verified behaviors remain in force unless explicitly changed.
 
 ## 1. Objectives and constraints
 
 - Reproduce the approved interactive [mockup](../mockup/README.md) accurately; prioritize appearance, remote navigation, animation, scrolling and playback interaction over framework purity.
-- Deliver a usable Android TV client on the actual Chromecast with Google TV before building the new desktop client.
+- Deliver a usable Android TV client on the actual Chromecast with Google TV before qualifying a production browser client.
 - Use one server for catalog, profile data, provider sessions, local library and acquisition. Clients own presentation, device interaction and media decoding.
 - Prefer rapid incremental delivery and reuse the working Rust backend rather than rewriting it.
 - Preserve the Python Stalker/STBEmu implementation and its request-level behavior. Protocol regressions are release blockers.
@@ -23,22 +24,21 @@
 | Shared UI | React, TypeScript, Vite, existing CSS and Lucide icons | Reuse actual mockup components, design tokens and tests. |
 | Android TV shell | Kotlin, Android WebView, AndroidX | Small native host for remote input, video surfaces, device lifecycle and secure storage. |
 | Android playback | AndroidX Media3 / ExoPlayer | Native decoding, HLS, supported progressive and TS inputs, track selection and native surface rendering. |
-| Desktop shell | Tauri 2 | Reuse the same UI on Linux and Windows; qualify native WebView behavior on both. |
-| Desktop playback | Existing GStreamer playback code behind a new adapter | First choice for reuse; evaluate libmpv only if native integration fails the acceptance gate. |
+| Browser client | Shared React UI with a browser playback adapter | Qualify playback and interaction on the supported browsers. |
 | Server | Rust, Tokio, Axum | Modular monolith, versioned HTTP JSON API and WebSocket notifications. |
 | Storage | Existing SQLite library and filesystem cache | Reuse existing migrations, queries and download metadata. |
-| Tests | Rust tests, Python reference tests, Playwright, Android instrumentation, desktop integration tests | Protocol, state, visuals, navigation and real playback coverage. |
+| Tests | Rust tests, Python reference tests, Playwright, Android instrumentation, browser integration tests | Protocol, state, visuals, navigation and real playback coverage. |
 
 The React/WebView choice is conditional on the Android device proof of concept. If native video composition or remote responsiveness cannot meet the gate, first isolate the problem in the host integration; evaluate Compose for TV as a fallback only with explicit approval because it requires reimplementing visual components. Do not develop two production UIs in parallel.
 
-Do not assume WebView HTML video can decode every IPTV stream, or that Tauri can directly embed a GStreamer surface on every windowing backend. Both are validation items.
+Verify which IPTV formats, codecs and stream delivery paths work in the supported browsers.
 
 ## 3. Target topology
 
 ```mermaid
 flowchart TD
     TV["Android TV: React UI + Kotlin + Media3"]
-    PC["Desktop: React UI + Tauri + native player"]
+    WEB["Browser: React UI + browser player"]
     API["Rust server: REST v1 + WebSocket"]
     CORE["Application services"]
     DB["SQLite + artwork/cache"]
@@ -46,7 +46,7 @@ flowchart TD
     LIB["Local media + transfers"]
     YT["YouTube metadata + SponsorBlock"]
     TV <-->|"Authenticated API / events"| API
-    PC <-->|"Authenticated API / events"| API
+    WEB <-->|"Authenticated API / events"| API
     API --> CORE
     CORE --> DB
     CORE --> PR
@@ -56,10 +56,10 @@ flowchart TD
     LIB --> DISK["Server filesystem"]
     YT --> EXT["External services"]
     TV -.->|"Authorized stream or server media endpoint"| MEDIA["Media sources"]
-    PC -.->|"Authorized stream or server media endpoint"| MEDIA
+    WEB -.->|"Authorized stream or server media endpoint"| MEDIA
 ```
 
-Deploy one server initially, on a Linux host or other supported host with access to the media library. Android and desktop connect over the LAN or a secured remote connection. The server does not decode video or transcode by default. Support direct media playback where provider policy, network reachability and session semantics allow; otherwise use a controlled server media endpoint. Do not assume streams resolved from the server work from a different client IP. Measure provider-specific behavior and avoid unapproved concurrent streams.
+Deploy one server initially, on a Linux host or other supported host with access to the media library. Android and browser clients connect over the LAN or a secured remote connection. The server does not decode video or transcode by default. Support direct media playback where provider policy, network reachability and session semantics allow; otherwise use a controlled server media endpoint. Do not assume streams resolved from the server work from a different client IP. Measure provider-specific behavior and avoid unapproved concurrent streams.
 
 ## 4. Repository structure and migration
 
@@ -72,7 +72,6 @@ crates/
 apps/
   web-ui/              # NEW: production React UI, derived from mockup
   android-tv/          # NEW: Kotlin host and Media3 integration
-  desktop-tauri/       # NEW: after Android TV acceptance
   desktop/             # existing GTK reference, retain
 mockup/                # approved visual/interaction baseline, retain
 src/stalker_tui/       # Python terminal/protocol reference, retain
@@ -146,11 +145,11 @@ Do not change reference protocol behavior merely to make Rust tests pass. If Rus
 
 Retain the component structure in mockup/src: shell/session, reusable UI and navigation, library, playback, settings and YouTube. Split local presentation state from server state. Prefer straightforward React state/context plus a small query/cache layer; avoid framework churn. Use a typed platform adapter for native functions and a separate data adapter for server APIs.
 
-- Reuse fonts, icons, colors, spacing, layouts, dialogs, shelves and focus styling. Preserve desktop responsive behavior and adapt the TV layout to legibility at viewing distance without losing the approved appearance.
+- Reuse fonts, icons, colors, spacing, layouts, dialogs, shelves and focus styling. Preserve responsive browser layouts and adapt the TV layout to legibility at viewing distance without losing the approved appearance.
 - Build explicit focus zones (sidebar, header, shelves, list/grid, player overlay, modal); maintain stable item IDs and deterministic direction selection. Restore focus and scroll offset when returning from a screen or closing a modal. Handle virtualization without losing the focused item.
 - Map DPAD_UP/DOWN/LEFT/RIGHT, DPAD_CENTER/ENTER and BACK; handle repeats, long press and key-up without double activation. Use a single input owner; do not dispatch both Android and synthetic DOM events for one key. Respect text inputs and the system keyboard. Back dismisses transient UI, then navigates to the preceding screen.
 - Keep focus, scrolling, animation and key feedback local. Use incremental loading, cancellation, image caching, bounded thumbnail sizes and a virtualized catalog where needed. Avoid re-rendering the whole application on progress ticks.
-- Maintain keyboard/mouse accessibility for desktop; no hover-only essential controls. Maintain shared components with platform-specific input behavior behind adapters.
+- Maintain keyboard and mouse accessibility in browsers; no hover-only essential controls. Maintain shared components with platform-specific input behavior behind adapters.
 - Settings has exactly the four approved sections. Category management stays reachable from its relevant browse screen; do not silently reintroduce removed generic settings.
 
 ## 8. Media playback contract
@@ -165,9 +164,9 @@ Kotlin owns Media3 Player, lifecycle and Android audio focus. Start with a nativ
 
 Prefer packaged local UI assets, a trusted origin, a narrow typed WebView bridge, navigation allowlists, no arbitrary remote JavaScript bridge access and no broad file access. Keep native player surfaces out of the focus chain when React controls own navigation. Handle Activity pause/resume, network change, sleep/wake, HDMI/audio changes, Android back and app exit. Do not intercept OS Home or volume handling unnecessarily.
 
-### Desktop
+### Browser
 
-Reuse GStreamer playback abstraction and qualify platform-native video output with Tauri's WebView on Windows and Linux (X11 and Wayland). Prototype embedded rendering and fullscreen, resizing, controls and multiple DPI levels before committing. Prefer native/GPU-backed rendering; avoid per-frame image transfer through JavaScript. If integration fails, evaluate libmpv or a separate native playback window as a diagnostic/fallback, not as accepted visual parity without approval. Keep native bindings narrow and Tauri capabilities least-privilege.
+Reuse the shared PlayerAdapter and server session API. Qualify browser playback, including supported media formats, required provider headers, cross-origin requests, tracks, seeking, and fullscreen. Document which sources play directly and which require an authorized server media endpoint.
 
 ### Local media / network delivery
 
@@ -183,7 +182,7 @@ The mockup simulates one Google account per server, subscriptions, home integrat
 - Maintain app-local watch progress and Home integration only where permitted and observable; official playback handoff may not expose progress. Respect YouTube API data-retention and deletion rules.
 - SponsorBlock is a separate capability, not an ad blocker. Fetch authorized segment metadata by video ID, cache with a TTL, normalize/merge overlapping selected segments and validate times against duration. Prefer privacy-preserving lookup where supported. Handle no results, API outages and invalid data without interrupting playback.
 - Design shared segment preferences, timeline display, skip/undo behavior and a local timing controller for playback surfaces where this is permitted. On a supported seekable player, act once on entry to a selected segment, avoid seek loops, account for manual seeks, rate, resume and overlapping segments; allow undo without immediately re-skipping. No server round trip during playback. Never skip YouTube-served advertising.
-- **Gate:** YouTube's API policies restrict altering standard player behavior. Do not enable automated SponsorBlock skipping or add overlays to the official player unless the integration is confirmed permissible. Default to disabled when unsupported; do not treat native Media3/GStreamer as proof of authorized YouTube playback. Document the supported capability matrix separately for Android and desktop. Use synthetic/owned media to test segment logic independently of YouTube.
+- **Gate:** YouTube's API policies restrict altering standard player behavior. Do not enable automated SponsorBlock skipping or add overlays to the official player unless the integration is confirmed permissible. Default to disabled when unsupported; do not treat IPTV playback as proof of authorized YouTube playback. Document the supported capability matrix separately for Android TV and browsers. Use synthetic/owned media to test segment logic independently of YouTube.
 
 References: [YouTube developer policies](https://developers.google.com/youtube/terms/developer-policies), [policy guidance](https://developers.google.com/youtube/terms/developer-policies-guide), [IFrame player parameters](https://developers.google.com/youtube/player_parameters), [SponsorBlock API](https://github.com/ajayyy/SponsorBlock/wiki/API-Docs).
 
@@ -220,17 +219,20 @@ See the [device checklist](ANDROID-TV.md#chromecast-acceptance-checklist) and th
 
 ### A2 — Rust server foundation and parity
 
-**Implementation under verification:** see [A2 verification](A2-VERIFICATION.md) for the standalone server, fixture checks and manual authorized portal procedure. A2 is not accepted.
-- [ ] Add iptv-server, configuration, startup/shutdown, authenticated API, WebSocket, SQLite migration and health.
-- [ ] Expose existing account/profile/catalog/watch services; preserve scoped identity, snapshots and existing DB data.
-- [ ] Port desktop-owned credential/session orchestration into server without GUI dependencies.
-- [ ] Implement differential protocol fixtures and server-level M6 parity tests.
+**Accepted:** see [A2 verification](A2-VERIFICATION.md) for the standalone server, fixture checks, authorized MAG520 smoke and remaining exceptions.
+- [x] Add iptv-server, configuration, startup/shutdown, authenticated API, WebSocket, SQLite migration and health.
+- [x] Expose existing account/profile/catalog/watch services; preserve scoped identity, snapshots and existing DB data.
+- [x] Port desktop-owned credential/session orchestration into server without GUI dependencies.
+- [x] Implement differential protocol fixtures and server-level M6 parity tests.
 - **Exit:** standalone server works with fixture portal and an authorized real portal; protocol parity passes.
 
 ### A3 — Android TV core vertical slice
-- [ ] Connect UI to real API. Portal/profile selection, Home, Live TV, Movies, Series, details, EPG and search.
-- [ ] Play authorized live/movie/episode with Media3 via session API; resume, seek, stop/release, reconnect, favorite and watch updates.
-- [ ] Add persisted client connection, loading/empty/error/offline states and WebSocket reconnect/resync.
+
+Accepted for A4 after owner Chromecast verification. See [A3 verification](A3-VERIFICATION.md) for the observed results and remaining Android TV release checks.
+
+- [x] Connect the UI to the real API for portal/profile selection, Home, Live TV, Movies, Series, details, EPG and search.
+- [x] Play authorized live, movie and episode streams with Media3 using the session API. Support resume, seek, stop/release, reconnect, favorite and watch updates.
+- [x] Persist client connections and implement loading, empty, error and offline states plus WebSocket reconnect and resync.
 - **Exit:** from fresh setup to playback and restart/resume on Chromecast without mock data; user accepts remote and visual behavior.
 
 ### A4 — Complete Android TV features
@@ -245,14 +247,14 @@ See the [device checklist](ANDROID-TV.md#chromecast-acceptance-checklist) and th
 - [ ] Real-device soak, disconnect/reconnect, simultaneous profiles/clients, cancellation, restart, sleep/wake, storage migration and security checks.
 - [ ] Production APK build/signing, installation instructions and reproducible server deployment.
 - [ ] User acceptance of visuals, interaction and playback; document limitations.
-- **Exit:** Android TV accepted before desktop implementation begins.
+- **Exit:** Android TV accepted before browser implementation begins.
 
-### D1 — Desktop integration and qualification
-- [ ] Create Tauri shell using same web-ui; implement desktop player adapter and qualify native video path on Linux/Windows.
-- [ ] Desktop keyboard/mouse navigation, focus restoration, resizing, fullscreen and DPI; reuse server APIs without duplicating business logic.
-- [ ] Verify all Android-delivered workflows where applicable; repeat media and YouTube/SponsorBlock capability tests on each desktop platform.
-- [ ] Package installers and document deployment, runtime dependencies and limitations.
-- **Exit:** visual/interaction parity and successful native desktop playback, user acceptance; legacy clients retained.
+### Browser integration and qualification
+
+- [ ] Connect the shared web UI to the server APIs from supported browsers and qualify the browser playback adapter.
+- [ ] Verify keyboard and mouse navigation, focus restoration, resizing, fullscreen and applicable Android TV workflows.
+- [ ] Verify authorized media and YouTube capabilities and document browser deployment and playback limitations.
+- **Exit:** owner accepts visuals, interaction, and playback in the supported browsers.
 
 ## 12. Test strategy and quality targets
 
@@ -260,7 +262,7 @@ Targets below are proposed engineering budgets, not measured results. Adjust onl
 
 | Area | Acceptance |
 | --- | --- |
-| UI fidelity | Playwright compares every approved screen/dialog with frozen current references; capture actual TV and desktop views and manually review fonts, focus, layout, overlays and scaling. |
+| UI fidelity | Playwright compares every approved screen/dialog with frozen current references; capture actual TV and browser views and manually review fonts, focus, layout, overlays and scaling. |
 | Remote responsiveness | Target p95 key-to-focus paint under 100 ms on target Chromecast; no lost/double presses, focus traps or unexpected jumps during long repeat sequences. |
 | Scrolling | Aim for display-refresh-rate interaction with no sustained visible stutter; verify populated catalog/shelves and bounded memory. |
 | Playback | Hardware decoding where device/codec supports it; test 1080p and supported 4K inputs, startup, seek, buffering, tracks, subtitle rendering, aspect, fullscreen and audio sync. |
@@ -269,7 +271,7 @@ Targets below are proposed engineering budgets, not measured results. Adjust onl
 | Transfers/library | Restart queue, scan unavailable roots, range/seek playback, cancellation, removal without accidental deletion. |
 | Reliability | Extended real-device session and channel switching with stable memory, no orphaned playback leases and no unreleased provider links. |
 
-CI: keep the current Rust checks and existing Python regression suite; add server-only build/test and generated contract checks; shared UI type-check/build and Playwright tests; Android build/lint/instrumentation; desktop matrix only when D1 starts. Emulator and synthetic media are suitable for CI, not a substitute for Chromecast and native desktop playback acceptance. Never put real portal credentials or production data in CI.
+CI: keep the current Rust checks and existing Python regression suite; add server-only build/test and generated contract checks; shared UI type-check/build and Playwright tests; Android build/lint/instrumentation; browser matrix when browser integration starts. Use real Chromecast and supported browsers for playback acceptance. Never put real portal credentials or production data in CI.
 
 ## 13. Immediate next tasks
 
@@ -277,7 +279,7 @@ CI: keep the current Rust checks and existing Python regression suite; add serve
 2. Implement A1 using fixture data; do not wait for the full server to validate interaction.
 3. Document the measured A1 results and approve the frontend/platform choice.
 4. Implement the Rust server/API and real Android TV vertical slice.
-5. Keep desktop work deferred until Android TV acceptance.
+5. Keep browser client work deferred until Android TV release acceptance.
 
 Keep [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [requirements](REQUIREMENTS.md) and the [README](../README.md) in sync as implementation proceeds. Retain historical milestone verification records.
 
@@ -286,5 +288,4 @@ Keep [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [requirements](REQU
 - [Media3 on Android TV](https://developer.android.com/media/media3/ui/androidtv)
 - [Media3 surface selection](https://developer.android.com/media/media3/ui/surface)
 - [Android WebView security](https://developer.android.com/privacy-and-security/risks/insecure-webview-native-bridges)
-- [Tauri 2 documentation](https://v2.tauri.app/)
 - [Axum documentation](https://docs.rs/axum/)

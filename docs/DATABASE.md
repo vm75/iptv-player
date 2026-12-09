@@ -43,3 +43,19 @@ The `portal_favorites` cache tracks live channel IDs and VOD title IDs in separa
 ## Saved desktop portal settings
 
 GTK stores the active portal in `portal.json` beside `library.sqlite`. See [GTK setup](DESKTOP.md#build-and-run) for credential storage and the desktop data directory.
+
+## Schema v8 — server connection profiles
+
+`client_profiles` associates additional profiles with a configured client and its default profile. Watch rows, history, exclusions and preferences retain their profile keys. `server_favorites` is keyed by portal account, media kind and ID. The migration copies the union of existing local favorites into this server list without deleting legacy rows; legacy clients retain profile-local favorites. Server writes update the shared list only.
+
+## Schema v9 — indexed server favorites
+
+`media_provider_video` indexes the canonical provider video ID by portal account and media kind, including IDs that differ from catalog IDs. Server favorite reads start from the favorite sets and join indexed media IDs, without traversing the episode hierarchy. `portal_favorite_refresh` records successful live and VOD snapshots, including empty results; failed refreshes preserve the previous snapshot.
+
+## Schema v11 — catalog ordering
+
+A nullable `media.updated_at` records the last observed change to a catalog record (parent, title, raw metadata or provider added timestamp), not each refresh. Existing unchanged rows sort using `COALESCE(updated_at,added,first_seen)`. `media_browse_updated` indexes that expression for newest-first pagination; the existing case-insensitive title index supports both alphabetical directions. Profile favorites remain a separate indexed set; when pinned, the server merges bounded ordered favorite and ordinary pages before hydrating watch badges.
+
+## Schema v12 — Live TV channel ordering
+
+Two partial expression indexes on live media support channel-number ascending and descending, with missing or invalid numbers last. The number is read from the cached provider `number` field, never from the opaque media ID. Non-live catalog rows are excluded from these indexes.

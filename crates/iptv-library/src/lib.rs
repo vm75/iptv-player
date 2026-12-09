@@ -10,6 +10,7 @@ pub use services::*;
 pub use transfers::*;
 pub struct Library {
     db: Connection,
+    server_favorites: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -24,6 +25,7 @@ pub struct Item {
 pub struct Entry {
     pub item: Item,
     pub favorite: bool,
+    pub portal_favorite: bool,
     pub watched: bool,
     pub position: i64,
 }
@@ -41,9 +43,58 @@ pub enum Sort {
     Watched,
     Provider,
 }
+/// Server browse order; legacy clients retain their existing Sort modes.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum BrowseSort {
+    #[default]
+    Name,
+    NameDescending,
+    Updated,
+    ChannelNumber,
+    ChannelNumberDescending,
+}
+impl BrowseSort {
+    pub fn order(self, alias: &str, updated: &str, number: &str, missing: &str) -> String {
+        match self {
+            Self::Name => format!("{alias}title COLLATE NOCASE,{alias}id"),
+            Self::NameDescending => format!("{alias}title COLLATE NOCASE DESC,{alias}id DESC"),
+            Self::Updated => format!("{updated} DESC,{alias}id"),
+            Self::ChannelNumber => format!("{missing},{number},{alias}id"),
+            Self::ChannelNumberDescending => format!("{missing},{number} DESC,{alias}id"),
+        }
+    }
+    pub fn is_channel_number(self) -> bool {
+        matches!(self, Self::ChannelNumber | Self::ChannelNumberDescending)
+    }
+    fn index(self) -> &'static str {
+        match self {
+            Self::Updated => "media_browse_updated",
+            Self::ChannelNumber => "media_browse_channel_asc",
+            Self::ChannelNumberDescending => "media_browse_channel_desc",
+            _ => "media_browse_name",
+        }
+    }
+}
+const BROWSE_UPDATED: &str = "COALESCE(m.updated_at,m.added,m.first_seen)";
+// Stalker channel numbers are distinct from opaque channel IDs. Accept positive
+// integral numbers (including strings); malformed and missing values sort last.
+const CHANNEL_NUMBER: &str = "CASE WHEN json_valid(m.raw) THEN
+    CASE WHEN trim(CAST(json_extract(m.raw,'$.number') AS TEXT)) NOT GLOB '*[^0-9]*'
+      AND CAST(json_extract(m.raw,'$.number') AS INTEGER)>0
+    THEN CAST(json_extract(m.raw,'$.number') AS INTEGER) END END";
+
 impl Library {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::init(Connection::open(path)?)
+    }
+    /// The server opens independent read connections after the writer migrates.
+    pub fn open_server_reader(path: impl AsRef<Path>) -> Result<Self> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000;")?;
+        Ok(Self { db, server_favorites: true })
+    }
+    pub fn enable_server_wal(&self) -> Result<()> {
+        self.db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL;")
     }
     pub fn memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
@@ -51,7 +102,15 @@ impl Library {
     fn init(db: Connection) -> Result<Self> {
         db.execute_batch("PRAGMA foreign_keys=ON;")?;
         services::migrate(&db)?;
-        Ok(Self { db })
+        Ok(Self { db, server_favorites: false })
+    }
+    /// Enable server-specific visibility for titles imported from provider favorites.
+    pub fn enable_server_favorites(&mut self) {
+        self.server_favorites = true;
+    }
+    pub(crate) fn favorite_join(&self, profile: &str, account: &str, kind: &str, id: &str) -> String {
+        let _ = account;
+        format!("LEFT JOIN favorites f ON f.profile={profile} AND f.kind={kind} AND f.id={id}")
     }
     pub fn profile(&self, account: &str, name: &str) -> Result<i64> {
         self.db.execute(
@@ -134,6 +193,13 @@ impl Library {
             )
             .optional()?
             .unwrap_or(false))
+    }
+    /// A completed snapshot remains usable while automatic sync skips recent work.
+    pub fn category_fresh(&self, account: &str, kind: &str, category: &str) -> Result<bool> {
+        self.db.query_row(
+            "SELECT complete AND updated >= unixepoch()-21600 FROM sync_state WHERE account=?1 AND kind=?2 AND category=?3",
+            params![account, kind, category], |row| row.get(0),
+        ).optional().map(|value| value.unwrap_or(false))
     }
     pub fn merge_category(
         &mut self,
@@ -314,6 +380,7 @@ impl Library {
                   WHERE e.profile=p.id AND e.kind=c.kind AND e.category=c.category))",
             )
         };
+        let favorite_join = self.favorite_join("p.id", "m.account", "m.kind", "m.id");
         let watched = series_watched_sql("p.id");
         let favorite_filter = if favorites_only {
             format!("AND (f.id IS NOT NULL OR {portal_favorite})")
@@ -321,9 +388,9 @@ impl Library {
             String::new()
         };
         let sql = format!(
-            "SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0)
+            "SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0),{portal_favorite}
              FROM {source}
-             LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
+             {favorite_join}
              LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
              WHERE p.id=?1 AND instr(lower(m.title),lower(?4))>0 AND ({visibility} {favorite_visibility}) {favorite_filter}
              ORDER BY (f.id IS NOT NULL) DESC,{order},m.id LIMIT ?5 OFFSET ?6"
@@ -342,6 +409,7 @@ impl Library {
                         added: r.get(5)?,
                     },
                     favorite: r.get(6)?,
+                    portal_favorite: r.get(9)?,
                     watched: r.get(7)?,
                     position: r.get(8)?,
                 })
@@ -349,20 +417,83 @@ impl Library {
         )?;
         rows.collect()
     }
+    /// Browse ordered IDs first, then hydrate only the requested page. In
+    /// particular, do not calculate series watch completion for the full catalog.
+    pub fn server_catalog(&self, profile:i64, kind:&str, category:Option<&str>, filter:&str,
+                          limit:u32, offset:u32, sort:BrowseSort, pin_favorites:bool) -> Result<Vec<Entry>> {
+        let account=self.profile_account(profile)?;
+        let visible = if category.is_some() {
+            "EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category=?3
+             AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=?4 AND x.kind=c.kind AND x.category=c.category))"
+        } else {
+            "EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
+             AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=?4 AND x.kind=c.kind AND x.category=c.category))"
+        };
+        let channel_constraint=if sort.is_channel_number() {
+            if kind!="live" { return Err(rusqlite::Error::InvalidQuery); }
+            "AND m.kind='live'"
+        } else { "" };
+        let matches=format!("m.account=?1 AND m.kind=?2 {channel_constraint} AND (?5='' OR instr(lower(m.title),lower(?5))>0) AND {visible}");
+        // Keep favorites-first ordering without sorting every title in All Movies.
+        // For a narrow category start at its membership index instead.
+        let regular_source=if category.is_some() {
+            "membership mc INDEXED BY membership_category CROSS JOIN media m ON m.account=mc.account AND m.kind=mc.kind AND m.id=mc.id".to_owned()
+        } else { format!("media m INDEXED BY {}",sort.index()) };
+        let category_constraint=if category.is_some() {"AND mc.account=?1 AND mc.kind=?2 AND mc.category=?3"} else {"AND ?3 IS ?3"};
+        let number=if sort.is_channel_number() { CHANNEL_NUMBER } else { "NULL" };
+        let missing=format!("({number}) IS NULL");
+        let media_order=sort.order("m.",BROWSE_UPDATED,number,&missing);
+        let page_order=sort.order("","updated","channel_number","number_missing");
+        let outer_order=sort.order("m.",BROWSE_UPDATED,"page.channel_number","page.number_missing");
+        let (prefix, page_source, priority_order, exclude_favorites) = if pin_favorites {
+            (format!("preferred AS MATERIALIZED (
+                SELECT m.id,m.title,{BROWSE_UPDATED} AS updated,{number} AS channel_number,{missing} AS number_missing,1 AS priority FROM favorites f
+                CROSS JOIN media m ON m.account=?1 AND m.kind=f.kind AND m.id=f.id
+                WHERE f.profile=?4 AND f.kind=?2 AND {matches}
+                ORDER BY {media_order} LIMIT (?6+?7)),"),
+             "SELECT * FROM preferred UNION ALL SELECT * FROM regular", "priority DESC,",
+             "AND NOT EXISTS(SELECT 1 FROM favorites f WHERE f.profile=?4 AND f.kind=m.kind AND f.id=m.id)")
+        } else {
+            (String::new(), "SELECT * FROM regular", "", "")
+        };
+        let outer_priority=if pin_favorites {"page.priority DESC,"}else{""};
+        let sql=format!("WITH {prefix}
+          regular AS MATERIALIZED (
+            SELECT m.id,m.title,{BROWSE_UPDATED} AS updated,{number} AS channel_number,{missing} AS number_missing,0 AS priority FROM {regular_source}
+            WHERE {matches} {category_constraint} {exclude_favorites}
+            ORDER BY {media_order} LIMIT (?6+?7)),
+          page AS MATERIALIZED (
+            {page_source} ORDER BY {priority_order}{page_order} LIMIT ?6 OFFSET ?7)
+            SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),0
+            FROM page CROSS JOIN media m ON m.account=?1 AND m.kind=?2 AND m.id=page.id
+            LEFT JOIN favorites f ON f.profile=?4 AND f.kind=m.kind AND f.id=m.id
+            LEFT JOIN watch w ON w.profile=?4 AND w.kind=m.kind AND w.id=m.id
+            ORDER BY {outer_priority}{outer_order}",series_watched_sql("?4"));
+        let mut stmt=self.db.prepare_cached(&sql)?;
+        let rows=stmt.query_map(params![account,kind,category,profile,filter,limit,offset],|r|Ok(Entry{
+            item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},
+            favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:false
+        }))?;
+        rows.collect()
+    }
     pub fn entry(&self, profile: i64, kind: &str, id: &str) -> Result<Option<Entry>> {
+        let favorite_join = self.favorite_join("p.id", "m.account", "m.kind", "m.id");
         let watched = series_watched_sql("p.id");
-        let uncategorized_favorite = uncategorized_portal_favorite_sql();
+        let portal_favorite = portal_favorite_sql();
+        let uncategorized_favorite = if self.server_favorites {
+            format!("({}) OR (f.id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*') AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=m.kind))",uncategorized_portal_favorite_sql())
+        } else { uncategorized_portal_favorite_sql() };
         self.db.query_row(
-            &format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0)
+            &format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0),{portal_favorite}
                 FROM profiles p JOIN media m ON m.account=p.account AND m.kind=?2
-                LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
+                {favorite_join}
                 LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
                 WHERE p.id=?1 AND m.id=?3 AND (EXISTS(
                     SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
                     AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)
                 ) OR ({uncategorized_favorite})) LIMIT 1"),
             params![profile,kind,id],
-            |r|Ok(Entry{item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?}),
+            |r|Ok(Entry{item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?}),
         ).optional()
     }
 }
@@ -374,12 +505,16 @@ pub fn portal_account_key(endpoint: &str, mac: &str) -> String {
 }
 
 const UPSERT_MEDIA: &str = "INSERT INTO media(account,kind,id,parent,title,raw,added) VALUES(?1,?2,?3,?4,?5,?6,?7)
-    ON CONFLICT(account,kind,id) DO UPDATE SET parent=excluded.parent,title=excluded.title,raw=excluded.raw,added=COALESCE(excluded.added,media.added)";
+    ON CONFLICT(account,kind,id) DO UPDATE SET
+    updated_at=CASE WHEN media.parent IS NOT excluded.parent OR media.title IS NOT excluded.title
+        OR media.raw IS NOT excluded.raw OR (excluded.added IS NOT NULL AND media.added IS NOT excluded.added)
+        THEN unixepoch() ELSE media.updated_at END,
+    parent=excluded.parent,title=excluded.title,raw=excluded.raw,added=COALESCE(excluded.added,media.added)";
 
 fn portal_favorite_sql() -> String {
-    format!("EXISTS(SELECT 1 FROM portal_favorites pf WHERE pf.account=m.account AND (
-        (pf.scope='live' AND m.kind='live' AND pf.id=m.id)
-        OR (pf.scope='vod' AND m.kind IN('movie','series') AND pf.id={SERIES_ID})))")
+    format!("m.kind IN ('live','movie','series') AND EXISTS(SELECT 1 FROM portal_favorites pf WHERE pf.account=m.account
+        AND pf.scope=CASE WHEN m.kind='live' THEN 'live' ELSE 'vod' END
+        AND pf.id=CASE WHEN m.kind='live' THEN m.id ELSE {SERIES_ID} END)")
 }
 
 fn uncategorized_portal_favorite_sql() -> String {
@@ -422,6 +557,88 @@ fn set_exclusion(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_channel_numbers_sort_numerically_with_unknowns_last() {
+        let mut db=Library::memory().unwrap();
+        let p=db.profile("portal","Default").unwrap();
+        db.category("portal","live","news","News").unwrap();
+        let items=[
+            ("a",r#"{"number":"10"}"#),
+            ("b",r#"{"number":2}"#),
+            ("c",r#"{"number":"1"}"#),
+            ("d",r#"{"number":"unknown"}"#),
+            ("e","{}"),
+        ].map(|(id,raw)|Item{id:id.into(),kind:"live".into(),parent:None,title:id.into(),raw:raw.into(),added:None});
+        db.merge_category("portal","live","news",&items,true).unwrap();
+        db.favorite(p,"live","a",true).unwrap();
+        for (sort,pin,expected) in [
+            (BrowseSort::ChannelNumber,false,["c","b","a","d","e"]),
+            (BrowseSort::ChannelNumber,true,["a","c","b","d","e"]),
+            (BrowseSort::ChannelNumberDescending,false,["a","b","c","d","e"]),
+            (BrowseSort::ChannelNumberDescending,true,["a","b","c","d","e"]),
+        ] {
+            for category in [None,Some("news")] {
+                let mut ids=Vec::new();
+                for offset in 0..5 {
+                    let rows=db.server_catalog(p,"live",category,"",1,offset,sort,pin).unwrap();
+                    ids.push(rows[0].item.id.clone());
+                }
+                assert_eq!(ids,expected);
+            }
+        }
+        db.favorite(p,"live","b",true).unwrap();
+        assert_eq!(db.server_favorite_entries_sorted(p,Some("live"),false,1,0,BrowseSort::ChannelNumber).unwrap()[0].item.id,"b");
+        assert_eq!(db.server_favorite_entries_sorted(p,Some("live"),false,1,0,BrowseSort::ChannelNumberDescending).unwrap()[0].item.id,"a");
+    }
+
+    #[test]
+    fn server_browse_sort_and_pin_are_consistent_across_pages_and_profiles() {
+        let mut db=Library::memory().unwrap();
+        let a=db.profile("portal","A").unwrap();
+        let b=db.profile("portal","B").unwrap();
+        for kind in ["live","movie","series"] {
+            db.category("portal",kind,"visible","Visible").unwrap();
+            db.category("portal",kind,"hidden","Hidden").unwrap();
+            let item=|id:&str,title:&str,added:i64|Item{
+                id:id.into(),kind:kind.into(),parent:None,title:title.into(),raw:"{}".into(),added:Some(added)
+            };
+            let mut items=vec![item("a","Alpha",10),item("b","Beta",30),item("z","Zulu",20)];
+            db.merge_category("portal",kind,"visible",&items,true).unwrap();
+            db.merge_category("portal",kind,"hidden",&[item("h","Aardvark",40)],true).unwrap();
+            db.exclude(a,kind,"hidden",true).unwrap();
+            db.favorite(a,kind,"z",true).unwrap();
+            for (sort,pin,expected) in [
+                (BrowseSort::Name,false,["a","b","z"]),
+                (BrowseSort::Name,true,["z","a","b"]),
+                (BrowseSort::NameDescending,false,["z","b","a"]),
+                (BrowseSort::Updated,false,["b","z","a"]),
+                (BrowseSort::Updated,true,["z","b","a"]),
+            ] {
+                for category in [None,Some("visible")] {
+                    let mut ids=Vec::new();
+                    for offset in 0..3 {
+                        let rows=db.server_catalog(a,kind,category,"",1,offset,sort,pin).unwrap();
+                        assert_eq!(rows.len(),1);
+                        assert_eq!(rows[0].favorite,rows[0].item.id=="z");
+                        ids.push(rows[0].item.id.clone());
+                    }
+                    assert_eq!(ids,expected);
+                }
+            }
+            assert_eq!(db.server_catalog(b,kind,Some("visible"),"",1,0,BrowseSort::Name,true).unwrap()[0].item.id,"a");
+            db.favorite(a,kind,"a",true).unwrap();
+            assert_eq!(db.server_favorite_entries_sorted(a,Some(kind),false,1,0,BrowseSort::NameDescending).unwrap()[0].item.id,"z");
+            assert_eq!(db.server_favorite_entries_sorted(a,Some(kind),false,1,0,BrowseSort::Updated).unwrap()[0].item.id,"z");
+            // Refreshing identical records must not reorder them. A changed record does.
+            db.merge_category("portal",kind,"visible",&items,true).unwrap();
+            assert_eq!(db.server_catalog(a,kind,None,"",1,0,BrowseSort::Updated,false).unwrap()[0].item.id,"b");
+            items[0].title="Alpha updated".into();
+            db.merge_category("portal",kind,"visible",&items,true).unwrap();
+            assert_eq!(db.server_catalog(a,kind,None,"",1,0,BrowseSort::Updated,false).unwrap()[0].item.id,"a");
+        }
+    }
+
     #[test]
     fn category_visibility_stays_profile_scoped_and_catch_all_does_not_unhide_titles() {
         let mut library = Library::memory().unwrap();

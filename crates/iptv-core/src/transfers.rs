@@ -281,6 +281,7 @@ fn selection(job: &Transfer, item: Option<Item>) -> Selection {
         entry: Entry {
             item,
             favorite: false,
+            portal_favorite: false,
             watched: false,
             position: 0,
         },
