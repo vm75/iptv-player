@@ -6,7 +6,7 @@ async function signIn(page: Page, secret = token) {
   await page.goto('/');
   await page.getByLabel('Connection label').fill('Test grant');
   await page.getByLabel('Use legacy client token').check();
-  await page.getByLabel('Client token').fill(secret);
+  await page.getByLabel('Client token', { exact: true }).fill(secret);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
 }
 
@@ -21,7 +21,7 @@ test('serves the real application, authenticates events and keeps the grant on t
   expect(wrongOrigin.status()).toBe(403);
   await signIn(page, 'x'.repeat(64));
   await expect(page.getByRole('alert')).toHaveText('Invalid server grant');
-  await page.getByLabel('Client token').fill(token);
+  await page.getByLabel('Client token', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await expect(page.getByText('Server connected')).toBeVisible();
   await page.reload();
