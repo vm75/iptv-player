@@ -15,7 +15,8 @@ test.beforeEach(async ({ page }) => {
     let holdPlayback = false;
     let watchedMovie = false;
     let watchedEpisode = false;
-    let youtubePrefs = { categories: ['sponsor'], include_next: true };
+    let youtubePrefs = { categories: ['sponsor'], include_next: true, include_resume: false };
+    let youtubeProgress = { position: 0, duration: 0, finished: false };
     let youtubeQueue: any[] = [];
     const ytVideo = { id: 'abcdefghijk', title: 'YouTube test video', channel: 'Fixture channel', published: '2026-12-01T00:00:00Z' };
     const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: false, favorite,
@@ -47,6 +48,7 @@ test.beforeEach(async ({ page }) => {
       if (['list', 'save', 'mediaPolicy'].includes(request.type)) {
         reply([{ id: 'grant', label: 'Test grant', url: 'https://example.test', allowHttpMedia }]); return;
       }
+      if (request.type === 'youtubeNativeAvailable') { reply(localStorage.getItem('test-youtube-native') === 'yes'); return; }
       if (request.type !== 'request') { reply({}); return; }
       const url = new URL(request.path, 'https://example.test');
       const path = url.pathname.replace('/api/v1/', '');
@@ -77,6 +79,11 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'youtube/preferences') {
         if (request.method === 'PUT') youtubePrefs = request.body;
         data = youtubePrefs;
+      }
+      else if (path === 'youtube/progress') data = { items: youtubePrefs.include_resume && youtubeProgress.position > 0 && !youtubeProgress.finished ? [{ ...ytVideo, ...youtubeProgress }] : [] };
+      else if (path === 'youtube/progress/abcdefghijk') {
+        if (request.method === 'PUT') { youtubeProgress = request.body; if (youtubeProgress.finished) youtubeQueue = []; }
+        data = youtubeProgress;
       }
       else if (path === 'youtube/queue') {
         if (request.method === 'PUT') { youtubeQueue = request.body.add ? [ytVideo] : []; data = { updated: true }; }
@@ -531,4 +538,47 @@ test('YouTube uses real API contracts, not mock pairing or a native media lease'
   await expect(page.getByText('Removed from Watch Next')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(queued).toHaveCount(0);
+});
+
+test('experimental native YouTube sends video IDs, skips segments and saves resume checkpoints', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('test-youtube-native','yes');
+    localStorage.setItem('test-youtube-connected','yes');
+  });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  await page.getByRole('button', { name: 'YouTube Settings' }).click();
+  await page.getByLabel('Include YouTube in Continue Watching').check();
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  await page.getByRole('button', { name: /YouTube test video/ }).click();
+  await page.getByRole('button', { name: 'Play internally' }).click();
+  const commands = () => page.evaluate(() => (window as any).a3Test.commands);
+  const requests = () => page.evaluate(() => (window as any).a3Test.requests);
+  await expect.poll(commands).toContainEqual(expect.objectContaining({type:'load',media:expect.objectContaining({youtubeVideoId:'abcdefghijk',url:'',resumeMs:0})}));
+  const generation = (await commands()).find((c: any) => c.type === 'load').generation;
+  await expect.poll(requests).toContainEqual(expect.objectContaining({path:'/api/v1/youtube/segments/abcdefghijk'}));
+  await expect.poll(async () => {
+    await page.evaluate(g => (window as any).a3Test.emit(g,{positionMs:15000}),generation);
+    return (await commands()).some((c:any) => c.type === 'seekTo' && c.value === 20000);
+  }).toBe(true);
+  await page.getByRole('button',{name:'Undo segment skip'}).click();
+  await expect.poll(commands).toContainEqual(expect.objectContaining({type:'seekTo',value:10000}));
+  await page.evaluate(g => (window as any).a3Test.emit(g,{positionMs:47000}),generation);
+  await page.getByRole('button',{name:'Back',exact:true}).click();
+  await expect.poll(requests).toContainEqual(expect.objectContaining({method:'PUT',path:'/api/v1/youtube/progress/abcdefghijk',body:{position:47,duration:100,finished:false}}));
+  await page.getByRole('link',{name:'Home',exact:true}).click();
+  const resume = page.getByRole('region',{name:'Continue Watching'}).getByRole('button',{name:/YouTube test video/});
+  await expect(resume).toBeVisible();
+  await resume.click();
+  await page.getByRole('button',{name:'Play internally'}).click();
+  await expect.poll(commands).toContainEqual(expect.objectContaining({type:'load',media:expect.objectContaining({youtubeVideoId:'abcdefghijk',resumeMs:47000})}));
+  const nextGeneration = (await commands()).filter((c:any)=>c.type==='load').at(-1).generation;
+  await page.evaluate(g => {
+    (window as any).a3Test.emit(g,{positionMs:95000});
+    (window as any).a3Test.emit(g,{positionMs:100000,status:'ended',playWhenReady:false});
+  },nextGeneration);
+  await expect.poll(requests).toContainEqual(expect.objectContaining({method:'PUT',path:'/api/v1/youtube/progress/abcdefghijk',body:{position:100,duration:100,finished:true}}));
+  await page.getByRole('button',{name:'Back',exact:true}).click();
+  await expect(resume).toHaveCount(0);
+  expect((await requests()).some((r:any)=>r.method==='POST' && r.path==='/api/v1/playback')).toBe(false);
 });

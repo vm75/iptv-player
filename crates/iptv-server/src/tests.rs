@@ -397,6 +397,8 @@ async fn youtube_capabilities_and_preferences_are_scoped() {
     assert_eq!(request(&router,"PUT",prefs,Some(A),Some(json!({"categories":[],"include_next":false}))).await.0,StatusCode::OK);
     assert_eq!(request(&router,"GET",prefs,Some(A),None).await.1["include_next"],false);
     assert_eq!(request(&router,"GET",prefs,Some(B),None).await.1["include_next"],true);
+    assert_eq!(request(&router,"GET","/api/v1/youtube/progress",None,None).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&router,"GET","/api/v1/youtube/progress/abcdefghijk",Some(A),None).await.0,StatusCode::FORBIDDEN);
     let callback = router.clone().oneshot(Request::builder().uri("/api/v1/youtube/callback?state=bad&code=bad").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(callback.status(),StatusCode::BAD_REQUEST);
     app.stop().await;

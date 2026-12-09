@@ -67,3 +67,33 @@ jobs:
         with:
           name: mockup-parity-failure
           path: apps/web-ui/reference-results/
+
+  smarttube-experiment:
+    if: github.head_ref == 'a5.1-split-playback' || github.ref_name == 'a5.1-split-playback'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install fixture tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+          log-accepted-android-sdk-licenses: false
+      - run: npm --prefix apps/web-ui ci
+      - name: Prepare pinned upstream engine
+        run: bash apps/android-tv/prepare-smarttube-engine.sh "$RUNNER_TEMP/smarttube-engine"
+      - name: Assemble optional native playback APK
+        run: apps/android-tv/gradlew -p apps/android-tv -PsmartTubeEngineDir="$RUNNER_TEMP/smarttube-engine" -Pandroid.nonTransitiveRClass=false :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-tv-smarttube-experimental
+          path: apps/android-tv/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

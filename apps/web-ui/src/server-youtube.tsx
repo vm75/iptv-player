@@ -118,7 +118,7 @@ export function YouTubeSettings({ api, bridge, grant }: Props) {
     <div className="setting-block"><div><h3>Subscriptions</h3><p className="muted">Loaded on demand from YouTube. No fake sync count.</p></div>
       <Button disabled={busy || !status.value?.configured} onClick={() => void status.refresh()}>Refresh account</Button></div>
     <div className="setting-block vertical"><h3>Home integration</h3>
-      <label><input type="checkbox" disabled={!internal || !status.value?.connected || !prefs || busy} checked={prefs?.include_resume ?? false} onChange={() => {
+      <label><input type="checkbox" disabled={!prefs || busy || (!prefs.include_resume && (!internal || !status.value?.connected))} checked={prefs?.include_resume ?? false} onChange={() => {
         if (!prefs) return;
         setBusy(true); setError('');
         void api.setYouTubePreferences({ ...prefs, include_resume: !prefs.include_resume }).then(setPrefs, e => setError(message(e))).finally(() => setBusy(false));
@@ -135,7 +135,7 @@ export function YouTubeSettings({ api, bridge, grant }: Props) {
       {Object.entries(categories).map(([key, label]) => <label key={key}><input type="checkbox" disabled={!prefs || busy} checked={prefs?.categories.includes(key) ?? false} onChange={() => void toggle(key)} /> {label}</label>)}
     </div>
     <p className="footnote">Phone pairing and TV codes are managed in the official YouTube app, not Media Player.</p>
-    <p className="footnote">Read-only YouTube access. Google tokens are encrypted on the server. No Google password or playback history is collected. Disconnect removes local Google credentials; it does not delete YouTube data. Manage authorization at security.google.com/settings/security/permissions. YouTube Terms: youtube.com/t/terms. Google Privacy Policy: policies.google.com/privacy. Contact your server administrator for data deletion or privacy questions.</p>
+    <p className="footnote">Read-only YouTube access. Google tokens are encrypted on the server. No Google password or Google playback history is collected. Optional local resume checkpoints are stored for up to 30 days and cleared when disabled or disconnected. Disconnect removes local Google credentials; it does not delete YouTube data. Manage authorization at security.google.com/settings/security/permissions. YouTube Terms: youtube.com/t/terms. Google Privacy Policy: policies.google.com/privacy. Contact your server administrator for data deletion or privacy questions.</p>
     {consent && <Dialog title="Connect YouTube" className="google-dialog" close={() => setConsent(false)}>
       <p>Authorize read-only access to your YouTube subscriptions and video information for this owner connection.</p>
       <p className="muted">Google sign-in opens in a full browser. Media Player stores an encrypted refresh token. No Google password is entered here.</p>
@@ -256,7 +256,7 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
   }
   return <Dialog title={video.title} close={close}><p>{video.channel} · YouTube</p>
     <p className="muted">{native ? 'Experimental internal Android playback is available. Official YouTube is also available as a fallback.' : embedded ? 'Play in the official embedded YouTube player and optionally save your position.' : 'Playback opens the official YouTube app or website. Media Player cannot monitor or control it.'}</p>
-    <div className="setting-block vertical"><h3>SponsorBlock</h3><p className="muted">{native ? 'Selected categories skip during experimental native playback.' : 'Community metadata only; automatic skipping and undo are disabled.'}</p>
+    <div className="setting-block vertical"><h3>SponsorBlock</h3><p className="muted">{native ? 'Selected categories skip during experimental native playback.' : embedded ? 'Use a separate browser extension for skipping, if supported.' : 'Community metadata only; automatic skipping and undo are disabled.'}</p>
       <Button disabled={loading} onClick={() => void lookup()}>Look up community segments</Button>
       {segmentError && <p role="status">{segmentError}</p>}
       {segments && (segments.length ? <ul>{segments.map((s,i) => <li key={i}>{categories[s.category]}: {clock(s.segment[0])}–{clock(s.segment[1])}</li>)}</ul> : <p>No selected community segments found.</p>)}

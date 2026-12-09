@@ -11,6 +11,7 @@ export class YouTubeProgressSession {
   private saved?: string;
   constructor(private api: ServerApi, private id: string, private changed: () => void, private error: () => void) {}
   async open(): Promise<number> {
+    await this.tail;
     this.enabled = false;
     this.latest = undefined;
     this.played = false;
@@ -39,7 +40,7 @@ export class YouTubeProgressSession {
     if (!this.enabled || !this.latest) return;
     const value = { ...this.latest };
     const key = JSON.stringify(value);
-    if (this.saved === key) return;
+    if (this.saved === key) { await this.tail; return; }
     this.saved = key;
     this.last = performance.now();
     this.tail = this.tail.catch(() => undefined).then(async () => {
