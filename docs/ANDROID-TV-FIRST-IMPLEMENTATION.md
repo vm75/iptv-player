@@ -1,6 +1,6 @@
 # Android TV-first implementation plan
 
-**Status:** A0, A1 and A2 accepted; A3 implementation under verification. See [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md) and [A3](A3-VERIFICATION.md) for evidence and exceptions.
+**Status:** A0 through A3 accepted. A4 is next. See [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md) and [A3](A3-VERIFICATION.md) for evidence and exceptions.
 
 **Scope:** Rust server, shared production UI, Android TV first, browser support after Android TV release acceptance.
 
@@ -228,10 +228,11 @@ See the [device checklist](ANDROID-TV.md#chromecast-acceptance-checklist) and th
 
 ### A3 — Android TV core vertical slice
 
-Implementation is on `a3-android-tv-core`; acceptance remains open. See [A3 verification](A3-VERIFICATION.md).
-- [ ] Connect UI to real API. Portal/profile selection, Home, Live TV, Movies, Series, details, EPG and search.
-- [ ] Play authorized live/movie/episode with Media3 via session API; resume, seek, stop/release, reconnect, favorite and watch updates.
-- [ ] Add persisted client connection, loading/empty/error/offline states and WebSocket reconnect/resync.
+Accepted for A4 after owner Chromecast verification. See [A3 verification](A3-VERIFICATION.md) for the observed results and remaining Android TV release checks.
+
+- [x] Connect the UI to the real API for portal/profile selection, Home, Live TV, Movies, Series, details, EPG and search.
+- [x] Play authorized live, movie and episode streams with Media3 using the session API. Support resume, seek, stop/release, reconnect, favorite and watch updates.
+- [x] Persist client connections and implement loading, empty, error and offline states plus WebSocket reconnect and resync.
 - **Exit:** from fresh setup to playback and restart/resume on Chromecast without mock data; user accepts remote and visual behavior.
 
 ### A4 — Complete Android TV features

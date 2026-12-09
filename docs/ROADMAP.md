@@ -20,4 +20,4 @@ The [M7 verification record](M7-VERIFICATION.md) documents the former desktop pr
 
 The [implementation plan](ANDROID-TV-FIRST-IMPLEMENTATION.md#11-milestones-and-acceptance-gates) defines the sequence from baseline and real-device feasibility through server parity, Android TV release qualification, and browser qualification. The Python terminal and GTK clients remain functional references throughout migration.
 
-A0, A1 and A2 are accepted. A3 (Android TV core vertical slice) is under implementation and verification; A4 and browser integration remain deferred. See [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md) and [A3](A3-VERIFICATION.md) for the acceptance records.
+A0 through A3 are accepted. A4 completes the Android TV features. Browser integration follows Android TV release qualification. See [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md) and [A3](A3-VERIFICATION.md) for the acceptance records.

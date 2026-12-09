@@ -1,8 +1,8 @@
 # A3 — Android TV core vertical slice
 
-Base: `36a6684` (A0, A1 and A2 accepted). Branch: `a3-android-tv-core`.
+Base: `36a6684` (A0, A1 and A2 accepted). Implementation: [PR #3](https://github.com/vm75/iptv-player/pull/3).
 
-**Status: implementation under verification; not accepted.** Do not merge or begin A4 until the automated checks and owner device acceptance are recorded.
+**Status: A3 completed and accepted for A4.** On December 8, 2026, the owner confirmed both Chromecast test passes below and approved merging A3. Carry the unchecked items into Android TV release qualification. They remain open in this record.
 
 ## Build and setup
 
@@ -55,14 +55,20 @@ observation. For a failure, include the screen, focused control and key sequence
 Prior device evidence already covers advancing movie and episode frames,
 advancing live frames in the inset and fullscreen, 4K HEVC fixture decoding
 and the injected D-pad path from Forward 10 seconds through Mute, Settings and
-the seek bar. The remaining playback steps cover interaction, audio, tracks,
-resume and lifecycle.
+the seek bar.
 
 - [x] Using the verification APK and current release server, the owner
   reported that opening Live TV, Movies and TV Series from the sidebar moved
   focus into those sections. They confirmed the Sort and Pin favorites test,
   Live TV channel number descending and Back from fullscreen, and Last update
   plus title focus restoration on Back in the on-demand check.
+- [x] The owner confirmed movie pause, seek and stop with resume after an app
+  restart. A previously unopened series loaded episodes automatically, reopened
+  successfully, refreshed episodes on demand, and resumed the same episode from
+  Continue Watching. On Home, long-press marked a movie and an episode watched,
+  and Watch Next advanced.
+
+### Remaining release verification
 
 - [ ] Fresh install: add HTTPS server URL, descriptive grant label and
   provisioned token. Verify account/profile identity and restart persistence.
@@ -84,16 +90,10 @@ resume and lifecycle.
 - [ ] Open a movie's real details and toggle its local favorite and watched
   state. Check grid focus advances title-to-title, long-press opens favorite actions,
   and the passive heart fills and changes color on the card and details.
-  Verify pause, seek and stop using the physical remote. Restart app and server
-  and confirm resume.
-- [ ] Open a previously unvisited series and verify seasons and episodes load automatically.
-  Reopen it and verify the cached hierarchy appears without another provider fetch.
-  Test explicit Refresh episodes, choose a season and episode. Verify
-  stop, then resume from history/Continue Watching. Check episode identity
-  and the profile's server-side watch state.
-- [ ] On Home, hold center on a movie in Continue Watching and an episode
-  in Watch Next. Mark each watched and check that the next eligible episode
-  appears without changing another profile.
+  Restart the server after a movie checkpoint and confirm resume.
+- [ ] Confirm a reopened series reads the cached hierarchy without another
+  provider fetch. Verify the episode's server-side watch state and confirm
+  the Home watched actions leave another profile unchanged.
 - [ ] Play and pause for longer than the lease timeout while connected; verify
   checkpoints maintain ownership. Switch/exit and verify the lease closes
   and another authorized client can open one. Hard-kill and confirm idle expiry.
@@ -161,15 +161,21 @@ Use the release server and latest APK. Record cold versus warm Home and page-loa
   bundled TV font to keep the font identical in local and CI renders.
 - [A2 server regression at `7d7407e`](https://github.com/vm75/iptv-player/actions/runs/48237609303):
   passed all checks on the A3 pull request.
+- [Android TV CI at `4556c5c`](https://github.com/vm75/iptv-player/actions/runs/48238363769):
+  passed APK assembly/lint and shared UI tests. The archived parity comparison
+  showed different Chromium subpixel text antialiasing between local and CI
+  captures. Both browse capture configurations now disable LCD text
+  antialiasing. The comparison limits stay the same.
 - Local checks for candidate `7d7407e` passed 28 shared UI tests,
   nine mockup tests, nine parity tests, 58 Rust tests and 31 Python tests.
   The Rust suite skipped its opt-in transfer test.
 - Local APK assembly passed. SHA-256
   `62e9e37739891f56f170291367953b57584545a39ca6b1a96190dc3a3ff16be4`.
   Local offline lint could not resolve the uncached
-  `androidx.collection:collection:1.0.0` dependency. Final CI and owner
-  acceptance remain pending. The local APK installed over the existing app
-  and launched successfully through ADB. The installed APK checksum matched.
+  `androidx.collection:collection:1.0.0` dependency. The local APK installed over
+  the existing app and launched successfully through ADB. The installed APK
+  checksum matched. Its compiled DEX and web application assets matched the
+  CI build at `7d7407e`.
 - Connected device identified through ADB as Chromecast with Google TV 4K
   (`sabrina`), Android 14 build `UTTA.260813.002.16086604`, with Android
   System WebView 158.0.8127.92. Display was 1920 × 1080 at 59.94 Hz during

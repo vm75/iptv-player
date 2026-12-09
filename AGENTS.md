@@ -1,6 +1,6 @@
 # Repository guide
 
-This project is a Stalker IPTV client with a [server-backed Android TV app (A3 under verification)](docs/ANDROID-TV.md). The Rust workspace contains a UI-independent backend and a GTK/GStreamer desktop prototype. The Python/Textual client remains runnable as a protocol and behavior reference. See the [Android TV-first implementation plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) for the next architecture.
+This project is a Stalker IPTV client with a [server-backed Android TV app](docs/ANDROID-TV.md). The Rust workspace contains a UI-independent backend and a GTK/GStreamer desktop prototype. The Python/Textual client remains runnable as a protocol and behavior reference. See the [Android TV-first implementation plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) for the next architecture.
 
 ## Required engineering principles
 
