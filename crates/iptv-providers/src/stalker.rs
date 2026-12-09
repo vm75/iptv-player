@@ -856,6 +856,39 @@ impl Stalker {
         Ok((ids, entries))
     }
 
+    /// Reconcile the profile union without re-reading the entire VOD favorite
+    /// list for every individual change. Limit each pass to twenty VOD changes.
+    pub async fn reconcile_favorites(&mut self, kind: Kind, desired: &BTreeSet<String>) -> Result<(BTreeSet<String>, bool)> {
+        if desired.iter().any(|id| !numeric_id(id)) { return Err(Error::Configuration); }
+        let actual = self.favorite_ids(kind).await?;
+        if &actual == desired { return Ok((actual, true)); }
+        let mut expected = actual.clone();
+        if kind == Kind::Live {
+            let raw = self.live_favorite_ids().await?;
+            if favorite_ids(raw.clone())? != actual { return Err(Error::Response("favorite list changed")); }
+            let mut order: Vec<_> = raw.as_array().ok_or(Error::Response("favorite IDs"))?.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))
+                .filter(|id| desired.contains(id)).collect();
+            order.extend(desired.difference(&actual).cloned());
+            self.request("itv","set_fav",vec![("fav_ch",order.join(","))]).await?;
+            expected = desired.clone();
+        } else {
+            for id in desired.difference(&actual).take(20) {
+                self.request("vod","set_fav",vec![("video_id",id.clone())]).await?;
+                expected.insert(id.clone());
+            }
+            let remaining = 20usize.saturating_sub(desired.difference(&actual).count());
+            for id in actual.difference(desired).take(remaining) {
+                self.request("vod","del_fav",vec![("video_id",id.clone())]).await?;
+                expected.remove(id);
+            }
+        }
+        let verified = self.favorite_ids(kind).await?;
+        if verified != expected { return Err(Error::Response("favorite write unconfirmed")); }
+        let complete = &verified == desired;
+        Ok((verified, complete))
+    }
+
     pub async fn toggle_favorite(&mut self, kind: Kind, id: &str) -> Result<BTreeSet<String>> {
         if !numeric_id(id) {
             return Err(Error::Configuration);
