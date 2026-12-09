@@ -376,7 +376,10 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
   useBackLayer(sortOpen, closeSort);
   const sortLabels: Record<BrowseSort, string> = {
     name: 'Alphabetical (A–Z)', name_desc: 'Reverse alphabetical (Z–A)', updated: 'Last update (newest first)',
+    channel_number: 'Channel number (ascending)', channel_number_desc: 'Channel number (descending)',
   };
+  const sortOptions: BrowseSort[] = kind === 'live' ? ['name', 'name_desc', 'channel_number', 'channel_number_desc'] : ['name', 'name_desc', 'updated'];
+  const sortShort: Record<BrowseSort, string> = { name: 'A–Z', name_desc: 'Z–A', updated: 'Last update', channel_number: 'Ch. ↑', channel_number_desc: 'Ch. ↓' };
   const [list, setList] = useViewState('server-list', false);
   const [focused, setFocused] = useState<ServerItem>();
   const [preview, setPreview] = useState(selected);
@@ -432,19 +435,17 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
   const change = (id: string) => { setCategory(id); setLimit(100); setText(''); setFocused(undefined); setPreview(undefined); };
   return <><Heading title={title}><Filter label={'Filter ' + title.toLowerCase() + '...'} value={text} change={setText} />
     <Button disabled={refreshing} onClick={() => void refresh()}>{refreshing ? 'Refreshing…' : category === 'favorites' ? 'Refresh favorites' : category ? 'Refresh category' : 'Refresh categories'}</Button>
-    <Button onClick={() => setList(!list)}>{list ? 'Grid view' : 'List view'}</Button></Heading>
+    <Button onClick={() => setList(!list)}>{list ? 'Grid view' : 'List view'}</Button>
+    <Button onClick={() => setSortOpen(true)} aria-label={'Sort: ' + sortLabels[sort]}>Sort: {sortShort[sort]} <ChevronDown size={16} /></Button>
+    <label className="browse-pin"><input type="checkbox" checked={pinFavorites} disabled={category === 'favorites'} onChange={event => {
+      setPinFavorites(event.target.checked); setLimit(100);
+    }} />Pin favorites</label></Heading>
     <div className={kind === 'live' ? 'live-layout' : 'browse-layout'}>
       <aside className="panel categories"><header><h3>Categories</h3><IconButton label="Edit categories" onClick={() => setEditing(true)}><Pencil /></IconButton></header><Button primary={!category} onClick={() => change('')}>All {title}</Button>
         <Button primary={category === 'favorites'} onClick={() => change('favorites')}>Favorites</Button>
         <Status result={categories} retry={retry} />{categories.value?.filter(row => !row.hidden).map(row => <Button key={row.id} primary={row.id === category} onClick={() => change(row.id)}>{row.name}</Button>)}
       </aside>
       <section className={kind === 'live' ? 'panel channel-list' : ''}><h3>{category === 'favorites' ? 'Favorites' : selectedCategory?.name ?? title}</h3>
-        <div className="browse-order" aria-label="Catalog ordering">
-          <Button onClick={() => setSortOpen(true)} aria-label={'Sort: ' + sortLabels[sort]}>Sort: {sort === 'name' ? 'A–Z' : sort === 'name_desc' ? 'Z–A' : 'Last update'} <ChevronDown size={16} /></Button>
-          <label><input type="checkbox" checked={pinFavorites} disabled={category === 'favorites'} onChange={event => {
-            setPinFavorites(event.target.checked); setLimit(100);
-          }} />Pin favorites</label>
-        </div>
         <Status result={result} retry={retry} />
         {!items.length && !result.loading && <Empty>{category === 'favorites' ? 'No favorites found' : 'Empty catalog. Refresh categories, select one, then refresh that category.'}</Empty>}
         {kind === 'live' || list ? items.map(item => <Row key={itemKey(item.kind, item.id)} title={item.title} detail={kind === 'live' ? undefined : media(item, grantId).meta}
@@ -457,7 +458,7 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
       {kind === 'live' && <section className="live-preview">{channel ? <ServerVideo key={channel.id} playback={playback} selection={{ kind: 'live', id: channel.id }} title={channel.title}
         live={{ full, exitFullscreen, guide: <GuideView api={api} id={channel.id} revision={revision} retry={retry} /> }} /> : <Empty>Select a channel to play.</Empty>}</section>}
     </div>{sortOpen && <Dialog title="Sort titles" close={closeSort}>
-      <div className="sort-options">{(Object.keys(sortLabels) as BrowseSort[]).map(value =>
+      <div className="sort-options">{sortOptions.map(value =>
         <Button key={value} primary={sort === value} aria-pressed={sort === value} onClick={() => {
           setSort(value); setLimit(100); closeSort();
         }}>{sortLabels[value]}</Button>)}</div>
