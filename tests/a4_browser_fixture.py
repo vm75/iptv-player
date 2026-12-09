@@ -127,7 +127,11 @@ def main():
         art_cache = root / "public-artwork"
         art_cache.mkdir()
         (art_cache / hashlib.sha256(logo_url.encode()).hexdigest()).write_bytes(POSTER)
-        with subprocess.Popen([ROOT / "target/debug/iptv-server", root / "server.json"]) as process:
+        # Never inherit production OAuth credentials, password files or media directories.
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith("IPTV_YOUTUBE_") and key not in
+               {"IPTV_SERVER_PASSWORD_FILE", "IPTV_SERVER_DOWNLOAD_DIR"}}
+        with subprocess.Popen([ROOT / "target/debug/iptv-server", root / "server.json"], env=env) as process:
             signal.signal(signal.SIGTERM, lambda *_: process.terminate())
             try:
                 return process.wait()
