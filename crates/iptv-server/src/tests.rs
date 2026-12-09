@@ -216,9 +216,22 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
                         json!({"total_items":1,"max_page_items":1,"data":[{"id":"92","episode_id":"92","name":"Episode 1","is_episode":true,"series_number":1}]}),
                     "get_ordered_list" if query.contains_key("movie_id") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"8","is_file":true,"cmd":"/media/file_8.mpg"}]}),
                     "get_ordered_list" if query.get("category").is_some_and(|id| id == "5") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"9","name":"Series","is_series":true}]}),
-                    "get_ordered_list" if query.get("genre").is_some_and(|id| id == "6") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"10","name":"Channel"}]}),
+                    "get_ordered_list" if query.get("genre").is_some_and(|id| id == "6") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"10","name":"Channel","archive":1}]}),
                     "get_ordered_list" => json!({"total_items":1,"max_page_items":1,"data":[{"id":"7","name":"Movie","screenshot_uri":"/catalog.png"}]}),
                     "get_movie_details" => json!({"name":"Movie","plot":"Fixture description","cmd":"secret","poster":"/poster.png"}),
+                    "get_simple_data_table" => {
+                        assert_eq!(query.get("type").map(String::as_str),Some("epg"));
+                        assert_eq!(query.get("ch_id").map(String::as_str),Some("10"));
+                        json!({"total_items":3,"max_page_items":3,"data":[
+                            {"id":"101","ch_id":"10","name":"Archived show","mark_archive":1,"start_timestamp":1700000000,"stop_timestamp":1700001800},
+                            {"id":"102","ch_id":"10","name":"Not archived","mark_archive":0,"start_timestamp":1700001800,"stop_timestamp":1700003600},
+                            {"id":"103","ch_id":"99","name":"Wrong channel","mark_archive":1,"start_timestamp":1700000000,"stop_timestamp":1700001800}
+                        ]})
+                    }
+                    "create_link" if query.get("type").is_some_and(|kind|kind=="tv_archive") => {
+                        assert_eq!(query.get("cmd").map(String::as_str),Some("auto /media/101.mpg"));
+                        json!({"cmd":"ffmpeg https://media.invalid/archive?token=fixture"})
+                    }
                     "create_link" => json!({"cmd":"ffmpeg https://media.invalid/movie?token=fixture"}),
                     _ => panic!("unexpected fixture operation"),
                 };
@@ -331,6 +344,21 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
         assert_eq!(request(&router,"GET",&format!("/api/v1/catalog?kind=movie&sort={sort}"),Some(A),None).await.0,StatusCode::BAD_REQUEST);
     }
     assert_eq!(request(&router,"GET","/api/v1/catalog?kind=live&sort=updated",Some(A),None).await.0,StatusCode::BAD_REQUEST);
+    let archive = "/api/v1/catchup?id=10&date=2023-11-14";
+    assert_eq!(request(&router,"GET",archive,Some(C),None).await.0,StatusCode::NOT_FOUND);
+    let (status,programs) = request(&router,"GET",archive,Some(A),None).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(programs["items"].as_array().unwrap().len(),1);
+    assert_eq!(programs["items"][0]["id"],"101");
+    assert!(!programs.to_string().contains("cmd"));
+    let valid = json!({"kind":"catchup","id":"10","date":"2023-11-14","program":"101"});
+    let invalid = json!({"kind":"catchup","id":"10","date":"2023-11-14","program":"102"});
+    assert_eq!(request(&router,"POST","/api/v1/playback",Some(A),Some(invalid)).await.0,StatusCode::BAD_GATEWAY);
+    let (status,lease) = request(&router,"POST","/api/v1/playback",Some(A),Some(valid)).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(lease["url"],"https://media.invalid/archive?token=fixture");
+    let path = format!("/api/v1/playback/{}",lease["id"].as_i64().unwrap());
+    assert_eq!(request(&router,"DELETE",&path,Some(A),None).await.0,StatusCode::OK);
     app.stop().await;
     server.abort();
 }
