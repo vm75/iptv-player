@@ -135,3 +135,25 @@ test('keeps the catalog navigable on a narrow viewport', async ({ page }) => {
   await expect(page.getByRole('button', { name: /^Movie/ }).last()).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('YouTube is explicitly unavailable without server configuration; profile preferences persist', async ({ page, request }) => {
+  await signIn(page);
+  await expect(page.getByText('Server connected')).toBeVisible();
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  await expect(page.getByText('YouTube must be configured on the server for this owner connection.')).toBeVisible();
+  await page.getByRole('button', { name: 'YouTube Settings' }).click();
+  await expect(page.getByRole('button', { name: 'Connect Google' })).toBeDisabled();
+  await expect(page.getByLabel('Include YouTube in Continue Watching')).toBeDisabled();
+  const sponsor = page.getByLabel('Sponsors', { exact: true });
+  await expect(sponsor).toBeEnabled();
+  await sponsor.check();
+  const prefs = await request.get('/api/v1/youtube/preferences', { headers: { Authorization: 'Bearer ' + token } });
+  expect((await prefs.json()).categories).toContain('sponsor');
+  await page.reload();
+  await page.getByRole('link', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'YouTube', exact: true }).click();
+  await expect(page.getByLabel('Sponsors', { exact: true })).toBeChecked();
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  await page.getByRole('button', { name: 'Link with TV code' }).click();
+  await expect(page.getByText('Media Player is not a supported YouTube TV-code receiver.')).toBeVisible();
+});

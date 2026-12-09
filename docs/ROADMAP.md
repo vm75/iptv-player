@@ -17,7 +17,7 @@ Use the approved mockup as the visual baseline. Develop common features once in 
 
 | Phase | Scope |
 | --- | --- |
-| A5.1 — Next | YouTube and SponsorBlock: qualify supported account, browsing, playback and segment capabilities, then implement on both clients. |
+| A5.1 — In progress | [YouTube and SponsorBlock verification](A5.1-VERIFICATION.md): official OAuth/Data API, shared browse/search, official playback handoff, manual Watch Next and segment metadata; automated and physical device acceptance pending. |
 | A5.2 | Remaining personalization, watch and collections, catch-up, downloads/recordings and settings; password-based server login; investigate stream compatibility, artwork and concurrent playback. |
 | A5.3 | Consolidate identified UI, navigation, focus, browser history and artwork issues; align both clients with the mockup. Defer broad UI polish until the issue inventory is established. |
 | A5.4 | Local Library — last planned feature: server-local folders organized for Jellyfin, including multiple libraries and existing folder metadata/artwork; scan and play from both clients. No Jellyfin server dependency. |

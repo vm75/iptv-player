@@ -15,6 +15,9 @@ test.beforeEach(async ({ page }) => {
     let holdPlayback = false;
     let watchedMovie = false;
     let watchedEpisode = false;
+    let youtubePrefs = { categories: ['sponsor'], include_next: true };
+    let youtubeQueue: any[] = [];
+    const ytVideo = { id: 'abcdefghijk', title: 'YouTube test video', channel: 'Fixture channel', published: '2026-12-01T00:00:00Z' };
     const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: false, favorite,
       artwork: 'https://media.example.test/movie.png' });
     const series = { kind: 'series', id: 's1', title: 'Authorized test series', parent: null, position: 0, watched: false, favorite: false };
@@ -64,6 +67,22 @@ test.beforeEach(async ({ page }) => {
         localStorage.setItem('test-profiles', JSON.stringify(profiles));
         data = { updated: true };
       }
+      else if (path === 'youtube/status') data = { configured: true, connected: localStorage.getItem('test-youtube-connected') === 'yes', playback: 'official_handoff', automatic_skip: false, tv_code: false };
+      else if (path === 'youtube/connect') {
+        if (request.method === 'DELETE') { localStorage.removeItem('test-youtube-connected'); youtubeQueue = []; data = { connected: false, revoked: true }; }
+        else data = { url: 'https://example.test/api/v1/youtube/authorize?state=' + 'a'.repeat(43), expires_seconds: 600 };
+      }
+      else if (path === 'youtube/subscriptions') data = { items: [{ id: 'UCabcdefghijklmnopqrstuv', title: 'Fixture channel' }] };
+      else if (path === 'youtube/videos') data = { items: [ytVideo] };
+      else if (path === 'youtube/preferences') {
+        if (request.method === 'PUT') youtubePrefs = request.body;
+        data = youtubePrefs;
+      }
+      else if (path === 'youtube/queue') {
+        if (request.method === 'PUT') { youtubeQueue = request.body.add ? [ytVideo] : []; data = { updated: true }; }
+        else data = { items: youtubeQueue };
+      }
+      else if (path === 'youtube/segments/abcdefghijk') data = { segments: [{ segment: [10,20], category: 'sponsor', actionType: 'skip' }, { segment: [30,40], category: 'intro', actionType: 'skip' }], automatic_skip: false };
       else if (path === 'history') {
         const view = url.searchParams.get('view');
         data = view === 'resume' && !watchedMovie ? [{ item: movie(), episode: null }]
@@ -466,4 +485,50 @@ test('server browse toolbar stays on one action row at TV widths', async ({ page
       expect(geometry.contained).toBe(true);
     }
   }
+});
+
+test('YouTube uses real API contracts, not mock pairing or a native media lease', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByText('Server connected')).toBeVisible();
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  await page.getByRole('button', { name: 'YouTube Settings' }).click();
+  await page.getByRole('button', { name: 'Connect Google', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Connect YouTube' }).getByRole('button', { name: 'Connect Google' }).click();
+  await expect(page.getByText('Complete Google authorization')).toBeVisible();
+  await expect(page.getByText('https://example.test/api/v1/youtube/authorize?state=' + 'a'.repeat(43))).toBeVisible();
+  // Simulate successful provider callback at the mocked transport only.
+  await page.evaluate(() => localStorage.setItem('test-youtube-connected','yes'));
+  await page.getByRole('button', { name: 'Check connection' }).click();
+  await expect(page.getByText('Google authorization saved')).toBeVisible();
+  await expect(page.getByLabel('Include YouTube in Continue Watching')).toBeDisabled();
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  await expect(page.getByRole('button', { name: /YouTube test video/ })).toBeVisible();
+  await page.getByRole('button', { name: /Fixture channel/ }).first().click();
+  await page.getByRole('searchbox', { name: 'Search YouTube' }).fill('test video');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.some((r: any) => r.path?.includes('q=test+video')))).toBe(true);
+  await page.getByRole('button', { name: /YouTube test video/ }).focus();
+  await page.keyboard.press('Enter');
+  const video = page.getByRole('dialog', { name: 'YouTube test video' });
+  await expect(video).toBeVisible();
+  await video.getByRole('button', { name: 'Look up community segments' }).click();
+  await expect(video.getByText('Sponsors: 0:10–0:20')).toBeVisible();
+  await expect(video.getByText(/Intro:/)).toHaveCount(0);
+  await video.getByRole('button', { name: 'Add to Watch Next' }).click();
+  await expect(video.getByText('Added to Media Player Watch Next')).toBeVisible();
+  await video.getByRole('button', { name: 'Play on YouTube' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests)).toContainEqual(expect.objectContaining({ type: 'openExternal', url: 'https://www.youtube.com/watch?v=abcdefghijk' }));
+  expect(await page.evaluate(() => (window as any).a3Test.commands.some((c: any) => c.type === 'load'))).toBe(false);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Link with TV code' }).click();
+  await expect(page.getByText('Media Player is not a supported YouTube TV-code receiver.')).toBeVisible();
+  await page.getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  const queued = page.getByRole('region', { name: 'Watch Next' }).getByRole('button', { name: /YouTube test video/ });
+  await expect(queued).toBeVisible();
+  await queued.click();
+  await page.getByRole('button', { name: 'Remove from Watch Next' }).click();
+  await expect(page.getByText('Removed from Watch Next')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(queued).toHaveCount(0);
 });

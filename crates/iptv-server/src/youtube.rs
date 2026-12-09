@@ -481,6 +481,15 @@ mod tests {
         assert!(key_from_hex(&"x".repeat(64)).is_err());
     }
     #[test]
+    fn local_queue_drops_expired_and_invalid_rows() {
+        let now = QUEUE_TTL + 100;
+        let input = json!([{"id":"abcdefghijk","added":now-1},{"id":"zzzzzzzzzzz","added":1},
+            {"id":"invalid","added":now},{"id":"yyyyyyyyyyy","added":now+1}]);
+        let rows = read_queue(Some(input.to_string()),now);
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0].id,"abcdefghijk");
+    }
+    #[test]
     fn exact_video_match_and_valid_segments() {
         let v = json!([{"videoID":"abcdefghijk","segments":[
             {"segment":[9,12],"category":"intro","actionType":"skip"},

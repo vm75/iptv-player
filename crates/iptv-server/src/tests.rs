@@ -392,6 +392,11 @@ async fn youtube_capabilities_and_preferences_are_scoped() {
     assert_eq!(request(&router,"PUT",prefs,Some(A),Some(json!({"categories":["unknown"]}))).await.0,StatusCode::BAD_REQUEST);
     assert_eq!(request(&router,"GET","/api/v1/youtube/segments/invalid",Some(A),None).await.0,StatusCode::BAD_REQUEST);
     assert_eq!(request(&router,"GET","/api/v1/youtube/segments/abcdefghijk",None,None).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&router,"GET","/api/v1/youtube/queue",Some(A),None).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(request(&router,"PUT","/api/v1/youtube/queue",Some(A),Some(json!({"id":"abcdefghijk","add":true}))).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(request(&router,"PUT",prefs,Some(A),Some(json!({"categories":[],"include_next":false}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET",prefs,Some(A),None).await.1["include_next"],false);
+    assert_eq!(request(&router,"GET",prefs,Some(B),None).await.1["include_next"],true);
     let callback = router.clone().oneshot(Request::builder().uri("/api/v1/youtube/callback?state=bad&code=bad").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(callback.status(),StatusCode::BAD_REQUEST);
     app.stop().await;

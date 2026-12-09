@@ -1,6 +1,6 @@
 # Android TV and browser implementation plan
 
-**Status:** A0 through A4 accepted. A5.1 YouTube and SponsorBlock is next. See [roadmap](ROADMAP.md), [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md), [A3](A3-VERIFICATION.md), [A4](A4-VERIFICATION.md) and [known issues](KNOWN-ISSUES.md).
+**Status:** A0 through A4 accepted. A5.1 YouTube and SponsorBlock is in progress ([verification and limitations](A5.1-VERIFICATION.md)). See [roadmap](ROADMAP.md), [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md), [A3](A3-VERIFICATION.md), [A4](A4-VERIFICATION.md) and [known issues](KNOWN-ISSUES.md).
 
 **Scope:** Rust server, one shared production React UI, Android TV and browser clients. Browser is the desktop client. A desktop wrapper may be considered as the final implementation step only if playback investigation demonstrates an unresolved browser limitation; it must reuse the same UI. Native desktop and Slint development are retired.
 
