@@ -396,3 +396,28 @@ test('Movies and TV Series favorites request only the requested kind and refresh
   await page.locator('.categories').getByRole('button', { name: 'Favorites', exact: true }).click();
   await expect.poll(() => requested('series')).toBe(true);
 });
+
+test('catalog sort and pinning are remote-friendly and scoped to server queries', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Movies', exact: true }).click();
+  const pin = page.getByRole('checkbox', { name: 'Pin favorites' });
+  await expect(pin).toBeChecked();
+  await page.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' }).click();
+  await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Reverse alphabetical (Z–A)' }).click();
+  await pin.focus();
+  await page.keyboard.press('Enter');
+  await expect(pin).not.toBeChecked();
+  const requested = (path: string, sort: string, pin?: string) => page.evaluate(({ path, sort, pin }) =>
+    (window as any).a3Test.requests.some((r: any) => {
+      if (!r.path?.startsWith('/api/v1/' + path + '?')) return false;
+      const q = new URLSearchParams(r.path.split('?')[1]);
+      return q.get('kind') === 'movie' && q.get('sort') === sort && q.get('offset') === '0'
+        && (pin === undefined || q.get('pin_favorites') === pin);
+    }), { path, sort, pin });
+  await expect.poll(() => requested('catalog','name_desc','false')).toBe(true);
+  await page.locator('.categories').getByRole('button', { name: 'Favorites', exact: true }).click();
+  await expect(pin).toBeDisabled();
+  await page.getByRole('button', { name: 'Sort: Reverse alphabetical (Z–A)' }).click();
+  await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Last update (newest first)' }).click();
+  await expect.poll(() => requested('favorites','updated')).toBe(true);
+});
