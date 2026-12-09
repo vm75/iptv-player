@@ -76,7 +76,14 @@ impl Login {
             }
             None => HashMap::new(),
         };
-        Ok(Self { passwords, inner: Mutex::new(Inner::default()), capacity: Arc::new(tokio::sync::Semaphore::new(2)) })
+        Ok(Self::from_passwords(passwords))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disabled() -> Self { Self::from_passwords(HashMap::new()) }
+
+    fn from_passwords(passwords: HashMap<String, Password>) -> Self {
+        Self { passwords, inner: Mutex::new(Inner::default()), capacity: Arc::new(tokio::sync::Semaphore::new(2)) }
     }
     fn attempt(&self, client: &str) -> Result<()> {
         let now = Instant::now();
