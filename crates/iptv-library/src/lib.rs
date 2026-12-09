@@ -532,6 +532,54 @@ fn set_exclusion(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_browse_sort_and_pin_are_consistent_across_pages_and_profiles() {
+        let mut db=Library::memory().unwrap();
+        let a=db.profile("portal","A").unwrap();
+        let b=db.profile("portal","B").unwrap();
+        for kind in ["live","movie","series"] {
+            db.category("portal",kind,"visible","Visible").unwrap();
+            db.category("portal",kind,"hidden","Hidden").unwrap();
+            let item=|id:&str,title:&str,added:i64|Item{
+                id:id.into(),kind:kind.into(),parent:None,title:title.into(),raw:"{}".into(),added:Some(added)
+            };
+            let mut items=vec![item("a","Alpha",10),item("b","Beta",30),item("z","Zulu",20)];
+            db.merge_category("portal",kind,"visible",&items,true).unwrap();
+            db.merge_category("portal",kind,"hidden",&[item("h","Aardvark",40)],true).unwrap();
+            db.exclude(a,kind,"hidden",true).unwrap();
+            db.favorite(a,kind,"z",true).unwrap();
+            for (sort,pin,expected) in [
+                (BrowseSort::Name,false,["a","b","z"]),
+                (BrowseSort::Name,true,["z","a","b"]),
+                (BrowseSort::NameDescending,false,["z","b","a"]),
+                (BrowseSort::Updated,false,["b","z","a"]),
+                (BrowseSort::Updated,true,["z","b","a"]),
+            ] {
+                for category in [None,Some("visible")] {
+                    let mut ids=Vec::new();
+                    for offset in 0..3 {
+                        let rows=db.server_catalog(a,kind,category,"",1,offset,sort,pin).unwrap();
+                        assert_eq!(rows.len(),1);
+                        assert_eq!(rows[0].favorite,rows[0].item.id=="z");
+                        ids.push(rows[0].item.id.clone());
+                    }
+                    assert_eq!(ids,expected);
+                }
+            }
+            assert_eq!(db.server_catalog(b,kind,Some("visible"),"",1,0,BrowseSort::Name,true).unwrap()[0].item.id,"a");
+            db.favorite(a,kind,"a",true).unwrap();
+            assert_eq!(db.server_favorite_entries_sorted(a,Some(kind),false,1,0,BrowseSort::NameDescending).unwrap()[0].item.id,"z");
+            assert_eq!(db.server_favorite_entries_sorted(a,Some(kind),false,1,0,BrowseSort::Updated).unwrap()[0].item.id,"z");
+            // Refreshing identical records must not reorder them. A changed record does.
+            db.merge_category("portal",kind,"visible",&items,true).unwrap();
+            assert_eq!(db.server_catalog(a,kind,None,"",1,0,BrowseSort::Updated,false).unwrap()[0].item.id,"b");
+            items[0].title="Alpha updated".into();
+            db.merge_category("portal",kind,"visible",&items,true).unwrap();
+            assert_eq!(db.server_catalog(a,kind,None,"",1,0,BrowseSort::Updated,false).unwrap()[0].item.id,"a");
+        }
+    }
+
     #[test]
     fn category_visibility_stays_profile_scoped_and_catch_all_does_not_unhide_titles() {
         let mut library = Library::memory().unwrap();
