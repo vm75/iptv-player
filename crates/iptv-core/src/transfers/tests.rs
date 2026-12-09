@@ -604,6 +604,12 @@ async fn scoped_worker_preserves_other_portal_and_waits_for_playback_guard() {
     let path = fixture.0.join("library.sqlite");
     let mut db = Library::open(&path).unwrap();
     let target = TransferTarget::Episode { movie:"10".into(),season:"1".into(),episode:"1".into(),number:Some("1".into()) };
+    db.cache_series_nodes("one", "10", None, &[iptv_library::SeriesNode {
+        id: "1".into(), title: "Season 1".into(), number: Some("1".into()),
+    }]).unwrap();
+    db.cache_series_nodes("one", "10", Some("1"), &[iptv_library::SeriesNode {
+        id: "1".into(), title: "Episode 1".into(), number: Some("1".into()),
+    }]).unwrap();
     let id = db.enqueue_transfer("one",&target,"Series · Season 1 · Episode 1").unwrap().unwrap();
     let other = db.enqueue_transfer("two",&target,"Other").unwrap().unwrap();
     db.claim_transfer("two",false).unwrap().unwrap();
