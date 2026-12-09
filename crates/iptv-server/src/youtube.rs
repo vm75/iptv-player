@@ -125,7 +125,18 @@ impl Youtube {
             ("client_id", config.id.as_str()), ("client_secret", config.secret.as_str()),
             ("refresh_token", refresh), ("grant_type", "refresh_token"),
         ]).send().await.map_err(|_| Error::portal())?;
-        let value = response_json(response).await?;
+        let status = response.status();
+        let value = read_json(response).await?;
+        if !status.is_success() {
+            if value["error"] == "invalid_grant" {
+                match fs::remove_file(&config.path) {
+                    Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(_) => return Err(Error::internal()),
+                }
+                account.refresh = None;
+                account.access = None;
+            }
+            return Err(Error::portal());
+        }
         let token = access_from(&value)?;
         let result = token.token.clone();
         account.access = Some(token);
@@ -354,7 +365,7 @@ async fn subscription_feed(app: &Shared, headers: &HeaderMap, _query: &Browse) -
     let favorites = profile_ids(app,grant.profile,FAVORITES_KEY).await?;
     if let Some(items) = value["items"].as_array_mut() {
         items.retain(|row| !watched.contains(row["id"].as_str().unwrap_or("")));
-        for row in items { row["favorite"] = json!(favorites.contains(row["id"].as_str().unwrap_or(""))); }
+        for row in items { let id = row["id"].as_str().unwrap_or("").to_owned(); row["favorite"] = json!(favorites.contains(&id)); }
     }
     Ok(Json(value))
 }
@@ -475,13 +486,11 @@ pub async fn queue(State(app): State<Shared>, headers: HeaderMap) -> Result<Json
         Some((id.to_owned(),json!({"id":id,"title":text(snippet,"title"),"channel":text(snippet,"channelTitle"),"published":text(snippet,"publishedAt"),"artwork":thumbnail(snippet)})))
     }).collect();
     let mut items = Vec::new();
-    let mut retained = Vec::new();
     for row in rows {
         if let Some(item) = by_id.get(&row.id) {
-            items.push(item.clone()); retained.push(row);
+            items.push(item.clone());
         }
     }
-    app.store.run(move |db| db.set_preference(profile,QUEUE_KEY,&queue_json(&retained))).await.map_err(|_| Error::internal())?;
     Ok(Json(json!({"items":items})))
 }
 #[derive(Deserialize)]
@@ -537,4 +546,28 @@ mod tests {
         assert_eq!(rows.len(),1);
         assert_eq!(rows[0].id,"abcdefghijk");
     }
+    #[test]
+    fn profile_flags_and_upload_dates() {
+        let ids = read_ids(Some(r#"["abcdefghijk","zzzzzzzzzzz"]"#.into()));
+        assert!(ids.contains("abcdefghijk"));
+        assert!(!ids.contains("missing"));
+        assert!(read_ids(Some("invalid".into())).is_empty());
+        assert!(valid_video("abcdefghijk"));
+        assert!(!valid_video("../abcdefgh"));
+        let upload = video_row(&json!({"snippet":{"title":"Video","resourceId":{"videoId":"abcdefghijk"},
+            "publishedAt":"2025-02-02T00:00:00Z"},"contentDetails":{"videoPublishedAt":"2025-01-01T00:00:00Z"}})).unwrap();
+        assert_eq!(upload["published"],"2025-01-01T00:00:00Z");
+    }
+    #[test]
+    fn device_response_never_exposes_device_code() {
+        let now = Instant::now();
+        let pending = Pending { device_code:"secret".into(), user_code:"ABCD-EFGH".into(),
+            url:"https://www.google.com/device".into(), until:now+Duration::from_secs(60),
+            next_poll:now+Duration::from_secs(5), interval:Duration::from_secs(5) };
+        let status = device_status(&pending);
+        assert_eq!(status["user_code"],"ABCD-EFGH");
+        assert!(status.get("device_code").is_none());
+        assert!(!status.to_string().contains("secret"));
+    }
+
 }

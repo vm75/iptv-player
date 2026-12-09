@@ -135,3 +135,27 @@ test('keeps the catalog navigable on a narrow viewport', async ({ page }) => {
   await expect(page.getByRole('button', { name: /^Movie/ }).last()).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('YouTube external browser handoff uses a new tab and persists watched', async ({ page, context }) => {
+  let watched = false;
+  await page.route('**/api/v1/youtube/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    const video = { id: 'abcdefghijk', title: 'Browser YouTube upload', channel: 'Channel', published: '2026-01-01' };
+    let data: unknown = { items: [] };
+    if (path.endsWith('/status')) data = { configured: true, connected: true, can_manage: true, pending: false };
+    if (path.endsWith('/videos')) data = { items: watched ? [] : [video] };
+    if (path.endsWith('/watched')) { watched = true; data = { updated: true }; }
+    await route.fulfill({ json: data });
+  });
+  await context.route('https://www.youtube.com/**', route => route.fulfill({ body: 'YouTube destination' }));
+  await signIn(page);
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  await page.getByRole('button', { name: /Browser YouTube upload/ }).first().click();
+  const popup = page.waitForEvent('popup');
+  await page.getByRole('button', { name: 'Play on YouTube' }).click();
+  const target = await popup;
+  await expect(target).toHaveURL('https://www.youtube.com/watch?v=abcdefghijk');
+  await expect(page.getByText('No videos found')).toBeVisible();
+  expect(watched).toBe(true);
+  await target.close();
+});

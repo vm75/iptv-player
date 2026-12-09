@@ -372,3 +372,20 @@ async fn websocket_filters_account_and_profile_and_reconnects() {
     app.stop().await;
     server.abort();
 }
+
+#[tokio::test]
+async fn youtube_endpoints_require_a_server_grant_and_have_no_callback() {
+    let fixture = Fixture::new();
+    let app = App::new(fixture.config("http://127.0.0.1:9")).unwrap();
+    let router = api::router(app.clone());
+    for endpoint in ["status","subscriptions","videos","queue"] {
+        let path = format!("/api/v1/youtube/{endpoint}");
+        assert_eq!(request(&router,"GET",&path,None,None).await.0,StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(request(&router,"PUT","/api/v1/youtube/watched",None,
+        Some(json!({"id":"abcdefghijk","value":true}))).await.0,StatusCode::UNAUTHORIZED);
+    let status = request(&router,"GET","/api/v1/youtube/status",Some(A),None).await.1;
+    assert_eq!(status["configured"],false);
+    assert_eq!(status["connected"],false);
+    app.stop().await;
+}

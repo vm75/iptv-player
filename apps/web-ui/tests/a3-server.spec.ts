@@ -14,6 +14,8 @@ test.beforeEach(async ({ page }) => {
     let heldPlayback: (() => void) | undefined;
     let holdPlayback = false;
     let watchedMovie = false;
+    let ytWatched = false, ytConnected = false, ytFail = false, ytQueued = false;
+    const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', published: '2026-01-01', watched: ytWatched });
     let watchedEpisode = false;
     const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: false, favorite,
       artwork: 'https://media.example.test/movie.png' });
@@ -21,7 +23,7 @@ test.beforeEach(async ({ page }) => {
     const channel = { kind: 'live', id: 'l1', title: 'Authorized test channel', parent: null, position: 0, watched: false, favorite: false, portal_favorite: true };
     const historyEpisode = { item: { ...series, kind: 'episode', title: 'Next test episode', id: 'episode-watch-id' },
       episode: ['show', 'season/1', 'episode/1', null], catalog_id: 's1' };
-    w.a3Test = { requests, commands, useHttp() { mediaScheme = 'http'; }, emit(generation: number, patch: Partial<PlayerState>) {
+    w.a3Test = { requests, commands, failYouTube(value: boolean) { ytFail = value; }, connectYouTube() { ytConnected = true; }, useHttp() { mediaScheme = 'http'; }, emit(generation: number, patch: Partial<PlayerState>) {
       w.stalkerTv.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ generation, state: {
         status: 'playing', positionMs: 47000, durationMs: 100000, bufferedMs: 50000,
         playWhenReady: true, seekable: true, audio: [], subtitles: [], muted: false, rate: 1, aspect: 'fit', ...patch
@@ -44,6 +46,11 @@ test.beforeEach(async ({ page }) => {
       if (['list', 'save', 'mediaPolicy'].includes(request.type)) {
         reply([{ id: 'grant', label: 'Test grant', url: 'https://example.test', allowHttpMedia }]); return;
       }
+      if (request.type === 'openExternal' && ytFail) {
+        queueMicrotask(() => w.stalkerServer.onmessage?.(new MessageEvent('message', {
+          data: JSON.stringify({ requestId: request.requestId, error: 'No compatible YouTube app' })
+        }))); return;
+      }
       if (request.type !== 'request') { reply({}); return; }
       const url = new URL(request.path, 'https://example.test');
       const path = url.pathname.replace('/api/v1/', '');
@@ -63,6 +70,15 @@ test.beforeEach(async ({ page }) => {
         profiles.find(p => p.id === Number(path.split('/')[1])).name = request.body.name;
         localStorage.setItem('test-profiles', JSON.stringify(profiles));
         data = { updated: true };
+      }
+      else if (path === 'youtube/status') data = { configured: true, connected: ytConnected, can_manage: true, pending: false };
+      else if (path === 'youtube/connect') data = { url: 'https://www.google.com/device', user_code: 'ABCD-EFGH', expires_seconds: 300 };
+      else if (path === 'youtube/subscriptions') data = { items: [{ id: 'UC1234567890123456789012', title: 'Test YouTube channel' }] };
+      else if (path === 'youtube/videos') data = { items: !ytWatched || url.searchParams.has('channel') ? [ytVideo()] : [] };
+      else if (path === 'youtube/watched') { ytWatched = request.body.value; if (ytWatched) ytQueued = false; data = { updated: true }; }
+      else if (path === 'youtube/queue') {
+        if (request.method === 'PUT') { ytQueued = request.body.add; data = { updated: true }; }
+        else data = { items: ytQueued && !ytWatched ? [ytVideo()] : [] };
       }
       else if (path === 'history') {
         const view = url.searchParams.get('view');
@@ -466,4 +482,37 @@ test('server browse toolbar stays on one action row at TV widths', async ({ page
       expect(geometry.contained).toBe(true);
     }
   }
+});
+
+test('YouTube device sign-in and successful external handoff only mark launched videos', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  await page.getByRole('button', { name: 'YouTube Settings' }).click();
+  await page.getByRole('button', { name: 'Connect Google' }).click();
+  await expect(page.getByText('ABCD-EFGH', { exact: true })).toBeVisible();
+  await expect(page.getByText('https://www.google.com/device', { exact: true })).toBeVisible();
+  await page.evaluate(() => (window as any).a3Test.connectYouTube());
+  await page.getByRole('button', { name: 'Check connection' }).click();
+  await expect(page.getByRole('button', { name: 'Disconnect', exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  const video = page.getByRole('button', { name: /Test YouTube upload/ }).first();
+  await video.click();
+  const dialog = page.getByRole('dialog', { name: 'Test YouTube upload' });
+  await dialog.getByRole('button', { name: 'Add to Watch Next' }).click();
+  await expect(dialog.getByRole('button', { name: 'Remove from Watch Next' })).toBeVisible();
+  await page.evaluate(() => (window as any).a3Test.failYouTube(true));
+  await dialog.getByRole('button', { name: 'Play on YouTube' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('No compatible YouTube app');
+  await expect(dialog.getByRole('button', { name: 'Mark watched' })).toBeVisible();
+  await page.evaluate(() => (window as any).a3Test.failYouTube(false));
+  await dialog.getByRole('button', { name: 'Play on YouTube' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText('No videos found')).toBeVisible();
+  const requests = await page.evaluate(() => (window as any).a3Test.requests);
+  expect(requests.filter((r: any) => r.path === '/api/v1/youtube/watched')).toHaveLength(1);
+  expect(requests).toContainEqual(expect.objectContaining({ type: 'openExternal', url: 'https://www.youtube.com/watch?v=abcdefghijk' }));
+  await page.getByRole('button', { name: 'Test YouTube channel', exact: true }).click();
+  await video.click();
+  await dialog.getByRole('button', { name: 'Mark unwatched' }).click();
+  await expect(dialog.getByRole('button', { name: 'Mark watched' })).toBeVisible();
 });

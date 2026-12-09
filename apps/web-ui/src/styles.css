@@ -532,3 +532,8 @@ dialog::backdrop { background: #080a10a8; }
 }
 .sort-options { display: grid; gap: 10px; margin-top: 14px; }
 .sort-options .button { justify-content: flex-start; }
+
+.youtube-channel-row { display: flex; gap: 6px; align-items: center; margin-bottom: 5px; }
+.youtube-channel-row > .button:first-child { flex: 1; min-width: 0; justify-content: flex-start; }
+.youtube-channel-row > .button:last-child { flex: none; padding: 7px; }
+.youtube-channel-row svg { width: 18px; height: 18px; }

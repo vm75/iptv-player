@@ -127,6 +127,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision }: Props 
   const [oldest, setOldest] = useState(false);
   const [selected, setSelected] = useState<YouTubeVideo>();
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [actionError, setActionError] = useState('');
   useBackLayer(!!selected, () => setSelected(undefined));
   const subs = usePage('subscriptions:' + revision, connected, page => api.youtubeSubscriptions(page));
   const videos = usePage((channel?.id ?? '') + ':' + query + ':' + revision, connected, page => api.youtubeVideos(channel?.id, query, page));
@@ -135,6 +136,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision }: Props 
   return <>
     <Heading title="YouTube"><Filter label="Filter videos..." value={filter} change={setFilter} />
       <Button primary={favoritesOnly} onClick={() => setFavoritesOnly(!favoritesOnly)}><Heart /> Favorites</Button><Button onClick={settings}>Account</Button></Heading>
+    {actionError && <p role="alert">{actionError}</p>}
     {status.error && <p role="alert">{status.error} <Button onClick={() => void status.refresh()}>Retry</Button></p>}
     {!status.value ? (!status.error && <p role="status">Checking YouTube account…</p>) : !connected ?
       <section className="panel connection-empty"><h2>Connect YouTube</h2>
@@ -143,7 +145,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision }: Props 
       <div className="youtube-layout"><aside className="panel subscriptions"><h3>Subscriptions ({subs.items.length}{subs.next ? '+' : ''})</h3>
         <Filter label="Filter channels..." value={channelFilter} change={setChannelFilter} />
         <Button primary={!channel} onClick={() => setChannel(undefined)}><span className="monogram"><ListVideo /></span><strong>All subscriptions</strong></Button>
-        {subs.items.filter(c => matches(c.title, channelFilter)).sort((a,b) => Number(!!b.favorite)-Number(!!a.favorite)).map(c => <div key={c.id} className="feed-title"><Button primary={channel?.id === c.id} onClick={() => setChannel(c)}><strong>{c.title}</strong></Button><Button aria-label={(c.favorite ? 'Remove favorite ' : 'Favorite ') + c.title} onClick={() => void api.setYouTubeFavorite(c.id,!c.favorite).then(() => subs.fetchPage(), e => window.alert(message(e)))}><Heart fill={c.favorite ? 'currentColor' : 'none'} /></Button></div>)}
+        {subs.items.filter(c => matches(c.title, channelFilter)).sort((a,b) => Number(!!b.favorite)-Number(!!a.favorite)).map(c => <div key={c.id} className="youtube-channel-row"><Button primary={channel?.id === c.id} onClick={() => setChannel(c)}><strong>{c.title}</strong></Button><Button aria-label={(c.favorite ? 'Remove favorite ' : 'Favorite ') + c.title} onClick={() => void api.setYouTubeFavorite(c.id,!c.favorite).then(() => subs.fetchPage(), e => setActionError(message(e)))}><Heart fill={c.favorite ? 'currentColor' : 'none'} /></Button></div>)}
         {subs.loading && <p role="status">Loading subscriptions…</p>}{subs.error && <p role="alert">{subs.error}</p>}
         {subs.next && <Button disabled={subs.loading} onClick={() => void subs.fetchPage(true)}>More channels</Button>}
         {subs.error && <Button onClick={() => void subs.fetchPage()}>Retry subscriptions</Button>}
@@ -161,7 +163,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision }: Props 
         {filtered.length ? <div className="video-grid">{filtered.map(v => <Card key={v.id} item={{
           id: 'youtube:' + v.id, title: v.title, category: v.channel, kind: 'YouTube', color: '#374958',
           meta: v.channel, artwork: v.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: v.artwork }) : v.artwork) : undefined,
-        }} open={() => setSelected(v)} active={v.favorite} favorite={() => void api.setYouTubeFavorite(v.id,!v.favorite).then(() => videos.fetchPage(), e => window.alert(message(e)))} caption={v.watched ? v.channel + ' · Watched' : v.channel} />)}</div> : !videos.loading && !videos.error && <Empty>No videos found</Empty>}
+        }} open={() => setSelected(v)} active={v.favorite} favorite={() => void api.setYouTubeFavorite(v.id,!v.favorite).then(() => videos.fetchPage(), e => setActionError(message(e)))} caption={v.watched ? v.channel + ' · Watched' : v.channel} />)}</div> : !videos.loading && !videos.error && <Empty>No videos found</Empty>}
         {videos.next && <div className="show-more"><Button disabled={videos.loading} onClick={() => void videos.fetchPage(true)}>Show more videos</Button></div>}
       </section></div>}
     {selected && connected && <VideoDetails key={selected.id} api={api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} queueChanged={() => void videos.fetchPage()} />}
