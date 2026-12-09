@@ -13,8 +13,8 @@ From the A3 branch:
 npm --prefix apps/web-ui ci
 npm --prefix apps/web-ui test
 apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:lintDebug
-cargo build --locked -p iptv-server
-cargo run --locked -p iptv-server -- "$HOME/.config/iptv-server/server.json"
+cargo build --release --locked -p iptv-server
+cargo run --release --locked -p iptv-server -- "$HOME/.config/iptv-server/server.json"
 ```
 
 For Rust/Python regression, differential and synthetic portal checks see
@@ -63,7 +63,8 @@ display configuration, portal type and observed results. Do not record secrets.
   for fullscreen and press Back to return to the same preview and focused row
   without reopening playback. Check rapid tuning and the program guide.
 - [ ] Open a movie's real details and toggle its local favorite and watched
-  state. Check the heart fills and changes color on the card and details.
+  state. Check grid focus advances title-to-title, long-press opens favorite actions,
+  and the passive heart fills and changes color on the card and details.
   Verify visible video, pause, seek and stop. From Forward 10 seconds, press
   Right twice to reach Mute and Settings. Press Up to seek and Down to return
   to Settings. Restart app and server and confirm resume.
@@ -92,6 +93,10 @@ provider media and artwork option in Settings → Portal Management permits it.
 Server API traffic still requires HTTPS.
 This exposes media traffic to the network and should only be enabled where
 necessary. Provider-side URL revocation remains an A2 documented exception.
+
+## Performance re-verification
+
+Use the release server and latest APK. Record cold versus warm Home and page-load times, time to first frame for live, movie and episode, and server CPU while idle and during catalog sync. Navigate back to Home and through categories repeatedly; verify cached reads avoid provider traffic, and favorite/watch changes still invalidate the affected pages. Confirm the category editor has no search field. Capture sanitized `slow API:` lines when a page or playback stalls; do not capture bearer tokens or media URLs. The current cache and query changes have not been benchmarked against the owner's portal or accepted on the physical TV.
 
 ## Verification record
 
