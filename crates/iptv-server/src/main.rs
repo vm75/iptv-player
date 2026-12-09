@@ -20,9 +20,10 @@ async fn run() -> Result<(), String> {
     let path = std::env::args_os().nth(1).ok_or("Usage: iptv-server CONFIG.json")?;
     let config = config::Config::load(std::path::Path::new(&path))?;
     let address = config.listen;
-    let browser = config.web_ui.as_deref().map(browser::routes).transpose()?;
+    let web_ui = config.web_ui.clone();
     let startup = iptv_core::diagnostics::Span::new("server.startup");
     let app = state::App::new(config)?;
+    let browser = web_ui.as_deref().map(|directory| browser::routes(directory, app.youtube.browser_embed())).transpose()?;
     let listener = tokio::net::TcpListener::bind(address).await
         .map_err(|error| format!("Cannot bind listener at {address}: {error}"))?;
     let shutdown = app.shutdown.clone();

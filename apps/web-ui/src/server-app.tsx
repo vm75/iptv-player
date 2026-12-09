@@ -11,6 +11,7 @@ import { Artwork, ArtworkLoader, Button, Card, Dialog, Empty, Favorite, Filter, 
 import { clock, type Media } from './catalog';
 import { ServerYouTube, YouTubeSettings, VideoDetails } from './server-youtube';
 import { NativeYouTubePlayer } from './server-youtube-player';
+import { BrowserYouTubePlayer } from './browser-youtube-player';
 
 type Page = 'Home' | 'Live TV' | 'Movies' | 'TV Series' | 'Search' | 'Favorites' | 'Watch History' | 'Settings' | 'YouTube' | 'Downloads' | 'Details' | 'Player' | 'YouTube Player';
 let nextEntry = 10000;
@@ -276,6 +277,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     catch (e) { setNotice(errorText(e)); }
   }
   const playYouTube = (video: YouTubeVideo) => go({ page: 'YouTube Player', youtube: video });
+  const YouTubePlayer = bridge.platform === 'android' ? NativeYouTubePlayer : BrowserYouTubePlayer;
   const action = { api, grantId: grant.id, revision, retry, open, play, favorite, playback, back, notice: setNotice };
   const links = [['Home', House], ['Live TV', Tv], ['Movies', Film], ['TV Series', Film], ['YouTube', Play],
     ['Search', Search], ['Favorites', Heart], ['Watch History', Clock], ['Downloads', ArrowDown], ['Settings', Settings]] as const;
@@ -287,7 +289,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     case 'YouTube': content = <ServerYouTube api={api} grant={grant} bridge={bridge} play={playYouTube} settings={() => go({ page: 'Settings', settingsTab: 'YouTube' })} />; break;
     case 'Live TV': case 'Movies': case 'TV Series': content = <ServerBrowse key={route.page} {...action} kind={kinds[route.page]} selected={route.item} />; break;
     case 'Details': content = route.item && <ServerDetails key={itemKey(route.item.kind, route.item.id)} {...action} item={route.item} />; break;
-    case 'YouTube Player': content = route.youtube && <NativeYouTubePlayer key={route.youtube.id} api={api} video={route.youtube} back={back} changed={retry}
+    case 'YouTube Player': content = route.youtube && <YouTubePlayer key={route.youtube.id} api={api} video={route.youtube} back={back} changed={retry}
       official={() => bridge.openExternal(grant.id,'https://www.youtube.com/watch?v=' + encodeURIComponent(route.youtube!.id))} />; break;
     case 'Player': content = route.item && route.selection && <ServerVideo key={JSON.stringify(route.selection)} playback={playback} selection={route.selection} title={route.item.title} episode={route.episode} back={back}
       backToHome={stack.current.at(-1)?.route.page === 'Home'} />; break;

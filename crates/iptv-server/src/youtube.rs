@@ -15,7 +15,7 @@ const SCOPE: &str = "https://www.googleapis.com/auth/youtube.readonly";
 pub const CATEGORIES: [&str; 8] = ["sponsor","selfpromo","interaction","intro","outro","preview","music_offtopic","filler"];
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 
-struct Settings { id: String, secret: String, redirect: Url, owner: String, key: LessSafeKey, path: PathBuf }
+struct Settings { id: String, secret: String, redirect: Url, owner: String, key: LessSafeKey, path: PathBuf, embed_origin: Option<String> }
 struct Pending { state: String, verifier: String, until: Instant }
 struct Access { token: String, until: Instant }
 #[derive(Default)]
@@ -92,7 +92,20 @@ fn valid_video(id: &str) -> bool { id.len() == 11 && id.bytes().all(|b| b.is_asc
 fn valid_channel(id: &str) -> bool { id.len() == 24 && id.starts_with("UC") && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
 fn same(a: &str, b: &str) -> bool { bool::from(a.as_bytes().ct_eq(b.as_bytes())) }
 
+fn validate_embed_origin(raw: &str, redirect: &Url) -> std::result::Result<String,String> {
+    let url = Url::parse(raw).map_err(|_| "Invalid YouTube embed origin")?;
+    if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty() ||
+        url.password().is_some() || url.path() != "/" || url.query().is_some() || url.fragment().is_some() ||
+        url.origin() == redirect.origin() {
+        return Err("YouTube embed requires a separate HTTPS origin (no path)".into());
+    }
+    Ok(url.origin().ascii_serialization())
+}
 impl Youtube {
+    pub fn browser_embed(&self) -> Option<(String,String)> {
+        let config = self.config.as_ref()?;
+        Some((config.redirect.origin().ascii_serialization(),config.embed_origin.clone()?))
+    }
     pub fn new(database: &FsPath) -> std::result::Result<Self, String> {
         let config = match std::env::var("IPTV_YOUTUBE_CLIENT_ID") {
             Err(std::env::VarError::NotPresent) => None,
@@ -108,7 +121,12 @@ impl Youtube {
                 let secret = env("IPTV_YOUTUBE_CLIENT_SECRET")?;
                 let owner = env("IPTV_YOUTUBE_OWNER_CLIENT")?;
                 if id.is_empty() || secret.is_empty() || !crate::config::valid_id(&owner) { return Err("Invalid YouTube configuration".into()); }
-                Some(Settings { id, secret, redirect, owner, key: key_from_hex(&env("IPTV_YOUTUBE_TOKEN_KEY")?)?,
+                let embed_origin = match std::env::var("IPTV_YOUTUBE_EMBED_ORIGIN") {
+                    Ok(raw) => Some(validate_embed_origin(&raw,&redirect)?),
+                    Err(std::env::VarError::NotPresent) => None,
+                    Err(_) => return Err("Invalid YouTube embed origin".into()),
+                };
+                Some(Settings { id, secret, redirect, owner, embed_origin, key: key_from_hex(&env("IPTV_YOUTUBE_TOKEN_KEY")?)?,
                     path: database.with_extension("youtube.enc") })
             }
         };
@@ -161,7 +179,8 @@ pub async fn status(State(app): State<Shared>, headers: HeaderMap) -> Result<Jso
     let grant = api::auth(&app, &headers).await?;
     let configured = app.youtube.owner(&grant.client).is_ok();
     let connected = configured && app.youtube.account.lock().await.refresh.is_some();
-    Ok(Json(json!({"configured":configured,"connected":connected,"playback":"official_handoff","tv_code":false,"automatic_skip":false})))
+    let embed_origin = app.youtube.owner(&grant.client).ok().and_then(|c| c.embed_origin.as_deref());
+    Ok(Json(json!({"configured":configured,"connected":connected,"playback":"official_handoff","tv_code":false,"automatic_skip":false,"embed_origin":embed_origin})))
 }
 pub async fn connect(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app, &headers).await?;
@@ -590,6 +609,14 @@ mod tests {
         let rows = read_queue(Some(input.to_string()),now);
         assert_eq!(rows.len(),1);
         assert_eq!(rows[0].id,"abcdefghijk");
+    }
+    #[test]
+    fn embed_requires_distinct_https_origin() {
+        let app = Url::parse("https://media.example/api/v1/youtube/callback").unwrap();
+        assert_eq!(validate_embed_origin("https://player.example",&app).unwrap(),"https://player.example");
+        for origin in ["https://media.example","http://player.example","https://player.example/path","https://user@player.example","https://player.example/?x=1"] {
+            assert!(validate_embed_origin(origin,&app).is_err());
+        }
     }
     #[test]
     fn progress_is_opt_in_bounded_and_expiring() {

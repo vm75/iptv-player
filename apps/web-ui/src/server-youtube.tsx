@@ -50,6 +50,8 @@ function useStatus(api: ServerApi) {
 export function YouTubeSettings({ api, bridge, grant }: Props) {
   const status = useStatus(api);
   const native = useNativeYouTube(bridge);
+  const embedded = bridge.platform === 'browser' && !!status.value?.embed_origin;
+  const internal = native || embedded;
   const [prefs, setPrefs] = useState<YouTubePreferences>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -116,7 +118,7 @@ export function YouTubeSettings({ api, bridge, grant }: Props) {
     <div className="setting-block"><div><h3>Subscriptions</h3><p className="muted">Loaded on demand from YouTube. No fake sync count.</p></div>
       <Button disabled={busy || !status.value?.configured} onClick={() => void status.refresh()}>Refresh account</Button></div>
     <div className="setting-block vertical"><h3>Home integration</h3>
-      <label><input type="checkbox" disabled={!native || !status.value?.connected || !prefs || busy} checked={prefs?.include_resume ?? false} onChange={() => {
+      <label><input type="checkbox" disabled={!internal || !status.value?.connected || !prefs || busy} checked={prefs?.include_resume ?? false} onChange={() => {
         if (!prefs) return;
         setBusy(true); setError('');
         void api.setYouTubePreferences({ ...prefs, include_resume: !prefs.include_resume }).then(setPrefs, e => setError(message(e))).finally(() => setBusy(false));
@@ -126,10 +128,10 @@ export function YouTubeSettings({ api, bridge, grant }: Props) {
         setBusy(true); setError('');
         void api.setYouTubePreferences({ ...prefs, include_next: !prefs.include_next }).then(setPrefs, e => setError(message(e))).finally(() => setBusy(false));
       }} /> Include YouTube in Watch Next</label>
-      <p className="muted">{native ? 'Enable Continue Watching to store playback position for this profile on your server (up to 30 days). Turning it off clears saved positions.' : 'Manually added videos appear in Watch Next. Official playback handoff cannot report progress.'}</p>
+      <p className="muted">{internal ? 'Enable Continue Watching to store playback position for this profile on your server (up to 30 days). Turning it off clears saved positions.' : 'Manually added videos appear in Watch Next. Official playback handoff cannot report progress.'}</p>
     </div>
     <div className="setting-block vertical"><h3>SponsorBlock</h3>
-      <p className="muted">{native ? 'Selected categories automatically skip in experimental Android playback. Undo is available. Official playback is unchanged.' : 'Optional community segment metadata. Automatic skipping and undo are unavailable on official YouTube playback.'}</p>
+      <p className="muted">{native ? 'Selected categories automatically skip in experimental Android playback. Undo is available. Official playback is unchanged.' : embedded ? 'Browser playback uses the official player. Install SponsorBlock separately in your browser; these categories apply to experimental Android playback only.' : 'Optional community segment metadata. Automatic skipping and undo are unavailable on official YouTube playback.'}</p>
       {Object.entries(categories).map(([key, label]) => <label key={key}><input type="checkbox" disabled={!prefs || busy} checked={prefs?.categories.includes(key) ?? false} onChange={() => void toggle(key)} /> {label}</label>)}
     </div>
     <p className="footnote">Phone pairing and TV codes are managed in the official YouTube app, not Media Player.</p>
@@ -232,6 +234,9 @@ export function ServerYouTube({ api, bridge, grant, settings, play }: Props & { 
 
 export function VideoDetails({ api, bridge, grant, video, close, queued = false, queueChanged, play }: Props & { video: YouTubeVideo; close: () => void; queued?: boolean; queueChanged?: () => void }) {
   const native = useNativeYouTube(bridge);
+  const status = useStatus(api);
+  const embedded = bridge.platform === 'browser' && !!status.value?.embed_origin;
+  const internal = native || embedded;
   const [segments, setSegments] = useState<YouTubeSegment[]>();
   const [inQueue, setInQueue] = useState(queued);
   const [queueBusy, setQueueBusy] = useState(false);
@@ -250,7 +255,7 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
     finally { setLoading(false); }
   }
   return <Dialog title={video.title} close={close}><p>{video.channel} · YouTube</p>
-    <p className="muted">{native ? 'Experimental internal Android playback is available. Official YouTube is also available as a fallback.' : 'Playback opens the official YouTube app or website. Media Player cannot monitor or control it.'}</p>
+    <p className="muted">{native ? 'Experimental internal Android playback is available. Official YouTube is also available as a fallback.' : embedded ? 'Play in the official embedded YouTube player and optionally save your position.' : 'Playback opens the official YouTube app or website. Media Player cannot monitor or control it.'}</p>
     <div className="setting-block vertical"><h3>SponsorBlock</h3><p className="muted">{native ? 'Selected categories skip during experimental native playback.' : 'Community metadata only; automatic skipping and undo are disabled.'}</p>
       <Button disabled={loading} onClick={() => void lookup()}>Look up community segments</Button>
       {segmentError && <p role="status">{segmentError}</p>}
@@ -264,6 +269,6 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
         setInQueue(!inQueue); setQueueNotice(inQueue ? 'Removed from Watch Next' : 'Added to Media Player Watch Next');
         queueChanged?.();
       }, e => setError(message(e))).finally(() => setQueueBusy(false));
-    }}>{inQueue ? 'Remove from Watch Next' : 'Add to Watch Next'}</Button>{native && play && <Button primary onClick={() => play(video)}>Play internally</Button>}<Button primary={!native} onClick={() => void bridge.openExternal(grant.id, 'https://www.youtube.com/watch?v=' + encodeURIComponent(video.id)).catch(e => setError(message(e)))}>Play on YouTube</Button></footer>
+    }}>{inQueue ? 'Remove from Watch Next' : 'Add to Watch Next'}</Button>{internal && play && <Button primary onClick={() => play(video)}>Play internally</Button>}<Button primary={!internal} onClick={() => void bridge.openExternal(grant.id, 'https://www.youtube.com/watch?v=' + encodeURIComponent(video.id)).catch(e => setError(message(e)))}>Play on YouTube</Button></footer>
   </Dialog>;
 }
