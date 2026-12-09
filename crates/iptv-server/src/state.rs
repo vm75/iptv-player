@@ -52,6 +52,7 @@ pub struct App {
     pub youtube: crate::youtube::Youtube,
     pub login: crate::login::Login,
     pub transfers: HashMap<String, iptv_core::transfers::Transfers>,
+    _transfer_root_lock: Option<std::fs::File>,
     pub store: Store,
     pub reads: Store,
     pub history_reads: Store,
@@ -149,11 +150,20 @@ impl App {
         let portals: HashMap<_,_> = accounts.into_iter().map(|(id, (key, label, config, origins))|
             (id, Arc::new(Portal::new(key, label, config, origins, store.clone())))).collect();
         let mut transfers = HashMap::new();
+        let mut transfer_root_lock = None;
         if let Some(root) = std::env::var_os("IPTV_SERVER_DOWNLOAD_DIR") {
             let root = std::path::PathBuf::from(root);
             if !root.is_absolute() || config.database.as_os_str() == ":memory:" {
                 return Err("Downloads require an absolute media directory and persistent database".into());
             }
+            let mut directory = std::fs::DirBuilder::new();
+            directory.recursive(true);
+            #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; directory.mode(0o700); }
+            directory.create(&root).map_err(|_| "Cannot create server download directory")?;
+            let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+                .open(root.join(".lock")).map_err(|_| "Cannot open server download lock")?;
+            lock.try_lock().map_err(|_| "Download directory is already in use")?;
+            transfer_root_lock = Some(lock);
             for (id, portal) in &portals {
                 let worker = iptv_core::transfers::Transfers::open_scoped(root.clone(), store.clone(),
                     portal.commands.clone(),portal.key.clone(),portal.playback_slot.clone())?;
@@ -162,7 +172,7 @@ impl App {
         }
         let (shutdown, _) = watch::channel(false);
         let sessions = grants.iter().map(|grant| (grant.client.clone(), tokio::sync::Mutex::new(None))).collect();
-        Ok(Arc::new(Self { youtube, login, transfers, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
+        Ok(Arc::new(Self { youtube, login, transfers, _transfer_root_lock: transfer_root_lock, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
     }
 
     /// Deterministic default: the first configured grant on each account.
