@@ -69,6 +69,9 @@ export function ServerApp({ bridge }: { bridge: ServerBridge }) {
   const [label, setLabel] = useState('');
   const [url, setUrl] = useState('');
   const [token, setToken] = useState('');
+  const [client, setClient] = useState('');
+  const [legacyToken, setLegacyToken] = useState(!bridge.login);
+  const [password, setPassword] = useState('');
   const [allowHttpMedia, setAllowHttpMedia] = useState(false);
   useDirectionalFocus();
   const browser = bridge.platform === 'browser';
@@ -90,9 +93,14 @@ export function ServerApp({ bridge }: { bridge: ServerBridge }) {
     setError('');
     setLoading(true);
     try {
-      const next = await bridge.save(label, browser ? location.origin : url, token, allowHttpMedia);
+      const address = browser ? location.origin : url;
+      const next = legacyToken || !bridge.login
+        ? await bridge.save(label, address, token, allowHttpMedia)
+        : await bridge.login(label, address, client.trim(), password, allowHttpMedia);
       setGrants(next);
       setToken('');
+      setPassword('');
+      setClient('');
       setAllowHttpMedia(false);
       const added = next.find(grant => !grants.some(old => old.id === grant.id));
       if (added) choose(added.id);
@@ -116,9 +124,12 @@ export function ServerApp({ bridge }: { bridge: ServerBridge }) {
       <h2>Add connection</h2>
       <label>Connection label<input value={label} required onChange={event => setLabel(event.target.value)} /></label>
       {!browser && <label>Server HTTPS URL<input type="url" value={url} required placeholder="https://iptv.example.net" onChange={event => setUrl(event.target.value)} /></label>}
-      <label>Client token<input type="password" autoComplete="off" value={token} required onChange={event => setToken(event.target.value)} /></label>
+      {bridge.login && <label><input type="checkbox" checked={legacyToken} onChange={event => setLegacyToken(event.target.checked)} />Use legacy client token</label>}
+      {legacyToken || !bridge.login ? <label>Client token<input type="password" autoComplete="off" value={token} required onChange={event => setToken(event.target.value)} /></label> :
+        <><label>Client ID<input autoComplete="username" required value={client} maxLength={64} onChange={event => setClient(event.target.value)} /></label>
+        <label>Password<input type="password" autoComplete="current-password" required value={password} maxLength={256} onChange={event => setPassword(event.target.value)} /></label></>}
       {!browser && <label><input type="checkbox" checked={allowHttpMedia} onChange={event => setAllowHttpMedia(event.target.checked)} />Allow unencrypted provider media and artwork</label>}
-      <Button primary type="submit" disabled={loading || !label.trim() || (!browser && !url.trim()) || !token.trim()}>Connect</Button>
+      <Button primary type="submit" disabled={loading || !label.trim() || (!browser && !url.trim()) || (legacyToken || !bridge.login ? !token.trim() : !client.trim() || !password)}>Connect</Button>
     </form>
   </div>;
 }
