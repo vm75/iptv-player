@@ -745,7 +745,12 @@ async fn details(
             .run(move |db| db.cache_metadata(&a, &k, &id, &payload))
             .await?;
     }
-    Ok([
+    Ok(format_details(&data))
+}
+
+/// Format the same metadata for cached and provider-backed details.
+pub fn format_details(data: &Value) -> String {
+    [
         "name",
         "title",
         "description",
@@ -755,9 +760,9 @@ async fn details(
         "actors",
     ]
     .iter()
-    .filter_map(|key| field(&data, &[*key]).map(|value| format!("{key}: {value}")))
+    .filter_map(|key| field(data, &[*key]).map(|value| format!("{key}: {value}")))
     .collect::<Vec<_>>()
-    .join("\n"))
+    .join("\n")
 }
 
 #[cfg(test)]
