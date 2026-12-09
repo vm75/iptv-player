@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, Captions, ChevronDown, ChevronLeft, Film, Heart, House, Clock, Maximize, Minimize, Pause, Pencil, Play, RotateCcw, RotateCw, Search, Settings, Tv, Volume2, VolumeX, Users } from 'lucide-react';
 import { NativeServerBridge, type SavedGrant } from './server-bridge';
+import { BrowseOrderControls } from './browse-order';
 import { ServerApi, itemKey, type BrowseSort, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type HistoryRow, type ServerEvent } from './server-api';
 import { ServerPlayback } from './server-playback';
 import { captureFocus, focusSection, restoreFocus, useBackLayer, useDirectionalFocus, usePlaybackFocus, useViewState, ViewEntry } from './navigation';
@@ -371,15 +372,6 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
   const [editing, setEditing] = useState(false);
   const [sort, setSort] = useViewState<BrowseSort>('server-sort', 'name');
   const [pinFavorites, setPinFavorites] = useViewState('server-pin-favorites', true);
-  const [sortOpen, setSortOpen] = useState(false);
-  const closeSort = () => setSortOpen(false);
-  useBackLayer(sortOpen, closeSort);
-  const sortLabels: Record<BrowseSort, string> = {
-    name: 'Alphabetical (A–Z)', name_desc: 'Reverse alphabetical (Z–A)', updated: 'Last update (newest first)',
-    channel_number: 'Channel number (ascending)', channel_number_desc: 'Channel number (descending)',
-  };
-  const sortOptions: BrowseSort[] = kind === 'live' ? ['name', 'name_desc', 'channel_number', 'channel_number_desc'] : ['name', 'name_desc', 'updated'];
-  const sortShort: Record<BrowseSort, string> = { name: 'A–Z', name_desc: 'Z–A', updated: 'Last update', channel_number: 'Ch. ↑', channel_number_desc: 'Ch. ↓' };
   const [list, setList] = useViewState('server-list', false);
   const [focused, setFocused] = useState<ServerItem>();
   const [preview, setPreview] = useState(selected);
@@ -434,12 +426,12 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
   const selectedCategory = categories.value?.find(value => value.id === category);
   const change = (id: string) => { setCategory(id); setLimit(100); setText(''); setFocused(undefined); setPreview(undefined); };
   return <><Heading title={title}><Filter label={'Filter ' + title.toLowerCase() + '...'} value={text} change={setText} />
-    <Button disabled={refreshing} onClick={() => void refresh()}>{refreshing ? 'Refreshing…' : category === 'favorites' ? 'Refresh favorites' : category ? 'Refresh category' : 'Refresh categories'}</Button>
+    <div className="browse-actions" role="group" aria-label="Browse actions">
+    <Button disabled={refreshing} aria-label={refreshing ? 'Refreshing…' : category === 'favorites' ? 'Refresh favorites' : category ? 'Refresh category' : 'Refresh categories'} onClick={() => void refresh()}>{refreshing ? 'Refreshing…' : 'Refresh'}</Button>
     <Button onClick={() => setList(!list)}>{list ? 'Grid view' : 'List view'}</Button>
-    <Button onClick={() => setSortOpen(true)} aria-label={'Sort: ' + sortLabels[sort]}>Sort: {sortShort[sort]} <ChevronDown size={16} /></Button>
-    <label className="browse-pin"><input type="checkbox" checked={pinFavorites} disabled={category === 'favorites'} onChange={event => {
-      setPinFavorites(event.target.checked); setLimit(100);
-    }} />Pin favorites</label></Heading>
+    <BrowseOrderControls kind={kind} sort={sort} pinFavorites={pinFavorites} favoritesOnly={category === 'favorites'}
+      changeSort={value => { setSort(value); setLimit(100); }}
+      changePin={value => { setPinFavorites(value); setLimit(100); }} /></div></Heading>
     <div className={kind === 'live' ? 'live-layout' : 'browse-layout'}>
       <aside className="panel categories"><header><h3>Categories</h3><IconButton label="Edit categories" onClick={() => setEditing(true)}><Pencil /></IconButton></header><Button primary={!category} onClick={() => change('')}>All {title}</Button>
         <Button primary={category === 'favorites'} onClick={() => change('favorites')}>Favorites</Button>
@@ -457,12 +449,7 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
       </section>
       {kind === 'live' && <section className="live-preview">{channel ? <ServerVideo key={channel.id} playback={playback} selection={{ kind: 'live', id: channel.id }} title={channel.title}
         live={{ full, exitFullscreen, guide: <GuideView api={api} id={channel.id} revision={revision} retry={retry} /> }} /> : <Empty>Select a channel to play.</Empty>}</section>}
-    </div>{sortOpen && <Dialog title="Sort titles" close={closeSort}>
-      <div className="sort-options">{sortOptions.map(value =>
-        <Button key={value} primary={sort === value} aria-pressed={sort === value} onClick={() => {
-          setSort(value); setLimit(100); closeSort();
-        }}>{sortLabels[value]}</Button>)}</div>
-    </Dialog>}{editing && <CategoryEditor api={api} kind={kind} categories={categories} close={() => setEditing(false)} retry={retry}
+    </div>{editing && <CategoryEditor api={api} kind={kind} categories={categories} close={() => setEditing(false)} retry={retry}
       onHidden={id => { if (category === id) change(''); }} />}</>;
 }
 
