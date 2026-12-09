@@ -174,9 +174,9 @@ Serve authorized files with HTTP Range support, correct MIME, stable IDs and see
 
 ## 9. YouTube and SponsorBlock
 
-The mockup simulates one Google account per server, subscriptions, home integration and per-TV phone pairing. The production service must implement only supported/authorized mechanisms; the simulated workflow does not establish that a public YouTube receiver or TV-code API exists.
+The mockup simulates one Google account per server, subscriptions, home integration and per-TV phone pairing. A5.2 supersedes the server-wide account model: each IPTV profile may independently connect or disconnect one Google/YouTube account using the existing device authorization workflow. The production service must implement only supported/authorized mechanisms; the simulated workflow does not establish that a public YouTube receiver or TV-code API exists.
 
-- Evaluate permitted YouTube Data API authorization (browser-based OAuth with appropriate client type, minimum scopes, encrypted token storage, revocation and quota-aware sync). Separate account authorization from IPTV profile state.
+- Evaluate permitted YouTube Data API authorization (browser-based OAuth with appropriate client type, minimum scopes, encrypted token storage, revocation and quota-aware sync). In A5.2, scope account authorization, credentials and subscription caches to the IPTV profile; keep provider credentials server-side.
 - Validate subscriptions, video metadata, search where authorized, and playback via an official supported player on both platforms. Preserve required player controls, branding, ads and restrictions. Never use a generic stream resolver to extract protected YouTube media or circumvent access controls. If a video cannot play in the embedded player, provide an appropriate official playback handoff and report capability limitations.
 - Investigate supported phone pairing/casting APIs separately. Do not claim compatibility with YouTube's own Link with TV code unless verified and permitted. A first-party app queue paired with an expiring code is a possible distinct fallback, not a substitute falsely labeled as YouTube pairing.
 - Maintain app-local watch progress and Home integration only where permitted and observable; official playback handoff may not expose progress. Respect YouTube API data-retention and deletion rules.
@@ -257,6 +257,7 @@ Implement the following subphases in order, using the shared React UI and platfo
 #### A5.2 — Remaining core features and investigation
 
 - Finish personalization, collections, watch workflows, catch-up where supported, downloads, recordings and applicable Settings.
+- Support one independently managed YouTube connection per IPTV profile, including profiles with no connected account. Scope authorization, subscription feeds, Watch Next, favorites and watched state to the active profile. Profile switching must work on Android TV and browsers without requiring reauthorization; connect/disconnect and background refresh must not affect other profiles. Securely store credentials server-side, enforce profile isolation, and provide a safe migration from the existing shared connection without silently sharing credentials across profiles. Preserve A5.1 external playback and watched-on-launch behavior. Verify with two profiles connected to different Google accounts and a disconnected profile, including restart, switching, disconnect and isolation.
 - Replace manually entered server tokens with password-based login; investigate browser playback, missing artwork and multi-client lease/provider limits.
 - Inventory shared UI and navigation defects as features are exercised; defer broad UI polish.
 
