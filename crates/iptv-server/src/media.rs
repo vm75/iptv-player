@@ -170,6 +170,7 @@ pub async fn favorites(State(app): State<Shared>, headers: HeaderMap, Query(q): 
     let limit = q.limit.unwrap_or(200);
     if !(1..=200).contains(&limit) { return Err(Error::invalid()); }
     let portal = app.portal(&grant);
+    let mut cold_error = None;
     if q.sync || q.force {
         // Movies and Series share the provider's single VOD favorite list.
         let scopes = match kind {
@@ -182,15 +183,23 @@ pub async fn favorites(State(app): State<Shared>, headers: HeaderMap, Query(q): 
             let vod = scope != iptv_providers::stalker::Kind::Live;
             let freshness = app.store.run(move |db| db.portal_favorites_fresh(&account, vod))
                 .await.map_err(|_| Error::internal())?;
-            if q.force || freshness != Some(true) {
-                let result = fetch_portal_favorites(app.clone(), grant.clone(), scope, None, !q.force).await;
-                // Retain the last successful snapshot if the provider is unavailable.
-                if q.force || freshness.is_none() { result?; }
+            if q.force || freshness.is_none() {
+                if let Err(error) = fetch_portal_favorites(app.clone(), grant.clone(), scope, None, !q.force).await {
+                    if q.force { return Err(error); }
+                    cold_error = Some(error);
+                }
+            } else if freshness == Some(false) {
+                // Serve the last good snapshot now and invalidate after refresh.
+                let (app, grant) = (app.clone(), grant.clone());
+                tokio::spawn(async move { let _ = fetch_portal_favorites(app, grant, scope, None, true).await; });
             }
         }
     }
     let rows = app.store.run(move |db| db.server_favorite_entries(grant.profile, q.kind.as_deref(), false, limit, q.offset))
         .await.map_err(|_| Error::internal())?;
+    if rows.is_empty() && q.offset == 0 {
+        if let Some(error) = cold_error { return Err(error); }
+    }
     Ok(Json(json!(rows.into_iter().map(|r| api::entry(r, portal.artwork_base())).collect::<Vec<_>>())))
 }
 
