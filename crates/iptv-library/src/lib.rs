@@ -410,9 +410,9 @@ const UPSERT_MEDIA: &str = "INSERT INTO media(account,kind,id,parent,title,raw,a
     ON CONFLICT(account,kind,id) DO UPDATE SET parent=excluded.parent,title=excluded.title,raw=excluded.raw,added=COALESCE(excluded.added,media.added)";
 
 fn portal_favorite_sql() -> String {
-    format!("EXISTS(SELECT 1 FROM portal_favorites pf WHERE pf.account=m.account AND (
-        (pf.scope='live' AND m.kind='live' AND pf.id=m.id)
-        OR (pf.scope='vod' AND m.kind IN('movie','series') AND pf.id={SERIES_ID})))")
+    format!("m.kind IN ('live','movie','series') AND EXISTS(SELECT 1 FROM portal_favorites pf WHERE pf.account=m.account
+        AND pf.scope=CASE WHEN m.kind='live' THEN 'live' ELSE 'vod' END
+        AND pf.id=CASE WHEN m.kind='live' THEN m.id ELSE {SERIES_ID} END)")
 }
 
 fn uncategorized_portal_favorite_sql() -> String {
