@@ -97,7 +97,7 @@ export function useDirectionalFocus() {
       if (dx < 0 && settingsMain) {
         const panelControls = candidates.filter(element => settingsMain.contains(element));
         if (active === panelControls[0]) {
-          const tab = candidates.find(element => element.matches('.settings-nav [aria-selected="true"]'));
+          const tab = candidates.find(element => element.matches('.settings-nav [aria-pressed="true"]'));
           if (tab) focus(tab);
           event.preventDefault();
           return;
@@ -139,6 +139,26 @@ export function useDirectionalFocus() {
         const actions = candidates.filter(element => detailActions.contains(element));
         const next = actions[actions.indexOf(active) + dx];
         if (next) focus(next);
+        event.preventDefault();
+        return;
+      }
+      const seasonList = active.closest('.season-list');
+      const episodeLayout = active.closest('.episode-layout');
+      if (dx > 0 && seasonList && episodeLayout) {
+        const first = candidates.find(element => episodeLayout.contains(element) && element.matches('.episode-list .row-main'));
+        if (first) focus(first);
+        event.preventDefault();
+        return;
+      }
+      const episodeRow = active.closest('.episode-list .row');
+      if (dx && episodeRow && episodeLayout) {
+        const rowControls = candidates.filter(element => episodeRow.contains(element));
+        const next = rowControls[rowControls.indexOf(active) + dx];
+        if (next) focus(next);
+        else if (dx < 0) {
+          const season = candidates.find(element => episodeLayout.contains(element) && element.matches('.season-list [aria-pressed="true"]'));
+          if (season) focus(season);
+        }
         event.preventDefault();
         return;
       }
