@@ -7,10 +7,11 @@ const directions: Record<string, [number, number]> = {
 };
 const textInputTypes = ['search', 'text', 'password', 'url', 'email', 'number', 'tel'];
 const zone = '[data-focus-zone],.rail,.categories,.channel-list,.episode-list,nav';
+const topControls = 'header,.shelf-heading,.tabs,.detail-hero .actions,.feed-title,.feed-controls,.filter';
 const scrollable = 'main,.rail,.sidebar nav,.channel-list,.phone-queue';
 const surface = () => document.querySelector('dialog[open],.tv-fullscreen') ?? document;
 const focusables = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>(selector)].filter(element =>
-  !element.closest('[inert],details:not([open]) > :not(summary)') &&
+  element.tabIndex >= 0 && !element.closest('[inert],details:not([open]) > :not(summary)') &&
   element.getClientRects().length && getComputedStyle(element).visibility === 'visible');
 const identity = (element: HTMLElement) =>
   element.dataset.focusId || (element.getAttribute('aria-label') || element.getAttribute('href') || element.textContent?.trim());
@@ -69,7 +70,12 @@ export function useDirectionalFocus() {
       }
       const axis = directions[event.key];
       if (!axis) return;
-      if (active instanceof HTMLInputElement && axis[0] && (active.type === 'range' || textInput)) return;
+      if (active instanceof HTMLInputElement && axis[0]) {
+        if (active.type === 'range') return;
+        if (textInput && active.value && (active.selectionStart === null ||
+            active.selectionStart !== active.selectionEnd ||
+            (axis[0] < 0 ? active.selectionStart > 0 : active.selectionStart < active.value.length))) return;
+      }
       if ((!isTv && active instanceof HTMLSelectElement) || active instanceof HTMLTextAreaElement) return;
       const candidates = focusables(surface());
       if (!(active instanceof HTMLElement) || !candidates.includes(active)) {
@@ -103,11 +109,18 @@ export function useDirectionalFocus() {
       }
       const source = active.getBoundingClientRect();
       const currentZone = active.closest(zone);
+      const sourceControls = active.closest(topControls);
       let winner: HTMLElement | undefined;
       let score = Infinity;
       for (const candidate of candidates) {
         if (candidate === active) continue;
+        if (dx && !!candidate.closest(topControls) !== !!sourceControls) continue;
+        const targetZone = candidate.closest(zone);
         const target = candidate.getBoundingClientRect();
+        // Move along a row. Between content columns, allow the closest row
+        // even when one list (e.g. seasons) is shorter than its neighbor.
+        if (dx && (target.bottom <= source.top || target.top >= source.bottom) &&
+            targetZone === currentZone) continue;
         const tx = target.x + target.width / 2 - source.x - source.width / 2;
         const ty = target.y + target.height / 2 - source.y - source.height / 2;
         const ahead = tx * dx + ty * dy;
@@ -116,7 +129,6 @@ export function useDirectionalFocus() {
         const gap = dx
           ? Math.max(0, target.top - source.bottom, source.top - target.bottom)
           : Math.max(0, target.left - source.right, source.left - target.right);
-        const targetZone = candidate.closest(zone);
         if (isTv && targetZone !== currentZone) {
           // Only enter the visible portion of a neighboring horizontal shelf.
           const rail = candidate.closest('.rail');
@@ -131,7 +143,7 @@ export function useDirectionalFocus() {
         }
       }
       if (winner) focus(winner, event.repeat ? 'instant' : 'smooth');
-      if (winner || isTv) event.preventDefault();
+      if (winner || dx || isTv) event.preventDefault();
     }
     window.addEventListener('keydown', navigate);
     return () => window.removeEventListener('keydown', navigate);

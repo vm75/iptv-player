@@ -11,6 +11,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.webkit.JavaScriptReplyProxy
+import okhttp3.Cache
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -42,8 +43,15 @@ internal class TvServer(private val context: Context) {
         .followRedirects(false).followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS).build()
+    private val artworkDisk = Cache(context.cacheDir.resolve("artwork-http"), 64L * 1024 * 1024)
     private val artworkHttp = http.newBuilder().followRedirects(true)
-        .callTimeout(10, TimeUnit.SECONDS).build()
+        .cache(artworkDisk)
+        .addNetworkInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            if (response.isSuccessful && artworkMime(response) in artworkTypes) {
+                response.newBuilder().header("Cache-Control", "private, max-age=604800").removeHeader("Pragma").build()
+            } else response
+        }.callTimeout(10, TimeUnit.SECONDS).build()
     @Volatile private var closed = false
     private data class Lease(val grant: JSONObject, val media: JSONObject)
     private val leases = java.util.concurrent.ConcurrentHashMap<String, Lease>()
@@ -151,7 +159,7 @@ internal class TvServer(private val context: Context) {
                             target.queryParameter("v")?.matches(Regex("[a-zA-Z0-9_-]{11}")) == true)
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target.toString()))
                             .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        val packages = listOf("org.smarttube.stable", "org.smarttube.beta",
+                        val packages = listOf("org.smarttube.stable", "org.smarttube.beta", "app.smarttube.fdroid",
                             "com.teamsmart.videomanager.tv", "com.liskovsoft.smarttubetv.beta",
                             "com.google.android.youtube.tv", "com.google.android.youtube")
                         var launched = false
@@ -313,22 +321,34 @@ internal class TvServer(private val context: Context) {
 
     fun artwork(uri: Uri): WebResourceResponse? = try {
         val grant = grants().getJSONObject(uri.getQueryParameter("grant") ?: "")
-        val url = uri.getQueryParameter("url")?.takeIf { it.length <= 4096 }?.toHttpUrlOrNull()
-        if (url == null || (!url.isHttps && !grant.optBoolean("allowHttpMedia")) ||
-            url.username.isNotEmpty() || url.password.isNotEmpty()) null
-        else artworkHttp.newCall(Request.Builder().url(url).build()).execute().use { response ->
-            val body = response.body ?: return@use null
-            val mime = body.contentType()?.let { "${it.type}/${it.subtype}" }
-            if (!response.isSuccessful || mime !in setOf("image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/bmp")) {
-                return@use null
-            }
-            val source = body.source()
-            if (source.request(2 * 1024 * 1024 + 1L)) return@use null
-            WebResourceResponse(mime, null, 200, "OK", mapOf("Cache-Control" to "private, max-age=600"),
-                ByteArrayInputStream(source.readByteArray()))
+        val channel = uri.getQueryParameter("channel")
+        if (channel != null) {
+            require(channel.isNotEmpty() && channel.length <= 512)
+            val profile = uri.getQueryParameter("profile")
+            if (profile != null) grant.put("profileId", requireNotNull(profile.toLongOrNull()).also { require(it > 0) })
+            val parameters = "kind=live&id=${Uri.encode(channel)}&logo_only=true"
+            http.newCall(request(grant, "/api/v1/artwork?$parameters").build()).execute().use { artworkResponse(it) }
+        } else {
+            val url = uri.getQueryParameter("url")?.takeIf { it.length <= 4096 }?.toHttpUrlOrNull()
+            if (url == null || (!url.isHttps && !grant.optBoolean("allowHttpMedia")) ||
+                url.username.isNotEmpty() || url.password.isNotEmpty()) null
+            else artworkHttp.newCall(Request.Builder().url(url).build()).execute().use { artworkResponse(it) }
         }
     } catch (_: Exception) {
         null
+    }
+
+    private fun artworkResponse(response: Response): WebResourceResponse? {
+        val body = response.body ?: return null
+        val mime = artworkMime(response) ?: return null
+        if (!response.isSuccessful || mime !in artworkTypes) return null
+        val source = body.source()
+        if (source.request(2 * 1024 * 1024 + 1L)) return null
+        return WebResourceResponse(mime, null, 200, "OK", mapOf(
+            "Cache-Control" to "private, max-age=600",
+            "X-Content-Type-Options" to "nosniff",
+            "Content-Security-Policy" to "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+        ), ByteArrayInputStream(source.readByteArray()))
     }
 
     // Queued behind any in-flight creation so a lost renderer cannot strand a lease.
@@ -354,10 +374,14 @@ internal class TvServer(private val context: Context) {
         cachedReads.shutdownNow()
         metadataReads.shutdownNow()
         executor.shutdown()
+        runCatching { artworkDisk.close() }
     }
 
     private companion object {
+        val artworkTypes = setOf("image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/bmp", "image/svg+xml")
+        fun artworkMime(response: Response): String? = response.body?.contentType()?.let { "${it.type}/${it.subtype}" }
+
         val cachedPaths = setOf("/api/v1/health", "/api/v1/portals", "/api/v1/profiles", "/api/v1/categories",
-            "/api/v1/catalog", "/api/v1/search", "/api/v1/history", "/api/v1/watch")
+            "/api/v1/catalog", "/api/v1/catalog/counts", "/api/v1/search", "/api/v1/history", "/api/v1/watch")
     }
 }

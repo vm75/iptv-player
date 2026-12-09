@@ -292,6 +292,7 @@ impl SeriesBrowser {
         let id = serde_json::json!([location.movie, season, entry.id]).to_string();
         Some(Selection {
             entry: Entry {
+                channel_number: None,
                 item: Item {
                     id,
                     kind: "episode".into(),

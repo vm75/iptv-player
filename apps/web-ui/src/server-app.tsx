@@ -7,7 +7,7 @@ import { ServerPlayback } from './server-playback';
 import { captureFocus, focusSection, restoreFocus, useBackLayer, useDirectionalFocus, usePlaybackFocus, useViewState, ViewEntry } from './navigation';
 import { isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
-import { Artwork, ArtworkLoader, Button, Card, Dialog, Empty, Favorite, Filter, Heading, IconButton, Row, Shelf, Tabs, Thumbnail } from './ui';
+import { Artwork, ArtworkLoader, Button, Card, Dialog, Empty, Favorite, Filter, Heading, IconButton, Meter, Row, Shelf, Tabs, Thumbnail } from './ui';
 import { clock, type Media } from './catalog';
 import { ServerYouTube, YouTubeSettings, VideoDetails } from './server-youtube';
 
@@ -17,13 +17,16 @@ type Route = { page: Page; item?: ServerItem; selection?: Selection; episode?: s
 const kinds: Record<string, ServerKind> = { 'Live TV': 'live', Movies: 'movie', 'TV Series': 'series' };
 const names: Record<ServerItem['kind'], Media['kind']> = { live: 'Live TV', movie: 'Movies', series: 'TV Series', episode: 'TV Series' };
 type ArtworkOptions = { detail?: boolean; catalogId?: string | null };
+function logoArtwork(item: ServerItem) {
+  return isTv && item.kind === 'live' && item.logo_available
+    ? '/api/v1/artwork?' + new URLSearchParams({ kind: item.kind, id: item.id, logo_only: 'true' }) : undefined;
+}
 function artwork(grantId: string, item: ServerItem, { detail = false, catalogId }: ArtworkOptions = {}) {
   if (isTv) return item.artwork ? '/artwork?' + new URLSearchParams({ grant: grantId, url: item.artwork }) : undefined;
-  if (item.artwork?.startsWith('https:')) return item.artwork;
   // History uses episode watch IDs. The artwork endpoint takes the visible parent's catalog ID.
-  const id = item.kind === 'episode' ? catalogId : item.artwork && item.id;
+  const id = item.kind === 'episode' ? catalogId : (item.artwork || item.logo_available) && item.id;
   const kind = item.kind === 'episode' ? 'series' : item.kind;
-  return id ? '/api/v1/browser/artwork?' + new URLSearchParams({ kind, id, detail: String(detail) }) : undefined;
+  return id ? '/api/v1/artwork?' + new URLSearchParams({ kind, id, detail: String(detail) }) : undefined;
 }
 const media = (item: ServerItem, grantId: string, options?: ArtworkOptions): Media => ({
   id: itemKey(item.kind, item.id), title: item.title, kind: names[item.kind],
@@ -31,6 +34,7 @@ const media = (item: ServerItem, grantId: string, options?: ArtworkOptions): Med
   meta: item.kind === 'live' ? item.title : item.watched ? 'Watched' : item.position > 0 ? 'Resume at ' + clock(item.position) : '',
   category: '',
   artwork: artwork(grantId, item, options),
+  fallbackArtwork: logoArtwork(item),
 });
 const errorText = (error: unknown) => error instanceof Error ? error.message : 'Server operation failed';
 
@@ -441,6 +445,7 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
     else restoreFocus();
   }, [full]);
   const categories = useLoad('categories-' + kind, revision, () => api.categories(kind));
+  const counts = useLoad('counts-' + kind, revision, () => api.catalogCounts(kind));
   const result = useLoad(JSON.stringify(['catalog', kind, category, limit, sort, pinFavorites]), revision, async () => {
     const rows: ServerItem[] = [];
     for (let offset = 0; offset < limit; offset += 100) {
@@ -465,7 +470,14 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
     catch (e) { notice(errorText(e)); }
     finally { setRefreshing(false); }
   }
-  const selectedCategory = categories.value?.find(value => value.id === category);
+  const live = kind === 'live';
+  const visibleCategories = categories.value?.filter(row => !row.hidden);
+  const selectedCategory = visibleCategories?.find(value => value.id === category);
+  const allLabel = live ? 'All Channels' : 'All ' + title;
+  const categoryLabel = category === 'favorites' ? 'Favorites' : selectedCategory?.name ?? (live ? allLabel : title);
+  const count = counts.value && (category === 'favorites' ? counts.value.favorites
+    : category ? counts.value.categories[category] ?? 0 : counts.value.all);
+  const more = (result.value?.length ?? 0) >= limit && (count === undefined || count > limit);
   const change = (id: string) => { setCategory(id); setLimit(100); setText(''); setFocused(undefined); setPreview(undefined); };
   return <><Heading title={title}><Filter label={'Filter ' + title.toLowerCase() + '...'} value={text} change={setText} />
     <div className="browse-actions" role="group" aria-label="Browse actions">
@@ -474,22 +486,45 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
     <BrowseOrderControls kind={kind} sort={sort} pinFavorites={pinFavorites} favoritesOnly={category === 'favorites'}
       changeSort={value => { setSort(value); setLimit(100); }}
       changePin={value => { setPinFavorites(value); setLimit(100); }} /></div></Heading>
-    <div className={kind === 'live' ? 'live-layout' : 'browse-layout'}>
-      <aside className="panel categories"><header><h3>Categories</h3><IconButton label="Edit categories" onClick={() => setEditing(true)}><Pencil /></IconButton></header><Button primary={!category} onClick={() => change('')}>All {title}</Button>
-        <Button primary={category === 'favorites'} onClick={() => change('favorites')}>Favorites</Button>
-        <Status result={categories} retry={retry} />{categories.value?.filter(row => !row.hidden).map(row => <Button key={row.id} primary={row.id === category} onClick={() => change(row.id)}>{row.name}</Button>)}
+    <div className={live ? 'live-layout' : 'browse-layout'}>
+      <aside className="panel categories">
+        <header><h3>Categories{visibleCategories && ` (${visibleCategories.length})`}</h3>
+          <IconButton label="Edit categories" onClick={() => setEditing(true)}><Pencil /></IconButton></header>
+        <Button primary={!category} aria-label={allLabel} aria-pressed={!category} onClick={() => change('')}>{allLabel}
+          {counts.value && <small>{counts.value.all.toLocaleString()}</small>}</Button>
+        <Button primary={category === 'favorites'} aria-label="Favorites" aria-pressed={category === 'favorites'} onClick={() => change('favorites')}>
+          <Heart size={14} />Favorites{counts.value && <small>{counts.value.favorites.toLocaleString()}</small>}</Button>
+        <Status result={categories} retry={retry} />
+        {counts.error && <Status result={counts} retry={retry} />}
+        {visibleCategories?.map(row => <Button key={row.id} primary={row.id === category} aria-label={row.name}
+          aria-pressed={row.id === category} onClick={() => change(row.id)}>
+          <span>{row.name}</span>{counts.value && <small>{(counts.value.categories[row.id] ?? 0).toLocaleString()}</small>}
+        </Button>)}
       </aside>
-      <section className={kind === 'live' ? 'panel channel-list' : ''}><h3>{category === 'favorites' ? 'Favorites' : selectedCategory?.name ?? title}</h3>
+      <section className={live ? `panel channel-list${list ? ' compact-channels' : ''}` : ''}>
+        <h3>{categoryLabel}{count !== undefined && ` (${count.toLocaleString()})`}</h3>
         <Status result={result} retry={retry} />
         {!items.length && !result.loading && <Empty>{category === 'favorites' ? 'No favorites found' : 'Empty catalog. Refresh categories, select one, then refresh that category.'}</Empty>}
-        {kind === 'live' || list ? items.map(item => <Row key={itemKey(item.kind, item.id)} title={item.title} detail={kind === 'live' ? undefined : media(item, grantId).meta}
+        {live ? items.map(item => {
+          const number = item.channel_number == null ? undefined : String(item.channel_number).padStart(3, '0');
+          const selected = channel?.id === item.id;
+          const mark = item.title.trim().split(/\s+/u).slice(0, 3).map(word => Array.from(word)[0]).join('').toUpperCase();
+          return <div key={item.id} className={`channel-row${selected ? ' selected' : ''}`}>
+            <button aria-label={item.title} aria-description={number && `Channel ${number}`} aria-current={selected || undefined}
+              onFocus={() => setFocused(item)} onClick={event => enterFullscreen(item, event.currentTarget)}>
+              <small className="channel-number" aria-hidden="true">{number ?? '—'}</small>
+              <b className="channel-mark" aria-hidden="true"><Thumbnail src={artwork(grantId, item)} fallback={logoArtwork(item)} /><span>{mark}</span></b>
+              <span>{item.title}</span>
+            </button>
+            <Favorite title={item.title} active={item.favorite} portal={item.portal_favorite} action={() => favorite(item)} />
+          </div>;
+        }) : list ? items.map(item => <Row key={itemKey(item.kind, item.id)} title={item.title} detail={media(item, grantId).meta}
           leading={item.artwork ? <Thumbnail src={artwork(grantId, item)} /> : undefined}
-          onFocus={kind === 'live' ? () => setFocused(item) : undefined}
-          open={event => kind === 'live' ? enterFullscreen(item, event.currentTarget) : open(item)} trailing={<Favorite title={item.title} active={item.favorite} portal={item.portal_favorite} action={() => favorite(item)} />} />)
+          open={() => open(item)} trailing={<Favorite title={item.title} active={item.favorite} portal={item.portal_favorite} action={() => favorite(item)} />} />)
           : <div className="poster-grid">{items.map(item => <ItemCard key={itemKey(item.kind, item.id)} item={item} grantId={grantId} open={() => open(item)} favorite={() => favorite(item)} />)}</div>}
-        {(result.value?.length ?? 0) >= limit && <Button onClick={() => setLimit(value => value + 100)}>Load more</Button>}
+        {more && <Button onClick={() => setLimit(value => value + 100)}>Load more</Button>}
       </section>
-      {kind === 'live' && <section className="live-preview">{channel ? <ServerVideo key={channel.id} playback={playback} selection={{ kind: 'live', id: channel.id }} title={channel.title}
+      {live && <section className="live-preview">{channel ? <ServerVideo key={channel.id} playback={playback} selection={{ kind: 'live', id: channel.id }} title={channel.title}
         live={{ full, exitFullscreen, guide: <GuideView api={api} id={channel.id} revision={revision} retry={retry} /> }} /> : <Empty>Select a channel to play.</Empty>}</section>}
     </div>{editing && <CategoryEditor api={api} kind={kind} categories={categories} close={() => setEditing(false)} retry={retry}
       onHidden={id => { if (category === id) change(''); }} />}</>;
@@ -529,9 +564,24 @@ function CategoryEditor({ api, kind, categories, close, retry, onHidden }: {
 
 function GuideView({ api, id, revision, retry }: { api: ServerApi; id: string; revision: number; retry: () => void }) {
   const result = useLoad('epg-' + id, revision, () => api.epg(id));
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now() / 1000), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const time = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  return <><h3>Program guide</h3><Status result={result} retry={retry} />{result.value?.refresh_failed && <p className="muted">Showing cached guide; refresh failed.</p>}
-    {result.value?.programs.length ? result.value.programs.map((program, i) => <div className="epg-row" key={program.start + ':' + i}><span>{time(program.start)} – {time(program.end)}</span>{program.title}</div>) : !result.loading && <Empty>No guide available</Empty>}</>;
+  const programs = result.value?.programs ?? [];
+  const current = programs.find(program => program.start <= now && now < program.end);
+  const upcoming = programs.filter(program => program.start > now);
+  const range = (program: { start: number; end: number }) => `${time(program.start)} – ${time(program.end)}`;
+  return <><Status result={result} retry={retry} />{result.value?.refresh_failed && <p className="muted">Showing cached guide; refresh failed.</p>}
+    {current && <><p className="muted">{current.title}</p><div className="epg-progress">
+      <span>{range(current)}</span><Meter value={(now - current.start) / (current.end - current.start)} /><span className="accent">Live</span>
+    </div></>}
+    <h3>Upcoming programs</h3>
+    {upcoming.length ? upcoming.map((program, i) => <div className="epg-row" key={program.start + ':' + i}><span>{range(program)}</span>{program.title}</div>)
+      : !result.loading && !result.error && <Empty>{programs.length ? 'No upcoming programs available' : 'No guide available'}</Empty>}</>;
+
 }
 
 function ServerDetails({ api, grantId, revision, retry, play, favorite, back, item, notice }: Actions & { item: ServerItem }) {
@@ -542,9 +592,16 @@ function ServerDetails({ api, grantId, revision, retry, play, favorite, back, it
   const [season, setSeason] = useViewState('server-season', '');
   const [busy, setBusy] = useState(false);
   const current = watch.value ?? item;
-  const seasons = [...new Set(series.value?.episodes.map(episode => episode.season) ?? [])];
-  const currentSeason = seasons.includes(season) ? season : seasons[0];
-  const episodes = series.value?.episodes.filter(episode => episode.season === currentSeason) ?? [];
+  const seasons = new Map<string, NonNullable<typeof series.value>['episodes']>();
+  for (const episode of series.value?.episodes ?? []) {
+    const episodes = seasons.get(episode.season);
+    if (episodes) episodes.push(episode);
+    else seasons.set(episode.season, [episode]);
+  }
+  const currentSeason = seasons.has(season) ? season : seasons.keys().next().value;
+  const episodes = (currentSeason && seasons.get(currentSeason)) || [];
+  const seasonNumber = [...seasons.keys()].findIndex(id => id === currentSeason) + 1;
+  const totals = series.value && `${seasons.size} ${seasons.size === 1 ? 'season' : 'seasons'} · ${series.value.episodes.length} ${series.value.episodes.length === 1 ? 'episode' : 'episodes'}`;
   const next = series.value?.episodes.find(episode => !episode.watched);
   async function refresh() {
     setBusy(true);
@@ -553,10 +610,10 @@ function ServerDetails({ api, grantId, revision, retry, play, favorite, back, it
   const presentation = media({ ...current, artwork: details.value?.artwork ?? current.artwork }, grantId, { detail: !!details.value?.artwork });
   const highlighted = current.favorite || current.portal_favorite;
   return <><Heading title={item.title} back={back} /><section className={'detail-hero ' + (kind === 'movie' ? 'movie-hero' : '')}><Artwork item={presentation} /><div>
-    <h2>{item.title}</h2><p className="muted">{presentation.meta}</p>
+    <h2>{item.title}</h2><p className="muted">{[totals, presentation.meta].filter(Boolean).join(' · ')}</p>
     <div className="actions">{kind === 'movie' ? <Button primary onClick={() => play(current)}><Play fill="currentColor" />{current.position > 0 ? 'Resume' : 'Play'}</Button>
       : <Button primary disabled={!next} onClick={() => next && play(item, { kind: 'series', id: item.id, season: next.season, episode: next.id }, next.title)}><Play fill="currentColor" />Play next episode</Button>}
-      <Button className={highlighted ? 'is-favorite' : ''} aria-pressed={current.favorite} onClick={() => favorite(current)}
+      <Button tabIndex={-1} className={highlighted ? 'is-favorite' : ''} aria-pressed={current.favorite} onClick={() => favorite(current)}
         title={current.portal_favorite ? (current.favorite ? 'Remove from profile favorites (portal favorite)' : 'Add to profile favorites (portal favorite)') : undefined}>
         <Heart fill={highlighted ? 'currentColor' : 'none'} />{current.favorite ? 'Favorited' : current.portal_favorite ? 'Portal favorite' : 'Favorite'}
       </Button>
@@ -564,8 +621,10 @@ function ServerDetails({ api, grantId, revision, retry, play, favorite, back, it
       {kind === 'series' && <Button disabled={busy || series.loading} onClick={() => void refresh()}>{busy || series.loading ? 'Loading episodes…' : 'Refresh episodes'}</Button>}
     </div><Status result={details} retry={retry} /><p className="synopsis" style={{ whiteSpace: 'pre-wrap' }}>{details.value?.details}</p>
   </div></section>{kind === 'series' && <><Status result={series} retry={retry} />
-    <div className="episode-layout"><div className="panel season-list"><h4>Seasons</h4>{seasons.map((id, index) => <Button key={id} primary={id === currentSeason} onClick={() => setSeason(id)}>Season {index + 1}</Button>)}</div>
-      <div className="panel episode-list"><h4>Episodes</h4>{episodes.map(episode => <Row key={episode.id} title={episode.title} detail={episode.watched ? 'Watched' : episode.position > 0 ? 'Resume at ' + clock(episode.position) : undefined}
+    <div className="episode-layout"><div className="panel season-list"><h4>Seasons{series.value && ` (${seasons.size})`}</h4>
+      {[...seasons].map(([id, seasonEpisodes], index) => <Button key={id} primary={id === currentSeason} aria-pressed={id === currentSeason}
+        onClick={() => setSeason(id)}>Season {index + 1}<span>{seasonEpisodes.length} {seasonEpisodes.length === 1 ? 'episode' : 'episodes'}</span></Button>)}</div>
+      <div className="panel episode-list"><h4>{seasonNumber ? `Season ${seasonNumber} · Episodes (${episodes.length})` : 'Episodes'}</h4>{episodes.map(episode => <Row key={episode.id} title={episode.title} detail={episode.watched ? 'Watched' : episode.position > 0 ? 'Resume at ' + clock(episode.position) : undefined}
         open={() => play(item, { kind: 'series', id: item.id, season: episode.season, episode: episode.id }, episode.title)} />)}{!episodes.length && !series.loading && !series.error && <Empty>No episodes returned by the portal.</Empty>}</div>
     </div></>}</>;
 }
@@ -586,8 +645,9 @@ function ServerList({ api, grantId, revision, retry, open, play, favorite, page 
     <Tabs options={kinds} value={type} change={setType} /><Status result={result} retry={retry} />
     <div className="rows">{rows.map(({ item, episode, catalog_id }) => {
       const image = artwork(grantId, item, { catalogId: catalog_id });
+      const fallback = logoArtwork(item);
       return <Row key={itemKey(item.kind, item.id)} title={item.title} detail={media(item, grantId).meta || names[item.kind]}
-        leading={image ? <Thumbnail src={image} /> : undefined}
+        leading={image || fallback ? <Thumbnail src={image} fallback={fallback} /> : undefined}
         open={() => {
           if (item.kind === 'episode' && episode && catalog_id) play(item, { kind: 'series', id: catalog_id, season: episode[1], episode: episode[2] }, item.title);
           else open(item);

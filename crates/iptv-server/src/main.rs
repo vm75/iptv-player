@@ -1,7 +1,9 @@
 mod api;
 mod browser;
+mod artwork;
 mod browser_media;
 mod config;
+mod channel_logos;
 mod portals;
 mod state;
 mod media;
@@ -22,10 +24,12 @@ async fn run() -> Result<(), String> {
     let address = config.listen;
     let browser = config.web_ui.as_deref().map(browser::routes).transpose()?;
     let startup = iptv_core::diagnostics::Span::new("server.startup");
+    let logo_index = config.database.with_extension("channel-logos.json");
     let app = state::App::new(config)?;
     let listener = tokio::net::TcpListener::bind(address).await
         .map_err(|error| format!("Cannot bind listener at {address}: {error}"))?;
     let shutdown = app.shutdown.clone();
+    let logos_task = tokio::spawn(channel_logos::maintain(app.clone(), logo_index));
     let youtube_task = tokio::spawn(youtube::maintain(app.clone()));
     let reaper = tokio::spawn(sessions::reap(app.clone()));
     for grant in app.default_grants() {
@@ -43,6 +47,7 @@ async fn run() -> Result<(), String> {
         }).await;
     app.shutdown.send_replace(true);
     let _ = reaper.await;
+    let _ = logos_task.await;
     let _ = youtube_task.await;
     app.stop().await;
     result.map_err(|_| "HTTP server failed".into())

@@ -20,7 +20,7 @@ test.beforeEach(async ({ page }) => {
     const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: false, favorite,
       artwork: 'https://media.example.test/movie.png' });
     const series = { kind: 'series', id: 's1', title: 'Authorized test series', parent: null, position: 0, watched: false, favorite: false };
-    const channel = { kind: 'live', id: 'l1', title: 'Authorized test channel', parent: null, position: 0, watched: false, favorite: false, portal_favorite: true };
+    const channel = { kind: 'live', id: 'l1', title: 'Authorized test channel', parent: null, position: 0, watched: false, favorite: false, portal_favorite: true, channel_number: 247, logo_available: true };
     const historyEpisode = { item: { ...series, kind: 'episode', title: 'Next test episode', id: 'episode-watch-id' },
       episode: ['show', 'season/1', 'episode/1', null], catalog_id: 's1' };
     w.a3Test = { requests, commands, failYouTube(value: boolean) { ytFail = value; }, connectYouTube() { ytConnected = true; }, useHttp() { mediaScheme = 'http'; }, emit(generation: number, patch: Partial<PlayerState>) {
@@ -84,7 +84,9 @@ test.beforeEach(async ({ page }) => {
         const view = url.searchParams.get('view');
         data = view === 'resume' && !watchedMovie ? [{ item: movie(), episode: null }]
           : view === 'next' && !watchedEpisode ? [historyEpisode]
-          : view === 'live' && localStorage.getItem('test-recent-live') ? [{ item: channel, episode: null }] : [];
+          : view === 'live' && localStorage.getItem('test-recent-live') ? [{ item: channel, episode: null }]
+          : view === 'live' && localStorage.getItem('test-recent-long') ? [{ item: { ...channel,
+            title: 'ExtremelyLongChannelNameWithoutAnyWhitespace', logo_available: false }, episode: null }] : [];
         if (request.profileId === 2) data = [];
         if (view === 'next') { setTimeout(() => reply({ status, data }), 700); return; }
       }
@@ -92,6 +94,7 @@ test.beforeEach(async ({ page }) => {
         if (request.method === 'PUT') { hidden = request.body.hidden; data = { updated: true }; }
         else data = [{ id: 'one', name: 'Test category', hidden }];
       }
+      else if (path === 'catalog/counts') data = { all: hidden ? 0 : 1, favorites: favorite && !hidden ? 1 : 0, categories: hidden ? {} : { one: 1 } };
       else if (path === 'catalog') data = { items: [kind === 'movie' ? movie() : kind === 'series' ? series : channel], limit: 100 };
       else if (path === 'details') data = { details: 'Real API description' };
       else if (path === 'watch') {
@@ -102,7 +105,11 @@ test.beforeEach(async ({ page }) => {
         } else data = kind === 'series' ? series : movie();
       }
       else if (path === 'series') data = { complete: true, episodes: [{ season: 'season/1', id: 'episode/1', title: 'Real episode', position: 0, watched: false }] };
-      else if (path === 'epg') data = { programs: [{ start: 1700000000, end: 1700003600, title: 'Real program' }], refresh_failed: false };
+      else if (path === 'epg') {
+        const now = Math.floor(Date.now() / 1000);
+        data = { programs: [{ start: now - 600, end: now + 1200, title: 'Real program' },
+          { start: now + 1200, end: now + 4800, title: 'Next program' }], refresh_failed: false };
+      }
       else if (path === 'search') data = { items: [movie(), series, channel], limit: 100 };
       else if (path === 'favorites') {
         if (request.method === 'PUT') { favorite = request.body.value; data = { updated: true }; }
@@ -191,6 +198,10 @@ test('server search, series and live guide are not fixture data', async ({ page 
   await expect.poll(async () => (await loads()).length).toBe(2);
   await page.evaluate(generation => (window as any).a3Test.emit(generation, {}), (await loads())[1].generation);
   await expect(page.getByText('Real program')).toBeVisible();
+  await expect(page.getByText('Next program')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'All Channels (1)' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Test category', exact: true }).locator('small')).toHaveText('1');
+  await expect(page.locator('.channel-number')).toHaveText('247');
   const portalFavorite = page.getByRole('button', { name: 'Add Authorized test channel to profile favorites (portal favorite)' });
   await expect(portalFavorite.locator('svg')).toHaveAttribute('fill', 'currentColor');
   await expect(portalFavorite).toHaveAttribute('aria-pressed', 'false');
@@ -332,6 +343,17 @@ test('Home shows ready shelves and long-press marks only the selected title watc
   }
 });
 
+test('a long channel artwork label stays inside its Home card', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-recent-long', '1'));
+  await page.goto('/');
+  const title = 'ExtremelyLongChannelNameWithoutAnyWhitespace';
+  const channel = page.getByRole('region', { name: 'Recently Opened Channels' }).getByRole('button', { name: title });
+  const fallback = channel.locator('.channel-art > span');
+  await expect(fallback).toBeVisible();
+  await expect(fallback).toHaveCSS('text-overflow', 'ellipsis');
+  expect(await fallback.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
+});
+
 test('Back from Home playback returns to the exact card, including fullscreen live TV', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('test-recent-live', '1'));
   await page.goto('/');
@@ -411,6 +433,38 @@ test('Movies and TV Series favorites request only the requested kind and refresh
   await page.getByRole('link', { name: 'TV Series', exact: true }).click();
   await page.locator('.categories').getByRole('button', { name: 'Favorites', exact: true }).click();
   await expect.poll(() => requested('series')).toBe(true);
+});
+
+test('series navigation separates actions from seasons and episodes', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'TV Series', exact: true }).click();
+  const edit = page.getByRole('button', { name: 'Edit categories' });
+  const firstCategory = page.locator('.categories > button').first();
+  await firstCategory.focus();
+  await page.keyboard.press('ArrowUp');
+  await expect(edit).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.heading :focus')).toHaveCount(1);
+  await edit.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(firstCategory).toBeFocused();
+  await page.getByRole('button', { name: 'Authorized test series', exact: true }).click();
+  const play = page.getByRole('button', { name: 'Play next episode' });
+  const refresh = page.getByRole('button', { name: 'Refresh episodes' });
+  const season = page.getByRole('button', { name: 'Season 1 1 episode', exact: true });
+  const episode = page.getByRole('button', { name: 'Real episode' });
+  await play.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(refresh).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(refresh).toBeFocused();
+  await season.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(episode).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(episode).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(season).toBeFocused();
 });
 
 test('catalog sort and pinning are remote-friendly and scoped to server queries', async ({ page }) => {

@@ -114,7 +114,7 @@ export function Details({ item }: { item: Media }) {
     <Artwork item={item} /><div><h2>{item.title}</h2><p className="muted">{item.id === 'oppenheimer' ? '2023 · 3h 0m · Drama, History' : item.id === 'stranger' ? '2016 · 4 Seasons · Sci-Fi, Drama' : `${item.meta} · ${item.category}`}</p>
       <div className="actions">
         <Button primary data-focus-id="details-play" onClick={() => start(item, !isMovie && item.id === 'stranger' ? 'S3 E2 · The Mall Rats' : undefined)}><Play fill="currentColor" />{item.id === 'stranger' ? 'Resume S3 E2' : profile.progress[item.id] > 0 && profile.progress[item.id] < 1 ? 'Resume' : 'Play'}</Button>
-        <Button onClick={() => favorite(item.id)} aria-pressed={active}><Heart fill={active ? 'currentColor' : 'none'} />{active ? 'Favorited' : 'Favorite'}</Button>
+        <Button tabIndex={-1} onClick={() => favorite(item.id)} aria-pressed={active}><Heart fill={active ? 'currentColor' : 'none'} />{active ? 'Favorited' : 'Favorite'}</Button>
         <Button onClick={() => download(item)}><ArrowDown />Download {isMovie ? 'movie' : 'series'}</Button>
         <Button aria-label="More title actions" aria-expanded={more} onClick={() => setMore(!more)}><MoreHorizontal /></Button>
         {more && <Button onClick={() => go('downloads')}>Open downloads</Button>}

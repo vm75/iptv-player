@@ -8,11 +8,13 @@ use std::{
 use tokio::sync::Mutex;
 
 const MAX_IMAGE: usize = 8 * 1024 * 1024;
+const DOWNLOAD_LANES: usize = 16;
 #[derive(Clone)]
 pub struct ArtworkCache {
     root: PathBuf,
     client: reqwest::Client,
-    gate: Arc<Mutex<()>>,
+    downloads: Arc<[Mutex<()>; DOWNLOAD_LANES]>,
+    commit: Arc<Mutex<()>>,
     budget: u64,
 }
 impl ArtworkCache {
@@ -22,12 +24,17 @@ impl ArtworkCache {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| "Artwork client unavailable")?;
-        Ok(Self {
+        Ok(Self::with_client(root, budget, client))
+    }
+
+    pub fn with_client(root: impl AsRef<Path>, budget: u64, client: reqwest::Client) -> Self {
+        Self {
             root: root.as_ref().to_owned(),
             client,
-            gate: Arc::new(Mutex::new(())),
+            downloads: Arc::new(std::array::from_fn(|_| Mutex::new(()))),
+            commit: Arc::new(Mutex::new(())),
             budget,
-        })
+        }
     }
     pub async fn get(&self, url: &str) -> Result<PathBuf, String> {
         let parsed = reqwest::Url::parse(url).map_err(|_| "Invalid artwork URL")?;
@@ -37,7 +44,8 @@ impl ArtworkCache {
         {
             return Err("Unsupported artwork URL".into());
         }
-        let key = format!("{:x}", Sha256::digest(url.as_bytes()));
+        let hash = Sha256::digest(url.as_bytes());
+        let key = format!("{hash:x}");
         let path = self.root.join(&key);
         let missing = self.root.join(format!("{key}.missing"));
         let fresh = |p: &Path, ttl: Duration| {
@@ -51,7 +59,9 @@ impl ArtworkCache {
         if fresh(&path, Duration::from_secs(7 * 86400)) {
             return Ok(path);
         }
-        let _guard = self.gate.lock().await;
+        let _download = self.downloads[hash[0] as usize % DOWNLOAD_LANES]
+            .lock()
+            .await;
         std::fs::create_dir_all(&self.root).map_err(|_| "Artwork directory unavailable")?;
         // A concurrent request may have filled this entry while we waited.
         if fresh(&path, Duration::from_secs(7 * 86400)) {
@@ -63,6 +73,7 @@ impl ArtworkCache {
         let mut response = self
             .client
             .get(parsed)
+            .timeout(Duration::from_secs(20))
             .send()
             .await
             .map_err(|_| "Artwork request failed")?;
@@ -77,9 +88,16 @@ impl ArtworkCache {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        if !["image/jpeg", "image/png", "image/webp", "image/gif"]
-            .iter()
-            .any(|m| mime.split(';').next() == Some(*m))
+        if ![
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "image/gif",
+            "image/svg+xml",
+            "image/avif",
+        ]
+        .iter()
+        .any(|m| mime.split(';').next() == Some(*m))
         {
             return Err("Unsupported artwork format".into());
         }
@@ -98,9 +116,13 @@ impl ArtworkCache {
         if bytes.is_empty() {
             return Err("Empty artwork".into());
         }
-        let tmp = self.root.join(format!("{key}.tmp"));
-        std::fs::write(&tmp, &bytes).map_err(|_| "Artwork write failed")?;
-        std::fs::rename(&tmp, &path).map_err(|_| "Artwork commit failed")?;
+        let _commit = self.commit.lock().await;
+        let tmp = self.root.join(format!("{key}.{}.tmp", std::process::id()));
+        let written = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(tmp);
+            return Err("Artwork commit failed".into());
+        }
         let _ = std::fs::remove_file(missing);
         self.trim(&path);
         Ok(path)
@@ -208,12 +230,18 @@ mod cache_tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         let url = "https://example.invalid/logo.png";
-        let expected = root.join(format!("{:x}", Sha256::digest(url.as_bytes())));
+        let hash = Sha256::digest(url.as_bytes());
+        let expected = root.join(format!("{hash:x}"));
         std::fs::write(&expected, b"cached").unwrap();
         let cache = ArtworkCache::new(&root, 1024).unwrap();
-        let _download = cache.gate.lock().await;
+        let _download = cache.downloads[hash[0] as usize % DOWNLOAD_LANES]
+            .lock()
+            .await;
         let hit = tokio::time::timeout(Duration::from_secs(1), cache.get(url)).await;
-        assert_eq!(hit.expect("cache hit queued behind a download").unwrap(), expected);
+        assert_eq!(
+            hit.expect("cache hit queued behind a download").unwrap(),
+            expected
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 }

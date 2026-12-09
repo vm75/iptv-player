@@ -69,6 +69,14 @@ export class NativeServerBridge implements ServerBridge {
   }
   transport(grantId: string, profileId?: number): Transport {
     return {
+      async artwork(path, signal) {
+        const id = new URL(path, location.origin).searchParams.get('id') ?? '';
+        const query = new URLSearchParams({ grant: grantId, channel: id });
+        if (profileId !== undefined) query.set('profile', String(profileId));
+        const response = await fetch('/artwork?' + query, { signal });
+        if (!response.ok) throw new Error('Artwork unavailable');
+        return response.blob();
+      },
       request: (method: Method, path: string, body?: object, idempotencyKey?: string) =>
         this.call({ type: 'request', grantId, profileId, method, path, body, idempotencyKey }),
     };

@@ -121,7 +121,6 @@ export function ServerYouTube({ api, bridge, grant, settings, revision }: Props 
   const connected = status.value?.connected === true;
   const [channel, setChannel] = useState<YouTubeChannel>();
   const [filter, setFilter] = useState('');
-  const [channelFilter, setChannelFilter] = useState('');
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [oldest, setOldest] = useState(false);
@@ -143,9 +142,8 @@ export function ServerYouTube({ api, bridge, grant, settings, revision }: Props 
         <p>{status.value.configured ? 'Sign in with one Google account to load your subscriptions.' : 'YouTube must be configured on the server.'}</p>
         <Button primary onClick={settings}>YouTube Settings</Button></section> :
       <div className="youtube-layout"><aside className="panel subscriptions"><h3>Subscriptions ({subs.items.length}{subs.next ? '+' : ''})</h3>
-        <Filter label="Filter channels..." value={channelFilter} change={setChannelFilter} />
         <Button primary={!channel} onClick={() => setChannel(undefined)}><span className="monogram"><ListVideo /></span><strong>All subscriptions</strong></Button>
-        {subs.items.filter(c => matches(c.title, channelFilter)).sort((a,b) => Number(!!b.favorite)-Number(!!a.favorite)).map(c => <div key={c.id} className="youtube-channel-row"><Button primary={channel?.id === c.id} onClick={() => setChannel(c)}><strong>{c.title}</strong></Button><Button aria-label={(c.favorite ? 'Remove favorite ' : 'Favorite ') + c.title} onClick={() => void api.setYouTubeFavorite(c.id,!c.favorite).then(() => subs.fetchPage(), e => setActionError(message(e)))}><Heart fill={c.favorite ? 'currentColor' : 'none'} /></Button></div>)}
+        {[...subs.items].sort((a,b) => Number(!!b.favorite)-Number(!!a.favorite)).map(c => <div key={c.id} className="youtube-channel-row"><Button primary={channel?.id === c.id} onClick={() => setChannel(c)}><strong>{c.title}</strong></Button><Button tabIndex={-1} aria-label={(c.favorite ? 'Remove favorite ' : 'Favorite ') + c.title} onClick={() => void api.setYouTubeFavorite(c.id,!c.favorite).then(() => subs.fetchPage(), e => setActionError(message(e)))}><Heart fill={c.favorite ? 'currentColor' : 'none'} /></Button></div>)}
         {subs.loading && <p role="status">Loading subscriptions…</p>}{subs.error && <p role="alert">{subs.error}</p>}
         {subs.next && <Button disabled={subs.loading} onClick={() => void subs.fetchPage(true)}>More channels</Button>}
         {subs.error && <Button onClick={() => void subs.fetchPage()}>Retry subscriptions</Button>}

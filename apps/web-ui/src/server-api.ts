@@ -5,9 +5,12 @@ export type ServerItem = {
   id: string; kind: ServerKind | 'episode'; parent: string | null; title: string;
   added: number | string | null; favorite: boolean; watched: boolean; position: number;
   artwork?: string | null;
+  logo_available?: boolean;
+  channel_number?: number | null;
   portal_favorite?: boolean;
 };
 export type ServerCategory = { id: string; name: string; hidden: boolean };
+export type CatalogCounts = { all: number; favorites: number; categories: Record<string, number> };
 export type Portal = { id: string; label: string };
 export type ServerProfile = { id: number; name: string; account: string; client: string; default?: boolean };
 export type Connection = { connected: boolean | null; busy?: boolean };
@@ -41,7 +44,7 @@ const endpoint = (path: string, query?: Record<string, string | number | boolean
 
 export const itemKey = (kind: ServerItem['kind'], id: string) => kind + ':' + encodeURIComponent(id);
 
-const cacheable = new Set(['categories', 'catalog', 'search', 'details', 'epg', 'series', 'favorites', 'history', 'watch']);
+const cacheable = new Set(['categories', 'counts', 'catalog', 'search', 'details', 'epg', 'series', 'favorites', 'history', 'watch']);
 const endpointName = (path: string) => path.split('?')[0].split('/').pop() ?? '';
 
 export class ServerApi {
@@ -49,10 +52,10 @@ export class ServerApi {
   private readonly reads = new Map<string, { expires: number; promise: Promise<unknown> }>();
 
   invalidate(topic = 'resync') {
-    const affected = topic === 'favorites' ? ['favorites', 'catalog', 'search', 'watch', 'history']
+    const affected = topic === 'favorites' ? ['counts', 'favorites', 'catalog', 'search', 'watch', 'history']
       : topic === 'watch' ? ['history', 'watch', 'series', 'catalog', 'search', 'favorites']
       : topic === 'series' ? ['series', 'history', 'catalog', 'watch', 'search']
-      : topic === 'catalog' ? ['categories', 'catalog', 'search', 'favorites', 'history', 'watch', 'series']
+      : topic === 'catalog' ? ['categories', 'counts', 'catalog', 'search', 'favorites', 'history', 'watch', 'series']
       : [...cacheable];
     for (const path of this.reads.keys()) if (affected.includes(endpointName(path))) this.reads.delete(path);
   }
@@ -110,6 +113,7 @@ export class ServerApi {
     return this.call<Connection>(connect ? 'POST' : 'GET', endpoint('portals/' + encodeURIComponent(id) + '/connection'), connect ? {} : undefined);
   }
   categories(kind: ServerKind) { return this.call<ServerCategory[]>('GET', endpoint('categories', { kind })); }
+  catalogCounts(kind: ServerKind) { return this.call<CatalogCounts>('GET', endpoint('catalog/counts', { kind })); }
   syncCatalog() { return this.call<{ scheduled: boolean }>('POST', endpoint('catalog/sync'), {}); }
   categoryVisibility(kind: ServerKind, id: string, hidden: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('categories'), { kind, id, hidden });

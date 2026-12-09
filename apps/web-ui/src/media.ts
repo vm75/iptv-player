@@ -9,6 +9,7 @@ export interface Media {
   category: string;
   seconds?: number;
   artwork?: string;
+  fallbackArtwork?: string;
   logo?: string;
   catchup?: boolean;
 }

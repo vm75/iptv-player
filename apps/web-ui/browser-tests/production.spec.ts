@@ -60,7 +60,13 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
   await page.getByRole('button', { name: /^Sort:/ }).click();
   await page.getByRole('button', { name: 'Last update (newest first)' }).click();
   await page.getByRole('checkbox', { name: 'Pin favorites' }).uncheck();
+  const pin = page.getByRole('checkbox', { name: 'Pin favorites' });
+  await pin.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(pin).toBeFocused();
   await movie.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(movie).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Movie', exact: true }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Play', exact: true }).click();
@@ -104,6 +110,9 @@ test('live preview expands and returns to the focused row with the same lease', 
   await page.getByRole('link', { name: 'Live TV' }).click();
   const channel = page.locator('.channel-list').getByRole('button', { name: 'News', exact: true });
   await expect(channel).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'All Channels (1)' })).toBeVisible();
+  await expect(channel.locator('.channel-number')).toHaveText('012');
+  await expect(channel.locator('img')).toHaveClass(/is-loaded/);
   const video = page.locator('video');
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0);
   if (process.env.IPTV_BROWSER_TEST_FORMAT !== 'webm') expect(segment).toBeTruthy();
@@ -150,6 +159,8 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   await context.route('https://www.youtube.com/**', route => route.fulfill({ body: 'YouTube destination' }));
   await signIn(page);
   await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  await expect(page.locator('.subscriptions')).toBeVisible();
+  await expect(page.locator('.subscriptions input')).toHaveCount(0);
   await page.getByRole('button', { name: /Browser YouTube upload/ }).first().click();
   const popup = page.waitForEvent('popup');
   await page.getByRole('button', { name: 'Play on YouTube' }).click();
