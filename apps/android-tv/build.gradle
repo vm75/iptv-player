@@ -3,3 +3,22 @@ plugins {
     id 'com.android.library' version '8.13.2' apply false
     id 'org.jetbrains.kotlin.android' version '2.2.21' apply false
 }
+
+// Upstream MediaServiceCore uses kotlinVersion (1.8.10) for coroutines-android,
+// which is not a published coroutines release. SmartTube normally corrects
+// coroutine versions globally to kotlinxVersion (1.7.3). Keep this compatibility
+// rule scoped to the opt-in engine, including already-prepared source trees.
+if (providers.gradleProperty('smartTubeEngineDir').isPresent()) {
+    subprojects {
+        configurations.configureEach {
+            resolutionStrategy.eachDependency { details ->
+                if (details.requested.group == 'org.jetbrains.kotlinx' &&
+                    details.requested.name == 'kotlinx-coroutines-android' &&
+                    details.requested.version == '1.8.10') {
+                    details.useVersion('1.7.3')
+                    details.because('Match pinned SmartTube SharedModules kotlinxVersion')
+                }
+            }
+        }
+    }
+}
