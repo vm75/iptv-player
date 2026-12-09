@@ -185,6 +185,11 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
                     "get_profile" => json!({"token":"profile-token"}),
                     "get_categories" => json!([{"id":"4","title":"Movies"},{"id":"5","title":"Series"}]),
                     "get_genres" => json!([{"id":"6","title":"Live"}]),
+                    "get_ordered_list" if query.get("fav").is_some_and(|v| v == "1") =>
+                        json!({"total_items":2,"max_page_items":2,"data":[
+                            {"id":"71","movie_id":"700","name":"Portal movie favorite","fav":1,"category_id":"4"},
+                            {"id":"93","movie_id":"900","name":"Portal series favorite","is_series":1,"fav":1,"category_id":"5"}
+                        ]}),
                     "get_ordered_list" if query.get("movie_id").is_some_and(|id| id == "9") && query.get("season_id").is_some_and(|id| id == "0") =>
                         json!({"total_items":1,"max_page_items":1,"data":[{"id":"91","season_id":"91","name":"Season 1","is_season":true}]}),
                     "get_ordered_list" if query.get("movie_id").is_some_and(|id| id == "9") && query.get("season_id").is_some_and(|id| id == "91") =>
@@ -291,6 +296,17 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert_eq!(trace.lock().unwrap().len(), count + 2, "cached series must not contact the provider");
     assert_eq!(request(&router, "POST", "/api/v1/series", Some(A), Some(json!({"id":"9"}))).await.1["count"], 1);
     assert_eq!(trace.lock().unwrap().len(), count + 4, "manual refresh still contacts the provider");
+    let before = trace.lock().unwrap().len();
+    let (status, movies) = request(&router, "GET", "/api/v1/favorites?kind=movie&sync=true", Some(A), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(movies.as_array().unwrap().iter().any(|r| r["id"]=="71" && r["portal_favorite"]==true));
+    assert!(movies.as_array().unwrap().iter().all(|r| r["kind"]=="movie"));
+    let (status, shows) = request(&router, "GET", "/api/v1/favorites?kind=series&sync=true", Some(B), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(shows[0]["id"], "93");
+    assert_eq!(shows[0]["portal_favorite"], true);
+    assert_eq!(trace.lock().unwrap().len(), before + 1, "movie and series share one VOD refresh");
+    assert_eq!(request(&router, "GET", "/api/v1/favorites?kind=series", Some(C), None).await.1, json!([]));
     app.stop().await;
     server.abort();
 }
