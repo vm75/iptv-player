@@ -392,6 +392,12 @@ impl Worker {
             if let Some(account) = current.account {
                 if self.scope.as_ref().is_some_and(|scope| scope != &account) { return; }
                 let _permit = if let Some(permit) = &self.permit {
+                    // Never interrupt a Play request just to poll an empty queue.
+                    let scope = account.clone();
+                    if !self.store.run(move |db| db.has_queued_transfer(&scope,live)).await.unwrap_or(false) {
+                        tokio::time::sleep(POLL).await;
+                        continue;
+                    }
                     match permit.clone().try_acquire_owned() {
                         Ok(permit) => Some(permit),
                         Err(_) => { tokio::time::sleep(POLL).await; continue; }
