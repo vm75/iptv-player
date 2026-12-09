@@ -136,7 +136,7 @@ internal class TvServer(context: Context) {
         val cachedRead = command.optString("type") == "request" && command.optString("method") == "GET" &&
             command.optString("path").substringBefore('?') in cachedPaths
         val metadataRead = command.optString("type") == "request" && command.optString("method") == "GET" &&
-            command.optString("path").substringBefore('?') in setOf("/api/v1/details", "/api/v1/epg", "/api/v1/series")
+            command.optString("path").substringBefore('?') in setOf("/api/v1/details", "/api/v1/epg", "/api/v1/series", "/api/v1/favorites")
         (if (cachedRead) cachedReads else if (metadataRead) metadataReads else executor).execute {
             try {
                 val value: Any = when (command.getString("type")) {
@@ -331,6 +331,6 @@ internal class TvServer(context: Context) {
 
     private companion object {
         val cachedPaths = setOf("/api/v1/health", "/api/v1/portals", "/api/v1/profiles", "/api/v1/categories",
-            "/api/v1/catalog", "/api/v1/search", "/api/v1/history", "/api/v1/watch", "/api/v1/favorites")
+            "/api/v1/catalog", "/api/v1/search", "/api/v1/history", "/api/v1/watch")
     }
 }
