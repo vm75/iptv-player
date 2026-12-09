@@ -10,6 +10,7 @@ mod media;
 mod sessions;
 mod youtube;
 mod login;
+mod transfers;
 
 #[tokio::main]
 async fn main() {
@@ -42,6 +43,7 @@ async fn run() -> Result<(), String> {
     let youtube_task = tokio::spawn(youtube::maintain(app.clone()));
     let reaper = tokio::spawn(sessions::reap(app.clone()));
     for grant in app.default_grants() {
+        if app.transfers.contains_key(&grant.account) { tokio::spawn(transfers::maintain(app.clone(),grant.clone())); }
         tokio::spawn(api::maintain_catalog(app.clone(), grant.clone()));
         tokio::spawn(media::maintain_favorites(app.clone(), grant));
     }
