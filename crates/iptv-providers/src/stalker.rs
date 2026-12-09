@@ -152,6 +152,36 @@ pub struct Playback {
     pub series: String,
     pub media_user_agent: String,
 }
+#[derive(Clone, Debug)]
+pub struct ArchiveProgram {
+    pub id: String,
+    pub title: String,
+    pub start: i64,
+    pub end: i64,
+}
+
+pub fn archive_enabled(row: &Value) -> bool {
+    ["archive", "enable_tv_archive", "tv_archive", "has_archive"].iter().any(|key| enabled(&row[*key]))
+        || field(row, &["tv_archive_duration"]).and_then(|s| s.parse::<u64>().ok()).is_some_and(|n| n > 0)
+}
+
+fn archive_program(row: &Value, channel: &str, now: i64) -> Option<ArchiveProgram> {
+    if !enabled(&row["mark_archive"]) || field(row, &["ch_id", "channel_id"]).is_some_and(|id| id != channel) { return None; }
+    let id = field(row, &["id"])?;
+    if !numeric_id(&id) || id.len() > 32 { return None; }
+    let start = field(row, &["start_timestamp", "start_ts"])?.parse::<i64>().ok()?;
+    let end = field(row, &["stop_timestamp", "end_timestamp"])?.parse::<i64>().ok()?;
+    if start < 0 || end <= start || end > now { return None; }
+    Some(ArchiveProgram { id, title: field(row, &["name","title"])?, start, end })
+}
+
+fn valid_archive_date(date: &str) -> bool {
+    let b = date.as_bytes();
+    b.len() == 10 && b.iter().enumerate().all(|(i,c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
+        && date[5..7].parse::<u8>().is_ok_and(|n| (1..=12).contains(&n))
+        && date[8..10].parse::<u8>().is_ok_and(|n| (1..=31).contains(&n))
+}
+
 pub struct SeriesEntry {
     pub id: String,
     pub title: String,
@@ -758,6 +788,43 @@ impl Stalker {
         }
         Ok(link)
     }
+    /// Read only provider-marked, completed archive entries for one channel/day.
+    pub async fn archive_programs(&mut self, channel: &str, date: &str) -> Result<Vec<ArchiveProgram>> {
+        if !numeric_id(channel) || !valid_archive_date(date) { return Err(Error::Response("archive selection")); }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+        let mut programs = Vec::new();
+        let mut seen = HashSet::new();
+        let mut p = 1;
+        loop {
+            let data = page(self.request("epg","get_simple_data_table",vec![
+                ("ch_id",channel.into()),("date",date.into()),("p",p.to_string())
+            ]).await?)?;
+            if data.total_pages() > 200 { return Err(Error::Response("archive page limit")); }
+            for row in &data.rows {
+                if let Some(program) = archive_program(row,channel,now) {
+                    if seen.insert(program.id.clone()) { programs.push(program); }
+                }
+            }
+            if p >= data.total_pages() { break; }
+            p += 1;
+        }
+        programs.sort_by_key(|program| program.start);
+        Ok(programs)
+    }
+
+    pub async fn resolve_archive(&mut self, channel: &str, date: &str, program: &str) -> Result<Playback> {
+        // Revalidate the provider's archive flag and channel membership; never accept a client URL.
+        if !self.archive_programs(channel,date).await?.iter().any(|row| row.id == program) {
+            return Err(Error::Response("archive program unavailable"));
+        }
+        let mut link = playback(self.request("tv_archive","create_link",vec![
+            ("cmd",format!("auto /media/{program}.mpg")),("series",String::new()),
+            ("forced_storage","undefined".into()),("disable_ad","0".into())
+        ]).await?,None)?;
+        if let Some(agent) = &self.config.options.media_user_agent { link.media_user_agent.clone_from(agent); }
+        Ok(link)
+    }
+
     pub async fn resolve_channel(&mut self, id: &str, cmd: &str) -> Result<Playback> {
         let link = self.create_link(Kind::Live,cmd,"").await?;
         if matches!(&self.config.device,Device::Mag520{..}) { let _ = self.request("itv","set_last_id",vec![("id",id.into())]).await; }
