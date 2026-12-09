@@ -327,6 +327,8 @@ async fn sync(State(app): State<Shared>, headers: HeaderMap) -> Result<impl Into
 
 pub async fn maintain_catalog(app: Shared, grant: Grant) {
     let mut shutdown = app.shutdown.subscribe();
+    // Give explicit startup callers priority; cached reads are available immediately.
+    tokio::select! { _=shutdown.changed()=>return, _=tokio::time::sleep(std::time::Duration::from_secs(5))=>{} }
     loop {
         if *shutdown.borrow() { break; }
         start_catalog_sync(app.clone(), grant.clone());
