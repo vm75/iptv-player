@@ -46,21 +46,31 @@ test('browse, hide categories, search, favorite and switch profile', async ({ pa
 });
 
 test('live guide, replay and media watch progress survive reload', async ({ page }) => {
+  const slider = page.getByRole('slider');
+  async function seekAndWaitForCheckpoint(key: string, position: number) {
+    const duration = Number(await slider.getAttribute('max'));
+    await slider.fill(String(position));
+    await expect.poll(() => page.evaluate(({ key, duration }) => {
+      const state = JSON.parse(localStorage.getItem('iptv-desktop-prototype-v1')!);
+      return Math.round(state.profiles[state.active].progress[key] * duration);
+    }, { key, duration })).toBe(position);
+  }
+
   await page.goto('/#live/sky');
   await page.getByRole('button', { name: 'Catch-up', exact: true }).click();
   await page.getByRole('button', { name: 'Sun 6' }).click();
   await page.getByRole('button', { name: /Classic Match/ }).click();
   await expect(page.getByText(/CATCH-UP.*Sun 6/)).toBeVisible();
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
-  await page.getByRole('slider').fill('1234');
+  await seekAndWaitForCheckpoint('catch-sky-3-4', 1234);
   await page.reload();
-  await expect(page.getByRole('slider')).toHaveValue('1234');
+  await expect(slider).toHaveValue('1234');
   await page.getByRole('button', { name: 'Go live', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Live TV', exact: true })).toBeVisible();
   await page.goto('/#series/stranger');
   await page.getByRole('button', { name: 'Resume S3 E2' }).click();
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
-  await page.getByRole('slider').fill('2100');
+  await seekAndWaitForCheckpoint('stranger', 2100);
   await page.keyboard.press('Escape');
   await page.getByRole('link', { name: 'Watch History' }).click();
   await expect(page.getByText(/S3 E2 · 70%/)).toBeVisible();
