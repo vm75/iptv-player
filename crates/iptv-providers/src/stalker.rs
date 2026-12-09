@@ -328,7 +328,7 @@ fn playback(v: Value, legacy_base: Option<&Url>) -> Result<Playback> {
         if let Some(command) = v[field].as_str() {
             let s = command.trim();
             let s = s.split_once(char::is_whitespace)
-                .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("ffmpeg") || prefix.eq_ignore_ascii_case("ffrt"))
+                .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("ffmpeg") || prefix.eq_ignore_ascii_case("ffrt") || prefix.eq_ignore_ascii_case("auto"))
                 .map_or(s, |(_, url)| url.trim_start());
             let s = match s.get(..6) {
                 Some(prefix) if prefix.eq_ignore_ascii_case("ffmpeg")
