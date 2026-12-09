@@ -353,7 +353,22 @@ impl Stalker {
     pub fn endpoint(&self) -> &Url {
         &self.config.endpoint
     }
-    async fn call(&self, module: &str, action: &str, mut params: Params, auth: bool, token_cookie: bool) -> Result<Value> {
+    async fn call(&self, module: &str, action: &str, params: Params, auth: bool, token_cookie: bool) -> Result<Value> {
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let trace=*TRACE.get_or_init(||std::env::var("IPTV_TRACE").is_ok_and(|v|v=="1"));
+        if !trace { return self.call_inner(module,action,params,auth,token_cookie).await; }
+        static NEXT: std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+        let id=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        let started=std::time::Instant::now();
+        let timestamp=||std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+        // Only fixed protocol operation names and numerical page numbers.
+        let page=params.iter().find(|(k,_)|*k=="p").and_then(|(_,v)|v.parse::<u32>().ok());
+        eprintln!("trace ts_ms={} provider start id={id} module={module} action={action} page={page:?}",timestamp());
+        let result=self.call_inner(module,action,params,auth,token_cookie).await;
+        eprintln!("trace ts_ms={} provider end id={id} module={module} action={action} elapsed_ms={} ok={}",timestamp(),started.elapsed().as_millis(),result.is_ok());
+        result
+    }
+    async fn call_inner(&self, module: &str, action: &str, mut params: Params, auth: bool, token_cookie: bool) -> Result<Value> {
         // Keep the Python reference's query-key order for API operations.
         let mut query = Vec::new();
         let mag_vod = matches!(&self.config.device, Device::Mag520 { .. }) && module == "vod" && action == "get_ordered_list";
