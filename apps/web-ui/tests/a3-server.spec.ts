@@ -462,6 +462,8 @@ test('series navigation separates actions from seasons and episodes', async ({ p
   const refresh = page.getByRole('button', { name: 'Refresh episodes' });
   const season = page.getByRole('button', { name: 'Season 1 1 episode', exact: true });
   const episode = page.getByRole('button', { name: 'Real episode' });
+  await expect(page.getByRole('button', { name: 'Download series', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Mark series watched', exact: true })).toBeEnabled();
   await play.focus();
   for (const name of ['Add to collection', 'Download series', 'Mark series watched', 'Refresh episodes']) {
     await page.keyboard.press('ArrowRight');
@@ -639,7 +641,7 @@ test('profile menu opens on current profile and Down selects the next profile', 
   await page.goto('/');
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Profile Management', exact: true }).click();
-  await page.getByRole('button', { name: 'Add profile', exact: true }).click();
+  await page.getByRole('button', { name: '+ Add Profile', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Add profile' });
   await editor.getByRole('textbox', { name: 'Profile name', exact: true }).fill('Family');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
