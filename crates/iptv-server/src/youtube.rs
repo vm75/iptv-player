@@ -180,16 +180,44 @@ pub async fn connect(State(app): State<Shared>, headers: HeaderMap) -> Result<Js
     }
     let response = app.youtube.http.post("https://oauth2.googleapis.com/device/code")
         .form(&[("client_id",config.id.as_str()),("scope",SCOPE)])
-        .send().await.map_err(|_| Error::portal())?;
-    let value = response_json(response).await?;
+        .send().await.map_err(|e| {
+            eprintln!("YouTube device authorization: Google request failed (timeout={}, connect={})", e.is_timeout(), e.is_connect());
+            Error::portal()
+        })?;
+    let status = response.status();
+    let value = read_json(response).await.map_err(|e| {
+        eprintln!("YouTube device authorization: Google returned unreadable response (HTTP {status})");
+        e
+    })?;
+    if !status.is_success() {
+        // Log only known error codes, never response bodies, tokens, or device codes.
+        let code = match value["error"].as_str() {
+            Some("invalid_client") => "invalid_client",
+            Some("unauthorized_client") => "unauthorized_client",
+            Some("invalid_scope") => "invalid_scope",
+            Some("invalid_request") => "invalid_request",
+            Some("access_denied") => "access_denied",
+            Some("rate_limit_exceeded") => "rate_limit_exceeded",
+            Some("admin_policy_enforced") => "admin_policy_enforced",
+            _ => "unknown_error",
+        };
+        eprintln!("YouTube device authorization: Google HTTP {status}, error={code}");
+        return Err(Error::portal());
+    }
     let field = |key: &str| -> Result<String> {
-        value[key].as_str().filter(|s| !s.is_empty() && s.len() <= 4096).map(str::to_owned).ok_or_else(Error::portal)
+        value[key].as_str().filter(|s| !s.is_empty() && s.len() <= 4096).map(str::to_owned).ok_or_else(|| {
+            eprintln!("YouTube device authorization: missing or invalid {key}");
+            Error::portal()
+        })
     };
-    let url = field("verification_url")?;
-    if !Url::parse(&url).is_ok_and(|u| u.scheme()=="https" && u.host_str().is_some_and(|h| h=="google.com" || h.ends_with(".google.com")) && u.username().is_empty() && u.password().is_none()) { return Err(Error::portal()); }
+    let url = if value["verification_url"].is_string() { field("verification_url")? } else { field("verification_uri")? };
+    if !Url::parse(&url).is_ok_and(|u| u.scheme()=="https" && u.host_str().is_some_and(|h| h=="google.com" || h.ends_with(".google.com")) && u.username().is_empty() && u.password().is_none()) {
+        eprintln!("YouTube device authorization: rejected verification URL");
+        return Err(Error::portal());
+    }
     let now = Instant::now();
     let interval = Duration::from_secs(value["interval"].as_u64().unwrap_or(5).clamp(1,3600));
-    let expires = value["expires_in"].as_u64().filter(|n| *n > 0 && *n <= 86400).ok_or_else(Error::portal)?;
+    let expires = value["expires_in"].as_u64().filter(|n| *n > 0 && *n <= 86400).ok_or_else(|| { eprintln!("YouTube device authorization: invalid expires_in"); Error::portal() })?;
     let p = Pending { device_code:field("device_code")?,user_code:field("user_code")?,url,until:now+Duration::from_secs(expires),next_poll:now+interval,interval };
     let result = device_status(&p);
     account.pending = Some(p);
