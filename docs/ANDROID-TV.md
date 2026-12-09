@@ -11,6 +11,8 @@ npm --prefix apps/web-ui ci
 apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:lintDebug
 ```
 
+Alternatively, use `make apk-dev` to build and `DEVICE_SERIAL=TV_IP:5555 make apk-install` to install. If `DEVICE_SERIAL` is unset, ADB uses its default device selection.
+
 The installable debug APK is `apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`. The app targets Android TV and requires Android API 26 or later and a Chromium 105 or newer Android System WebView with AndroidX WebMessageListener support. Use the same debug signing key for in-place upgrades. A signature mismatch requires a matching build or a reinstall that erases locally saved connections.
 
 On Chromecast with Google TV, enable developer options and debugging. With Wireless debugging, use the pairing address while the pairing code is showing and then the separate connection address displayed on the main debugging screen. Some versions expose network debugging directly on port 5555 and require approval on the TV.
