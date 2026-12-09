@@ -8,7 +8,7 @@ export type ServerItem = {
 };
 export type ServerCategory = { id: string; name: string; hidden: boolean };
 export type Portal = { id: string; label: string };
-export type ServerProfile = { id: number; name: string; account: string; client: string };
+export type ServerProfile = { id: number; name: string; account: string; client: string; default?: boolean };
 export type Connection = { connected: boolean | null; busy?: boolean };
 export type Guide = { fetched: number; refresh_failed: boolean; programs: { start: number; end: number; title: string; description: string }[] };
 export type Series = { complete: boolean; caught_up: boolean; episodes: { season: string; id: string; watch_id: string; title: string; watched: boolean; position: number; favorite: boolean }[] };
@@ -24,7 +24,7 @@ export interface Transport {
 
 export class ServerError extends Error {
   constructor(readonly status: number, readonly code: string, readonly retryable: boolean) {
-    super(status === 401 ? 'Invalid server grant' : status === 403 ? 'Not authorized for this account' :
+    super(code === 'profile_unavailable' ? 'Profile name unavailable or profile limit reached' : status === 401 ? 'Invalid server grant' : status === 403 ? 'Not authorized for this account' :
       status === 429 ? 'Portal is busy; try again' : status === 404 ? 'Item or session no longer available' :
       'Server request failed');
   }
@@ -86,6 +86,8 @@ export class ServerApi {
   health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }
   portals() { return this.call<Portal[]>('GET', endpoint('portals')); }
   profiles() { return this.call<ServerProfile[]>('GET', endpoint('profiles')); }
+  createProfile(name: string) { return this.call<ServerProfile>('POST', endpoint('profiles'), { name }); }
+  renameProfile(id: number, name: string) { return this.call<{ updated: boolean }>('PUT', endpoint('profiles/' + id), { name }); }
   capabilities() { return this.call<Record<string, boolean | number>>('GET', endpoint('capabilities')); }
   connection(id: string, connect = false) {
     return this.call<Connection>(connect ? 'POST' : 'GET', endpoint('portals/' + encodeURIComponent(id) + '/connection'), connect ? {} : undefined);
