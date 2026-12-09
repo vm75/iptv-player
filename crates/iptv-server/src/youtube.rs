@@ -112,6 +112,13 @@ impl Youtube {
                     path: database.with_extension("youtube-device.enc") })
             }
         };
+        Self::from_settings(config)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disabled() -> std::result::Result<Self, String> { Self::from_settings(None) }
+
+    fn from_settings(config: Option<Settings>) -> std::result::Result<Self, String> {
         let http = Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15))
             .build().map_err(|_| "Cannot initialize YouTube HTTP client")?;
         Ok(Self { http, config, profiles: Mutex::new(HashMap::new()) })
