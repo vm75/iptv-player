@@ -56,6 +56,8 @@ pub async fn start(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<
             }
             return Err(Error::busy());
         }
+        let _trace=iptv_core::diagnostics::Span::new("playback.start");
+        iptv_core::diagnostics::log(format_args!("playback selection kind={}",q.kind));
         let selection=q.clone();
         let row = media::visible(&app,&grant,&q.kind,&q.id).await?;
         let portal = app.portal(&grant);
@@ -101,9 +103,11 @@ pub async fn start(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<
             title = episode_title;
             Some(Episode {movie,season,id,number})
         } else {None};
+        let resolving=iptv_core::diagnostics::Span::new("playback.resolve_link");
         let (reply,done) = oneshot::channel();
         portal.commands.send(Command::Play(grant.profile,Selection{entry:row,episode},reply)).map_err(|_| Error::portal())?;
         let (link,accept) = done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
+        drop(resolving);
         let profile = grant.profile;
         let (id,resume) = app.store.run(move |db| {
             let resume = db.watch_state(profile,&watch_kind,&watch_id)?.map_or(0, |(p,_)|p);
