@@ -22,6 +22,10 @@ async fn run() -> Result<(), String> {
         .map_err(|error| format!("Cannot bind listener at {address}: {error}"))?;
     let shutdown = app.shutdown.clone();
     let reaper = tokio::spawn(sessions::reap(app.clone()));
+    for grant in app.default_grants() {
+        tokio::spawn(api::maintain_catalog(app.clone(), grant.clone()));
+        tokio::spawn(media::maintain_favorites(app.clone(), grant));
+    }
     eprintln!("iptv-server ready");
     let result = axum::serve(listener, api::router(app.clone()))
         .with_graceful_shutdown(async move {
