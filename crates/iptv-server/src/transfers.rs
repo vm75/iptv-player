@@ -111,7 +111,10 @@ pub async fn change(State(app): State<Shared>, headers: HeaderMap, Path(id): Pat
 
 pub async fn remove(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
-    worker(&app,&grant)?.remove(app.portal(&grant).key.clone(),id).await.map_err(|_|Error::conflict())?;
+    let portal = app.portal(&grant);
+    let _guard = portal.saved_media.lock().await;
+    if crate::sessions::saved_in_use(&app,&grant.account,id).await? { return Err(Error::busy()); }
+    worker(&app,&grant)?.remove(portal.key.clone(),id).await.map_err(|_|Error::conflict())?;
     app.events.publish(grant.account,None,"transfers");
     Ok(Json(json!({"updated":true})))
 }
@@ -132,7 +135,7 @@ fn byte_range(raw: Option<&str>, len: u64) -> Option<(u64,u64,bool)> {
 }
 
 pub async fn stream(State(app): State<Shared>, Path((client,ticket)): Path<(String,String)>, headers: HeaderMap) -> Result<Response> {
-    let (path, mut closed, permit) = crate::sessions::saved_stream(&app,&client,&ticket).await?;
+    let (path, closed, permit) = crate::sessions::saved_stream(&app,&client,&ticket).await?;
     if !tokio::fs::symlink_metadata(&path).await.is_ok_and(|m|m.is_file()) { return Err(Error::missing()); }
     let mut file = tokio::fs::File::open(path).await.map_err(|_|Error::missing())?;
     let len = file.metadata().await.map_err(|_|Error::missing())?.len();
