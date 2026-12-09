@@ -17,6 +17,7 @@ use tokio::sync::{broadcast, oneshot};
 pub fn router(app: Shared) -> Router {
     Router::new()
         .route("/api/v1/health", get(health))
+        .route("/api/v1/login", post(crate::login::login).delete(crate::login::logout))
         .route("/api/v1/youtube/status", get(crate::youtube::status))
         .route("/api/v1/youtube/connect", post(crate::youtube::connect).delete(crate::youtube::disconnect))
         .route("/api/v1/youtube/subscriptions", get(crate::youtube::subscriptions))
@@ -676,7 +677,7 @@ async fn events(State(app): State<Shared>, headers: HeaderMap, ws: WebSocketUpgr
     let incoming = app.events.subscribe();
     let shutdown = app.shutdown.subscribe();
     Ok(ws.max_message_size(4096).max_frame_size(4096)
-        .on_upgrade(move |socket| event_socket(socket, grant, incoming, shutdown)))
+        .on_upgrade(move |socket| event_socket(socket, app, grant, incoming, shutdown)))
 }
 
 #[derive(Deserialize)]
@@ -719,14 +720,20 @@ async fn browser_socket(app: Shared, mut socket: WebSocket) {
     let shutdown = app.shutdown.subscribe();
     if !matches!(tokio::time::timeout(Duration::from_secs(5),
         socket.send(Message::Text(r#"{"topic":"resync"}"#.into()))).await, Ok(Ok(()))) { return; }
-    event_socket(socket, grant, incoming, shutdown).await;
+    event_socket(socket, app, grant, incoming, shutdown).await;
 }
 
-async fn event_socket(mut socket: WebSocket, grant: Grant, mut incoming: broadcast::Receiver<crate::state::Event>,
+async fn event_socket(mut socket: WebSocket, app: Shared, grant: Grant, mut incoming: broadcast::Receiver<crate::state::Event>,
     mut shutdown: tokio::sync::watch::Receiver<bool>) {
     if *shutdown.borrow() { return; }
+    let mut session_check = tokio::time::interval(std::time::Duration::from_secs(10));
     loop {
+        if !app.session_current(&grant) {
+            let _ = socket.send(Message::Close(Some(axum::extract::ws::CloseFrame { code: 1008, reason: "Session expired".into() }))).await;
+            break;
+        }
         tokio::select! {
+            _ = session_check.tick() => continue,
             _ = shutdown.changed() => break,
             message = socket.recv() => match message {
                 None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
