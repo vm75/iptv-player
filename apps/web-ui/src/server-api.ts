@@ -1,5 +1,5 @@
 // A2 HTTP contract. Keep provider credentials and raw provider responses on the server.
-export type BrowseSort = 'name' | 'name_desc' | 'updated';
+export type BrowseSort = 'name' | 'name_desc' | 'updated' | 'channel_number' | 'channel_number_desc';
 export type ServerKind = 'live' | 'movie' | 'series';
 export type ServerItem = {
   id: string; kind: ServerKind | 'episode'; parent: string | null; title: string;
