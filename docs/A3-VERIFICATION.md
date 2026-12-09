@@ -51,8 +51,11 @@ display configuration, portal type and observed results. Do not record secrets.
 - [ ] Fresh install: add HTTPS server URL, descriptive grant label and
   provisioned token. Verify account/profile identity and restart persistence.
   Invalid token, untrusted TLS and unreachable server must fail clearly.
-- [ ] Add a second scoped grant; switch via the sidebar or Settings and verify
-  portal/profile, favorites and watch history do not leak between grants.
+- [ ] Add two profiles using Settings → Profile Management within one saved grant.
+  Switch via the sidebar or Settings, verify selection survives restart, and verify
+  separate Home, history, resume, watched state and category visibility. Favorites
+  are shared for that portal. Verify another portal never sees those favorites,
+  and another grant cannot select a profile it does not own.
 - [ ] Connect on an empty database. Verify the server fills Live TV, Movies
   and TV Series in the background and the app remains usable. Verify real
   titles, manual refresh and empty/loading/error states. Test filtering, Load more
