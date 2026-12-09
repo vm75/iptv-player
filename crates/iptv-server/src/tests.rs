@@ -157,6 +157,10 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
                     "get_profile" => json!({"token":"profile-token"}),
                     "get_categories" => json!([{"id":"4","title":"Movies"},{"id":"5","title":"Series"}]),
                     "get_genres" => json!([{"id":"6","title":"Live"}]),
+                    "get_ordered_list" if query.get("movie_id").is_some_and(|id| id == "9") && query.get("season_id").is_some_and(|id| id == "0") =>
+                        json!({"total_items":1,"max_page_items":1,"data":[{"id":"91","season_id":"91","name":"Season 1","is_season":true}]}),
+                    "get_ordered_list" if query.get("movie_id").is_some_and(|id| id == "9") && query.get("season_id").is_some_and(|id| id == "91") =>
+                        json!({"total_items":1,"max_page_items":1,"data":[{"id":"92","episode_id":"92","name":"Episode 1","is_episode":true,"series_number":1}]}),
                     "get_ordered_list" if query.contains_key("movie_id") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"8","is_file":true,"cmd":"/media/file_8.mpg"}]}),
                     "get_ordered_list" if query.get("category").is_some_and(|id| id == "5") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"9","name":"Series","is_series":true}]}),
                     "get_ordered_list" if query.get("genre").is_some_and(|id| id == "6") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"10","name":"Channel"}]}),
@@ -242,6 +246,22 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
         StatusCode::ACCEPTED);
     drop(tokio::time::timeout(std::time::Duration::from_secs(5), portal.catalog_sync.acquire()).await.unwrap().unwrap());
     assert_eq!(trace.lock().unwrap().len(), count, "warm catalog sync must not contact the provider");
+    // The catalog contains the title but its episode hierarchy has not been fetched.
+    let series = "/api/v1/series?id=9";
+    assert_eq!(request(&router, "GET", series, Some(C), None).await.0, StatusCode::NOT_FOUND);
+    let (a, b) = tokio::join!(request(&router, "GET", series, Some(A), None),
+        request(&router, "GET", series, Some(B), None));
+    for (status, data) in [a, b] {
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(data["complete"], true);
+        assert_eq!(data["episodes"][0]["season"], "91");
+        assert_eq!(data["episodes"][0]["id"], "92");
+    }
+    assert_eq!(trace.lock().unwrap().len(), count + 2, "concurrent cold opens share one hierarchy fetch");
+    assert_eq!(request(&router, "GET", series, Some(A), None).await.1["episodes"][0]["id"], "92");
+    assert_eq!(trace.lock().unwrap().len(), count + 2, "cached series must not contact the provider");
+    assert_eq!(request(&router, "POST", "/api/v1/series", Some(A), Some(json!({"id":"9"}))).await.1["count"], 1);
+    assert_eq!(trace.lock().unwrap().len(), count + 4, "manual refresh still contacts the provider");
     app.stop().await;
     server.abort();
 }
