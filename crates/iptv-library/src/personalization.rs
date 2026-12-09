@@ -206,10 +206,10 @@ impl Library {
     pub fn import_portal_favorites(&mut self, account:&str, default:i64, vod:bool) -> Result<bool> {
         let scope=if vod {"vod"} else {"live"};
         let tx=self.db.transaction()?;
+        let match_sql=if vod {format!("SELECT 1 FROM media m INDEXED BY media_provider_video WHERE m.account=pf.account AND m.kind IN ('movie','series') AND {SERIES_ID}=+pf.id")}
+            else {"SELECT 1 FROM media m WHERE m.account=pf.account AND m.kind='live' AND m.id=pf.id".into()};
         let missing=tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM portal_favorites pf WHERE pf.account=?1 AND pf.scope=?2
-            AND NOT EXISTS(SELECT 1 FROM media m WHERE m.account=pf.account AND
-                ((pf.scope='live' AND m.kind='live' AND m.id=pf.id) OR
-                 (pf.scope='vod' AND m.kind IN ('movie','series') AND {SERIES_ID}=+pf.id))))"),
+            AND NOT EXISTS({match_sql}))"),
             params![account,scope],|r|r.get::<_,bool>(0))?;
         if missing { return Ok(false); }
         tx.execute(&format!("INSERT OR IGNORE INTO favorites(profile,kind,id)
@@ -478,14 +478,25 @@ mod tests {
         db.cache_portal_favorites("portal", true, &["700".into(),"900".into()], &[(movie.clone(),vec![]),(series.clone(),vec![])]).unwrap();
         assert_eq!(db.portal_favorites_fresh("portal",true).unwrap(),Some(true));
         assert_eq!(db.portal_favorites_fresh("other",true).unwrap(),None);
+        let second=db.profile("portal","Other profile").unwrap();
+        assert!(db.server_favorite_entries(p,None,false,100,0).unwrap().is_empty());
+        assert!(db.import_portal_favorites("portal",p,true).unwrap());
+        assert!(!db.needs_favorite_import("portal",true).unwrap());
         for (kind,id) in [("movie","catalog-movie"),("series","catalog-series")] {
             let rows=db.server_favorite_entries(p,Some(kind),false,100,0).unwrap();
             assert_eq!(rows.len(),1);
             assert_eq!(rows[0].item.id,id);
-            assert!(rows[0].portal_favorite);
+            assert!(rows[0].favorite);
+            assert!(!rows[0].portal_favorite);
+            assert!(db.server_favorite_entries(second,Some(kind),false,100,0).unwrap().is_empty());
             assert!(db.server_favorite_entries(other,Some(kind),false,100,0).unwrap().is_empty());
         }
         assert_eq!(db.server_favorite_entries(p,None,false,1,1).unwrap().len(),1);
+        db.favorite(second,"movie","catalog-movie",true).unwrap();
+        db.favorite(p,"movie","catalog-movie",false).unwrap();
+        assert!(db.desired_portal_favorites("portal",true).unwrap().unwrap().contains("700"));
+        db.favorite(second,"movie","catalog-movie",false).unwrap();
+        assert_eq!(db.desired_portal_favorites("portal",true).unwrap().unwrap(),["900".to_owned()].into_iter().collect());
         let query=format!("EXPLAIN QUERY PLAN SELECT m.id FROM portal_favorites pf
             CROSS JOIN media m INDEXED BY media_provider_video ON m.account=pf.account AND m.kind IN ('movie','series') AND {SERIES_ID}=+pf.id
             WHERE pf.account=?1 AND pf.scope='vod'");
