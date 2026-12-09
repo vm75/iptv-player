@@ -10,6 +10,7 @@ pub struct Portal {
     pub browser_media_origins: Vec<reqwest::Url>,
     pub commands: PortalSender,
     pub playback_slot: Arc<Semaphore>,
+    pub saved_media: Mutex<()>,
     pub catalog_sync: Arc<Semaphore>,
     pub favorite_sync: tokio::sync::Notify,
     state: Mutex<Connection>,
@@ -29,6 +30,7 @@ impl Portal {
         Self {
             key, label, config, browser_media_origins, commands,
             playback_slot: Arc::new(Semaphore::new(1)),
+            saved_media: Mutex::new(()),
             catalog_sync: Arc::new(Semaphore::new(1)),
             favorite_sync: tokio::sync::Notify::new(),
             state: Mutex::new(Connection { connected: false, events: incoming }),
