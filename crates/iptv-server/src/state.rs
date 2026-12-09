@@ -96,7 +96,9 @@ impl App {
             }
         }
 
+        let migration = iptv_core::diagnostics::Span::new("server.open_migrate_db");
         let mut library = Library::open(&config.database).map_err(|_| "Cannot migrate/open library")?;
+        drop(migration);
         library.enable_server_favorites();
         let mut grants = Vec::new();
         for client in config.clients {
@@ -120,6 +122,7 @@ impl App {
                     .map_err(|_| "Cannot migrate shared favorites")?;
             }
         }
+        let readers = iptv_core::diagnostics::Span::new("server.open_readers");
         library.enable_server_wal().map_err(|_| "Cannot enable SQLite WAL")?;
         let (reads, history_reads) = if config.database.as_os_str() == ":memory:" {
             (None, None)
@@ -130,6 +133,7 @@ impl App {
         let store = Store::named(library, "writer");
         let reads = reads.unwrap_or_else(|| store.clone());
         let history_reads = history_reads.unwrap_or_else(|| store.clone());
+        drop(readers);
         let portals = accounts.into_iter().map(|(id, (key, label, config))|
             (id, Arc::new(Portal::new(key, label, config, store.clone())))).collect();
         let (shutdown, _) = watch::channel(false);
