@@ -199,7 +199,7 @@ impl Library {
           FROM items m LEFT JOIN watch w ON w.profile=?1 AND w.kind=m.kind AND w.id=m.id
           LEFT JOIN favorites f ON f.profile=?1 AND f.kind=m.kind AND f.id=m.id
           LEFT JOIN recent r ON r.kind=m.kind AND r.media_id=m.id").replace("COALESCE(w.watched,0)",&series_watched_sql("?1"));
-        let continue_condition=format!("{SERIES_ROW} AND EXISTS(SELECT 1 FROM episode_identity i JOIN watch ew ON ew.profile=?1 AND ew.kind='episode' AND ew.id=i.watch_id WHERE i.account=m.account AND i.series={SERIES_ID} AND (ew.last_played IS NOT NULL OR ew.position>0 OR ew.watched=1)) AND NOT ({})",series_watched_sql("?1"));
+        let continue_condition=format!("NOT ({})",series_watched_sql("?1"));
         let all_favorites = format!("(f.id IS NOT NULL OR {portal_favorites})");
         let (condition,order,collection)=match view{
             PersonalView::Recent=>("1","COALESCE(r.last,w.last_played,0) DESC",0),
