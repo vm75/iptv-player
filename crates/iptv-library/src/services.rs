@@ -372,6 +372,9 @@ impl Library {
     pub fn cached_metadata(&self,account:&str,kind:&str,id:&str)->Result<Option<String>> {
         self.db.query_row("SELECT payload FROM metadata WHERE account=?1 AND kind=?2 AND id=?3",params![account,kind,id],|r|r.get(0)).optional()
     }
+    pub fn fresh_metadata(&self,account:&str,kind:&str,id:&str)->Result<Option<String>> {
+        self.db.query_row("SELECT payload FROM metadata WHERE account=?1 AND kind=?2 AND id=?3 AND updated>=unixepoch()-3600",params![account,kind,id],|r|r.get(0)).optional()
+    }
     pub fn cache_series_nodes(&mut self,account:&str,series:&str,season:Option<&str>,nodes:&[SeriesNode])->Result<()> {
         let scope=season.unwrap_or("");
         let tx=self.db.transaction()?;
