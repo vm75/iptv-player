@@ -104,7 +104,20 @@ internal class TvServer(context: Context) {
             target.port == base.port && target.encodedPath.startsWith("/api/v1/"))
         return Request.Builder().url(target)
             .header("Authorization", "Bearer " + grant.getString("token"))
-            .header("Accept", "application/json")
+            .header("Accept", "application/json").apply {
+                if (grant.has("profileId")) header("X-Profile-ID", grant.getString("profileId"))
+            }
+    }
+
+    // The scope is a per-request snapshot, never a mutation of the saved grant.
+    private fun scopedGrant(command: JSONObject): JSONObject {
+        val grant = grants().getJSONObject(command.getString("grantId"))
+        if (command.has("profileId")) {
+            val profile = command.getString("profileId")
+            require(profile.matches(Regex("[1-9][0-9]{0,18}")))
+            grant.put("profileId", profile)
+        }
+        return grant
     }
 
     private fun send(reply: JavaScriptReplyProxy, payload: JSONObject) {
@@ -156,7 +169,7 @@ internal class TvServer(context: Context) {
                         publicGrants(all)
                     }
                     "request" -> {
-                        val grant = grants().getJSONObject(command.getString("grantId"))
+                        val grant = scopedGrant(command)
                         val path = command.getString("path")
                         val builder = request(grant, path)
                         val method = command.getString("method")
@@ -181,7 +194,7 @@ internal class TvServer(context: Context) {
                         }
                     }
                     "events" -> {
-                        val grant = grants().getJSONObject(command.getString("grantId"))
+                        val grant = scopedGrant(command)
                         main.post {
                             if (!closed) {
                                 disconnect()
