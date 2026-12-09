@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ArrowDown, Captions, ChevronDown, ChevronLeft, Film, Heart, House, Clock, Maximize, Menu, Minimize, Pause, Pencil, Play, RotateCcw, RotateCw, Search, Settings, Tv, Volume2, VolumeX, Users, X } from 'lucide-react';
 import type { ServerBridge, SavedGrant } from './server-bridge';
 import { BrowseOrderControls } from './browse-order';
-import { ServerApi, itemKey, type BrowseSort, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type HistoryRow, type ServerEvent, type YouTubeVideo } from './server-api';
+import { ServerApi, itemKey, type BrowseSort, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type HistoryRow, type ServerEvent, type YouTubeVideo, type Transfer, type TransferSelection } from './server-api';
 import { ServerPlayback } from './server-playback';
 import { captureFocus, focusSection, restoreFocus, useBackLayer, useDirectionalFocus, usePlaybackFocus, useViewState, ViewEntry } from './navigation';
 import { isTv, usePlayback } from './platform';
@@ -289,7 +289,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     try { await api.favorite(item.kind, item.id, !item.favorite); setNotice(''); retry(); }
     catch (e) { setNotice(errorText(e)); }
   }
-  const action = { api, grantId: grant.id, revision, retry, open, play, favorite, playback, back, notice: setNotice };
+  const action = { api, grantId: grant.id, revision, retry, open, play, favorite, playback, back, notice: setNotice, openDownloads: () => go({ page: 'Downloads' }) };
   const links = [['Home', House], ['Live TV', Tv], ['Movies', Film], ['TV Series', Film], ['YouTube', Play],
     ['Search', Search], ['Favorites', Heart], ['Watch History', Clock], ['Downloads', ArrowDown], ['Settings', Settings]] as const;
   let content;
@@ -303,6 +303,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     case 'Player': content = route.item && route.selection && <ServerVideo key={JSON.stringify(route.selection)} playback={playback} selection={route.selection} title={route.item.title} episode={route.episode} back={back}
       backToHome={stack.current.at(-1)?.route.page === 'Home'} />; break;
     case 'Search': case 'Favorites': case 'Watch History': content = <ServerList key={route.page} {...action} page={route.page} />; break;
+    case 'Downloads': content = <ServerDownloads {...action} />; break;
     case 'Settings': content = info.value && <ServerSettings api={api} bridge={bridge} grant={grant} portal={info.value.portal.label} profile={info.value.profile} profiles={info.value.profiles} portalId={info.value.portal.id}
       choose={chooseGrant} browser={browserPlayback} allowHttpMedia={!!grant.allowHttpMedia} setMediaPolicy={setMediaPolicy}
       switchProfile={switchProfile} refreshProfiles={refreshProfiles} initialTab={route.settingsTab} />; break;
@@ -335,7 +336,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
 
 type Actions = { api: ServerApi; grantId: string; revision: number; retry: () => void; open: (item: ServerItem) => void;
   play: (item: ServerItem, selection?: Selection, episode?: string) => void; favorite: (item: ServerItem) => void;
-  playback: ServerPlayback; back: () => boolean; notice: (message: string) => void };
+  playback: ServerPlayback; back: () => boolean; notice: (message: string) => void; openDownloads: () => void };
 
 function ItemCard({ item, grantId, catalogId, open, favorite, onHold }: {
   item: ServerItem; grantId: string; catalogId?: string | null; open: () => void; favorite?: () => void; onHold?: () => void;
@@ -419,7 +420,7 @@ function HomeShelf({ api, grantId, revision, retry, open, play, favorite, notice
     </Dialog>}</>;
 }
 
-function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback, kind, selected, notice }: Actions & {
+function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback, kind, selected, notice, play, openDownloads }: Actions & {
   kind: ServerKind; selected?: ServerItem;
 }) {
   const [category, setCategory] = useViewState('server-category', '');
@@ -482,6 +483,7 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
     finally { setRefreshing(false); }
   }
   const live = kind === 'live';
+  const capabilities = useLoad('browse-capabilities', 0, () => api.capabilities());
   const visibleCategories = categories.value?.filter(row => !row.hidden);
   const selectedCategory = visibleCategories?.find(value => value.id === category);
   const allLabel = live ? 'All Channels' : 'All ' + title;
@@ -536,7 +538,12 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
         {more && <Button onClick={() => setLimit(value => value + 100)}>Load more</Button>}
       </section>
       {live && <section className="live-preview">{channel ? <><ServerVideo key={channel.id} playback={playback} selection={{ kind: 'live', id: channel.id }} title={channel.title}
-        live={{ full, exitFullscreen, guide: <GuideView api={api} id={channel.id} revision={revision} retry={retry} /> }} />{!full && <CollectionPicker key={channel.id} api={api} item={channel} revision={revision} retry={retry} />}</> : <Empty>Select a channel to play.</Empty>}</section>}
+        live={{ full, exitFullscreen, guide: <GuideView api={api} id={channel.id} revision={revision} retry={retry} /> }} />{!full && <div className="actions">
+        <CollectionPicker key={channel.id} api={api} item={channel} revision={revision} retry={retry} />
+        {channel.catchup && <ArchivePicker key={'archive:' + channel.id} api={api} item={channel} play={play} />}
+        {capabilities.value?.transfers === true && <TransferButton api={api} selection={{kind:'live',id:channel.id}}
+          label="Record channel" notice={notice} after={openDownloads} />}
+      </div>}</> : <Empty>Select a channel to play.</Empty>}</section>}
     </div>{editing && <CategoryEditor api={api} kind={kind} categories={categories} close={() => setEditing(false)} retry={retry}
       onHidden={id => { if (category === id) change(''); }} />}</>;
 }
@@ -573,6 +580,108 @@ function CategoryEditor({ api, kind, categories, close, retry, onHidden }: {
   </Dialog>;
 }
 
+function localDate(day: Date) {
+  return [day.getFullYear(), String(day.getMonth()+1).padStart(2,'0'), String(day.getDate()).padStart(2,'0')].join('-');
+}
+function ArchivePicker({ api, item, play }: { api: ServerApi; item: ServerItem; play: Actions['play'] }) {
+  const [open, setOpen] = useState(false);
+  const [date, setDate] = useState(() => localDate(new Date()));
+  const [revision, setRevision] = useState(0);
+  const close = () => setOpen(false);
+  useBackLayer(open,close);
+  const result = useLoad('archive:' + item.id + ':' + date,revision,() => api.archive(item.id,date),open && !!date);
+  function move(days: number) {
+    const next = new Date(date + 'T12:00:00');
+    if (!Number.isFinite(next.getTime())) return;
+    next.setDate(next.getDate()+days);
+    if (localDate(next) <= localDate(new Date())) setDate(localDate(next));
+  }
+  return <><Button onClick={() => { setOpen(true); setRevision(value => value+1); }}>Catch-up</Button>
+    {open && <Dialog title={'Catch-up · ' + item.title} close={close}>
+      <div className="actions">
+        <Button onClick={() => move(-1)}>Previous day</Button>
+        <label>Date<input type="date" aria-label="Archive date" value={date} max={localDate(new Date())}
+          onChange={e => setDate(e.target.value)} /></label>
+        <Button disabled={date >= localDate(new Date())} onClick={() => move(1)}>Next day</Button>
+      </div>
+      <Status result={result} retry={() => setRevision(value => value+1)} />
+      <div className="rows">{result.value?.items.map(program => <Row key={program.id} title={program.title}
+        detail={new Date(program.start*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) + ' – ' + new Date(program.end*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}
+        open={() => { close(); play(item,{kind:'catchup',id:item.id,date,program:program.id},program.title); }} />)}</div>
+      {!result.loading && !result.error && !result.value?.items.length && <Empty>No archived programmes for this date.</Empty>}
+      <footer><Button onClick={close}>Back</Button></footer>
+    </Dialog>}
+  </>;
+}
+
+function TransferButton({ api, selection, label, notice, after }: {
+  api: ServerApi; selection: TransferSelection; label: string; notice: (message: string) => void; after: () => void;
+}) {
+  const [busy,setBusy] = useState(false);
+  async function enqueue() {
+    if (busy) return;
+    setBusy(true);
+    try { await api.enqueueTransfer(selection); notice(''); after(); }
+    catch (error) { notice(errorText(error)); }
+    finally { setBusy(false); }
+  }
+  return <Button disabled={busy} onClick={() => void enqueue()}>{busy ? 'Queuing…' : label}</Button>;
+}
+
+function ServerDownloads({ api, revision, retry, play, notice }: Actions) {
+  const [tick,setTick] = useState(0);
+  const [busy,setBusy] = useState(false);
+  const [deleting,setDeleting] = useState<Transfer>();
+  const capabilities = useLoad('transfer-capabilities',revision,() => api.capabilities());
+  const enabled = capabilities.value?.transfers === true;
+  const result = useLoad('transfers',revision+tick,() => api.transfers(),enabled);
+  const close = () => { if (!busy) setDeleting(undefined); };
+  useBackLayer(!!deleting,close);
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = window.setInterval(() => setTick(value => value+1),2000);
+    return () => window.clearInterval(timer);
+  },[enabled]);
+  async function change(job: Transfer, action: 'stop' | 'retry' | 'delete') {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (action === 'delete') { await api.removeTransfer(job.id); setDeleting(undefined); }
+      else await api.changeTransfer(job.id,action);
+      retry(); setTick(value => value+1); notice('');
+    } catch (e) { notice(errorText(e)); }
+    finally { setBusy(false); }
+  }
+  function open(job: Transfer) {
+    if (job.state !== 'complete') return;
+    const item: ServerItem = { id:String(job.id),kind:'movie',title:job.title,parent:null,added:null,favorite:false,watched:false,position:0 };
+    play(item,{kind:'saved',id:String(job.id)});
+  }
+  const size = (bytes: number) => bytes >= 1024**3 ? (bytes/1024**3).toFixed(2)+' GB' : (bytes/1024**2).toFixed(1)+' MB';
+  return <div className="list-page"><Heading title="Downloads and recordings" />
+    <Status result={capabilities} retry={retry} />
+    {!capabilities.loading && !capabilities.error && !enabled && <Empty>Set the server download directory to enable downloads and recordings.</Empty>}
+    {enabled && <>
+      <p className="muted">Saved media is shared by profiles on this portal. Captures queue while another stream uses the portal. Stop playback to start a queued recording or download.</p>
+      {result.error && <Status result={result} retry={retry} />}
+      {result.loading && !result.value && <Status result={result} retry={retry} />}
+      <div className="rows">{result.value?.items.map(job => <Row key={job.id} title={job.title}
+        detail={(job.kind === 'live' ? 'Recording' : 'Download') + ' · ' + job.state + ' · ' + size(job.bytes) + (job.error ? ' · ' + job.error : '')}
+        open={job.state === 'complete' ? () => open(job) : undefined}
+        trailing={<div className="actions">
+          {['queued','running'].includes(job.state) && <Button disabled={busy} onClick={() => void change(job,'stop')}>{job.kind === 'live' && job.state === 'running' ? 'Stop recording' : 'Cancel'}</Button>}
+          {job.state === 'complete' && <Button onClick={() => open(job)}>Play</Button>}
+          {job.kind !== 'live' && ['failed','canceled'].includes(job.state) && <Button disabled={busy} onClick={() => void change(job,'retry')}>Retry</Button>}
+          {['complete','failed','canceled'].includes(job.state) && <Button disabled={busy} onClick={() => setDeleting(job)}>Delete</Button>}
+        </div>} />)}</div>
+      {!result.loading && !result.error && !result.value?.items.length && <Empty>No downloads or recordings yet.</Empty>}
+    </>}
+    {deleting && <Dialog title="Delete saved media?" close={close}><p>{deleting.title}. This removes the saved file for all profiles on this portal.</p>
+      <footer><Button disabled={busy} onClick={close}>Cancel</Button><Button primary disabled={busy} onClick={() => void change(deleting,'delete')}>Delete</Button></footer>
+    </Dialog>}
+  </div>;
+}
+
 function GuideView({ api, id, revision, retry }: { api: ServerApi; id: string; revision: number; retry: () => void }) {
   const result = useLoad('epg-' + id, revision, () => api.epg(id));
   const [now, setNow] = useState(() => Date.now() / 1000);
@@ -595,8 +704,10 @@ function GuideView({ api, id, revision, retry }: { api: ServerApi; id: string; r
 
 }
 
-function ServerDetails({ api, grantId, revision, retry, play, favorite, back, item, notice }: Actions & { item: ServerItem }) {
+function ServerDetails({ api, grantId, revision, retry, play, favorite, back, item, notice, openDownloads }: Actions & { item: ServerItem }) {
   const kind = item.kind === 'movie' ? 'movie' : 'series';
+  const capabilities = useLoad('details-capabilities', 0, () => api.capabilities());
+  const transfersEnabled = capabilities.value?.transfers === true;
   const details = useLoad('details-' + item.id, revision, () => api.details(kind, item.id));
   const watch = useLoad('watch-' + item.id, revision, () => api.watch(kind, item.id));
   const series = useLoad('series-' + item.id, revision, () => api.series(item.id), kind === 'series');
@@ -635,6 +746,8 @@ function ServerDetails({ api, grantId, revision, retry, play, favorite, back, it
         <Heart fill={highlighted ? 'currentColor' : 'none'} />{current.favorite ? 'Favorited' : current.portal_favorite ? 'Portal favorite' : 'Favorite'}
       </Button>
       <CollectionPicker api={api} item={item} revision={revision} retry={retry} />
+      {transfersEnabled && <TransferButton api={api} selection={{kind,id:item.id}} label={kind === 'movie' ? 'Download' : 'Download series'}
+        notice={notice} after={openDownloads} />}
       {kind === 'series' && <Button disabled={busy || series.loading || !series.value?.complete || !series.value.episodes.length}
         onClick={() => void mark(() => api.markSeries(item.id, !allWatched))}>{allWatched ? 'Mark series unwatched' : 'Mark series watched'}</Button>}
       {kind === 'series' && <Button disabled={busy || series.loading} onClick={() => void refresh()}>{busy || series.loading ? 'Loading episodes…' : 'Refresh episodes'}</Button>}
@@ -644,12 +757,16 @@ function ServerDetails({ api, grantId, revision, retry, play, favorite, back, it
       {[...seasons].map(([id, seasonEpisodes], index) => <Button key={id} primary={id === currentSeason} aria-pressed={id === currentSeason}
         onClick={() => setSeason(id)}>Season {index + 1}<span>{seasonEpisodes.length} {seasonEpisodes.length === 1 ? 'episode' : 'episodes'}</span></Button>)}</div>
       <div className="panel episode-list"><h4>{seasonNumber ? `Season ${seasonNumber} · Episodes (${episodes.length})` : 'Episodes'}</h4>
+        {transfersEnabled && currentSeason && <TransferButton api={api} selection={{kind:'series',id:item.id,season:currentSeason}} label="Download season"
+          notice={notice} after={openDownloads} />}
         {currentSeason && <Button disabled={busy || series.loading || !series.value?.complete || !episodes.length}
           onClick={() => void mark(() => api.markSeason(item.id, currentSeason, !seasonWatched))}>{seasonWatched ? 'Mark season unwatched' : 'Mark season watched'}</Button>}
         {series.value && !series.value.complete && <p className="muted">Refresh episodes to enable season and series watch actions.</p>}
         {episodes.map(episode => <Row key={episode.id} title={episode.title} detail={episode.watched ? 'Watched' : episode.position > 0 ? 'Resume at ' + clock(episode.position) : undefined}
         open={() => play(item, { kind: 'series', id: item.id, season: episode.season, episode: episode.id }, episode.title)}
-        trailing={<Button disabled={busy} onClick={() => void mark(() => api.markEpisode(item.id, episode.season, episode.id, !episode.watched))}>{episode.watched ? 'Mark unwatched' : 'Mark watched'}</Button>} />)}{!episodes.length && !series.loading && !series.error && <Empty>No episodes returned by the portal.</Empty>}</div>
+        trailing={<div className="actions"><Button disabled={busy} onClick={() => void mark(() => api.markEpisode(item.id, episode.season, episode.id, !episode.watched))}>{episode.watched ? 'Mark unwatched' : 'Mark watched'}</Button>
+          {transfersEnabled && <TransferButton api={api} selection={{kind:'series',id:item.id,season:episode.season,episode:episode.id}}
+            label="Download episode" notice={notice} after={openDownloads} />}</div>} />)}{!episodes.length && !series.loading && !series.error && <Empty>No episodes returned by the portal.</Empty>}</div>
     </div></>}</>;
 }
 
@@ -844,7 +961,7 @@ function ServerVideo({ playback, selection, title, episode, live, back, backToHo
   const full = live?.full ?? (standaloneLive || expanded);
   const [options, setOptions] = useState(false);
   const navigatePlayback = usePlaybackFocus();
-  const source = useMemo(() => playback.source(selection), [playback, selection.kind, selection.id, selection.kind === 'series' ? selection.season : '', selection.kind === 'series' ? selection.episode : '']);
+  const source = useMemo(() => playback.source(selection), [playback, selection.kind, selection.id, selection.kind === 'series' ? selection.season : '', selection.kind === 'series' ? selection.episode : '', selection.kind === 'catchup' ? selection.date : '', selection.kind === 'catchup' ? selection.program : '']);
   const player = usePlayback(selection.kind === 'live' ? 'live' : 'video', selection.id, ref, full, 0, undefined, source, adapter);
   const state = player?.state;
   const send = player?.send;
