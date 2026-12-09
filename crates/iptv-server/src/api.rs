@@ -153,7 +153,8 @@ async fn connect(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<S
     tokio::spawn(async move {
         let mut state = portal.try_lock().ok_or_else(Error::busy)?;
         portal.connect(&mut state, grant.profile).await.map_err(|_| Error::portal())?;
-        start_catalog_sync(app, grant);
+        // Connection and background catalog sync are separate operations.
+        // Explicit refresh clients must not race an unsolicited sync.
         Ok(Json(json!({"connected": true})))
     }).await.map_err(|_| Error::internal())?
 }
