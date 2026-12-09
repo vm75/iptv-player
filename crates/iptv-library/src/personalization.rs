@@ -411,6 +411,34 @@ mod tests {
         assert_eq!(db.watch_state(a,"episode",&id).unwrap(),Some((45,false)));
     }
     #[test]
+    fn indexed_server_favorites_match_provider_video_ids_and_keep_scope() {
+        let mut db = Library::memory().unwrap();
+        db.enable_server_favorites();
+        let p = db.profile("portal", "Default").unwrap();
+        let other = db.profile("other", "Default").unwrap();
+        let mut movie = item("movie", "catalog-movie", "Movie");
+        movie.raw = r#"{"movie_id":"700"}"#.into();
+        let mut series = item("series", "catalog-series", "Series");
+        series.raw = r#"{"video_id":"900"}"#.into();
+        db.cache_portal_favorites("portal", true, &["700".into(),"900".into()], &[(movie.clone(),vec![]),(series.clone(),vec![])]).unwrap();
+        assert_eq!(db.portal_favorites_fresh("portal",true).unwrap(),Some(true));
+        assert_eq!(db.portal_favorites_fresh("other",true).unwrap(),None);
+        for (kind,id) in [("movie","catalog-movie"),("series","catalog-series")] {
+            let rows=db.server_favorite_entries(p,Some(kind),false,100,0).unwrap();
+            assert_eq!(rows.len(),1);
+            assert_eq!(rows[0].item.id,id);
+            assert!(rows[0].portal_favorite);
+            assert!(db.server_favorite_entries(other,Some(kind),false,100,0).unwrap().is_empty());
+        }
+        assert_eq!(db.server_favorite_entries(p,None,false,1,1).unwrap().len(),1);
+        let query=format!("EXPLAIN QUERY PLAN SELECT m.id FROM portal_favorites pf
+            CROSS JOIN media m INDEXED BY media_provider_video ON m.account=pf.account AND m.kind IN ('movie','series') AND {SERIES_ID}=+pf.id
+            WHERE pf.account=?1 AND pf.scope='vod'");
+        let mut stmt=db.db.prepare(&query).unwrap();
+        let plan=stmt.query_map(["portal"],|r|r.get::<_,String>(3)).unwrap().collect::<Result<Vec<_>>>().unwrap();
+        assert!(plan.iter().any(|line|line.contains("media_provider_video") && line.contains("<expr>=?")), "{plan:?}");
+    }
+    #[test]
     fn portal_favorites_fill_an_empty_catalog_and_respect_profile_visibility() {
         let mut db = Library::memory().unwrap();
         let profile = db.profile("portal", "Default").unwrap();
