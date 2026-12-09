@@ -1,6 +1,7 @@
 use crate::{portals::Portal, state::{Grant, Shared}};
 use axum::{
-    extract::{Path, Query, State, WebSocketUpgrade, ws::{Message, WebSocket}},
+    extract::{MatchedPath, Path, Query, Request, State, WebSocketUpgrade, ws::{Message, WebSocket}},
+    middleware::{self, Next},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -35,7 +36,21 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/portal-favorites", get(crate::media::portal_favorites).post(crate::media::refresh_portal_favorites))
         .route("/api/v1/playback", post(crate::sessions::start))
         .route("/api/v1/playback/{id}", get(crate::sessions::describe).put(crate::sessions::checkpoint).delete(crate::sessions::stop))
+        .route_layer(middleware::from_fn(log_slow_request))
         .with_state(app)
+}
+
+// Record latency without logging bearer tokens, query strings, IDs or stream URLs.
+async fn log_slow_request(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let route = request.extensions().get::<MatchedPath>().map(|p| p.as_str().to_owned()).unwrap_or_default();
+    let started = std::time::Instant::now();
+    let response = next.run(request).await;
+    let elapsed = started.elapsed().as_millis();
+    if elapsed >= 500 {
+        eprintln!("slow API: {method} {route} status={} duration_ms={elapsed}", response.status().as_u16());
+    }
+    response
 }
 
 pub(crate) struct Error(StatusCode, &'static str, &'static str, bool);
@@ -267,13 +282,20 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
         tokio::select! {
             _ = shutdown.changed() => {},
             _ = async {
-                {
-                    let mut state = portal.lock().await;
-                    if portal.connect(&mut state, grant.profile).await.is_err() { return; }
-                }
                 let mut categories = Vec::new();
                 for kind in [Kind::Live, Kind::Movie, Kind::Series] {
-                    let _guard = portal.lock().await;
+                    let (profile, account) = (grant.profile, portal.key.clone());
+                    let warm = app.store.run(move |db| {
+                        let rows = db.cached_categories(profile, kind_name(kind))?;
+                        if rows.is_empty() { return Ok::<_, rusqlite::Error>(false); }
+                        for row in rows {
+                            if !db.category_fresh(&account, kind_name(kind), &row.id)? { return Ok(false); }
+                        }
+                        Ok(true)
+                    }).await.unwrap_or(false);
+                    if warm { continue; }
+                    let mut state = portal.lock().await;
+                    if portal.connect(&mut state, grant.profile).await.is_err() { return; }
                     if let Ok(rows) = refresh_categories(&app, &portal, &grant, kind).await {
                         categories.push((kind, rows));
                     }
