@@ -157,3 +157,46 @@ test('YouTube is explicitly unavailable without server configuration; profile pr
   await page.getByRole('button', { name: 'Link with TV code' }).click();
   await expect(page.getByText('Media Player is not a supported YouTube TV-code receiver.')).toBeVisible();
 });
+
+test('official embedded YouTube receives no grant and saves only trusted playback samples', async ({ page, baseURL }) => {
+  const appOrigin = new URL(baseURL!).origin;
+  const playerOrigin = 'https://player.example.test';
+  const video = { id:'abcdefghijk', title:'Embedded test video', channel:'Fixture channel', published:'2026-12-01T00:00:00Z' };
+  const samples: unknown[] = [];
+  await page.route(url => url.origin === appOrigin && url.pathname === '/', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': response.headers()['content-security-policy'] + '; frame-src ' + playerOrigin } });
+  });
+  await page.route('**/api/v1/youtube/**', async route => {
+    const path = new URL(route.request().url()).pathname.split('/youtube/')[1];
+    if (path === 'status') return route.fulfill({json:{configured:true,connected:true,playback:'official_handoff',automatic_skip:false,tv_code:false,embed_origin:playerOrigin}});
+    if (path === 'preferences') return route.fulfill({json:{categories:[],include_next:true,include_resume:true}});
+    if (path === 'videos') return route.fulfill({json:{items:[video]}});
+    if (path === 'subscriptions' || path === 'queue' || path === 'progress') return route.fulfill({json:{items:[]}});
+    if (path === 'progress/abcdefghijk') {
+      if (route.request().method() === 'PUT') { samples.push(route.request().postDataJSON()); return route.fulfill({json:{updated:true}}); }
+      return route.fulfill({json:{position:12,duration:100,finished:false}});
+    }
+    return route.fulfill({status:404,json:{error:{message:'Not found'}}});
+  });
+  await page.route(playerOrigin + '/youtube-embed?*', async route => {
+    const url = new URL(route.request().url());
+    expect([...url.searchParams.keys()].sort()).toEqual(['session','start','v']);
+    expect(url.searchParams.get('v')).toBe(video.id);
+    expect(url.searchParams.get('start')).toBe('12');
+    expect(route.request().headers()['authorization']).toBeUndefined();
+    const send = { type:'youtube-player',session:url.searchParams.get('session'),status:'playing',positionMs:42000,durationMs:100000 };
+    await route.fulfill({contentType:'text/html',body:'<button id="sample">Sample playback</button><script>document.getElementById("sample").onclick=()=>parent.postMessage('+JSON.stringify(send)+','+JSON.stringify(appOrigin)+')</script>'});
+  });
+  await signIn(page);
+  await page.getByRole('link',{name:'YouTube',exact:true}).click();
+  await page.getByRole('button',{name:/Embedded test video/}).click();
+  await page.getByRole('button',{name:'Play internally'}).click();
+  const frame = page.locator('iframe[title="Embedded test video — YouTube"]');
+  await expect(frame).toBeVisible();
+  const session = new URL((await frame.getAttribute('src'))!).searchParams.get('session');
+  await page.evaluate(session => window.postMessage({type:'youtube-player',session,status:'ended',positionMs:100000,durationMs:100000},location.origin),session);
+  await page.frameLocator('iframe[title="Embedded test video — YouTube"]').getByRole('button',{name:'Sample playback'}).click();
+  await page.getByRole('button',{name:'Back',exact:true}).click();
+  await expect.poll(()=>samples).toEqual([{position:42,duration:100,finished:false}]);
+});
