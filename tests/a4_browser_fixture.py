@@ -1,5 +1,6 @@
 """Launch the production Rust browser entry against an authorized synthetic portal."""
 import json
+import os
 from pathlib import Path
 import re
 import signal
@@ -22,14 +23,14 @@ class BrowserPortal(Portal):
         video = self.server.video
         range_value = self.headers.get("Range")
         if not range_value:
-            return self.send(200, video, "video/mp4")
+            return self.send(200, video, self.server.video_type)
         match = re.fullmatch(r"bytes=(\d+)-(\d*)", range_value)
         if not match or int(match[1]) >= len(video):
             return self.send(416, b"")
         start = int(match[1])
         end = min(int(match[2]) if match[2] else len(video) - 1, len(video) - 1)
         self.send_response(206)
-        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Content-Type", self.server.video_type)
         self.send_header("Content-Range", f"bytes {start}-{end}/{len(video)}")
         self.send_header("Content-Length", str(end - start + 1))
         self.end_headers()
@@ -39,18 +40,22 @@ class BrowserPortal(Portal):
 def main():
     with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), BrowserPortal) as portal:
         root = Path(directory)
-        video = root / "video.mp4"
+        webm = os.environ.get("IPTV_BROWSER_TEST_FORMAT") == "webm"
+        video = root / ("video.webm" if webm else "video.mp4")
+        encoding = ["-c:v", "libvpx", "-deadline", "realtime"] if webm else [
+            "-c:v", "libx264", "-preset", "ultrafast", "-movflags", "+faststart",
+        ]
         subprocess.run([
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-            "testsrc2=size=160x90:rate=15", "-t", "60", "-c:v", "libx264",
-            "-threads", "1", "-preset", "ultrafast", "-movflags", "+faststart", str(video),
+            "testsrc2=size=160x90:rate=15", "-t", "60", *encoding, "-threads", "1", str(video),
         ], check=True)
         portal.mode, portal.trace, portal.leaked = "mag520", [], False
         portal.video = video.read_bytes()
+        portal.video_type = "video/webm" if webm else "video/mp4"
         thread = threading.Thread(target=portal.serve_forever, daemon=True)
         thread.start()
         config = {
-            "listen": "127.0.0.1:4190", "database": "library.sqlite",
+            "listen": os.environ["IPTV_BROWSER_TEST_LISTEN"], "database": "library.sqlite",
             "web_ui": str(ROOT / "apps/web-ui/dist-browser"),
             "accounts": [{"id": "home", "label": "Fixture portal", "settings": "portal.json"}],
             "clients": [

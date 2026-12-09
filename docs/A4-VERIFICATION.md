@@ -21,11 +21,12 @@ Re-run the production-browser verification against the built server and syntheti
 ```sh
 cargo build --locked -p iptv-server
 npm --prefix apps/web-ui run build:browser
-npm --prefix apps/web-ui exec playwright -- install chromium
+npm --prefix apps/web-ui exec playwright -- install chromium firefox
 npm --prefix apps/web-ui run test:browser
+IPTV_BROWSER_TEST_FORMAT=webm npm --prefix apps/web-ui run test:browser -- --browser=firefox
 ```
 
-The test fixture requires Python 3 and FFmpeg with libx264. The [browser workflow](../.github/workflows/browser.yml) runs these checks in CI. Run [Android TV verification](A3-VERIFICATION.md) separately for Media3 and the physical remote.
+The test fixture requires Python 3 and FFmpeg with libx264 and libvpx. The [browser workflow](../.github/workflows/browser.yml) runs Chromium with H.264 MP4 and Firefox with VP8 WebM. The local Firefox runtime advertised no H.264 support, so it uses the WebM fixture. Run [Android TV verification](A3-VERIFICATION.md) separately for Media3 and the physical remote.
 
 ## Browser playback and input
 
@@ -47,7 +48,7 @@ Use the [interactive mockup](../mockup/README.md) and its current captures as th
 
 Automated verification covers the server-served entry, grant validation, events, profiles, real browser playback and lease release against synthetic media, catalog interaction and a narrow viewport.
 
-Local verification passed four production-browser tests, 28 shared UI and Android bridge tests, nine standalone mockup tests, nine shared preview parity tests, 58 Rust tests, 31 Python tests, and both synthetic A2 server modes. APK assembly passed locally. The Rust suite skipped its opt-in transfer test.
+Local verification passed four production-browser tests each in Chromium and Firefox, 28 shared UI and Android bridge tests, nine standalone mockup tests, nine shared preview parity tests, 58 Rust tests, 31 Python tests, and both synthetic A2 server modes. APK assembly passed locally. The Rust suite skipped its opt-in transfer test.
 
 - [ ] Open the deployed HTTPS browser application and verify grant entry, reload, profile selection, and same-origin WebSocket resync.
 - [ ] Verify representative live, movie and episode streams on the supported browsers against an authorized portal. Confirm artwork, seek, tracks where available, resume, and lease cleanup. Record specific incompatible sources and browsers.
