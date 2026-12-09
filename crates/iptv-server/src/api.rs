@@ -48,6 +48,10 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/browser/stream/{client}/{ticket}", get(crate::browser_media::stream))
         .route("/api/v1/details", get(crate::media::details))
         .route("/api/v1/epg", get(crate::media::epg))
+        .route("/api/v1/catchup", get(crate::media::archive))
+        .route("/api/v1/transfers", get(crate::transfers::list).post(crate::transfers::enqueue))
+        .route("/api/v1/transfers/{id}", put(crate::transfers::change).delete(crate::transfers::remove))
+        .route("/api/v1/saved/stream/{client}/{ticket}", get(crate::transfers::stream))
         .route("/api/v1/series", get(crate::media::series).post(crate::media::sync_series))
         .route("/api/v1/search", get(crate::media::search))
         .route("/api/v1/favorites", get(crate::media::favorites).put(crate::media::favorite))
@@ -157,9 +161,10 @@ pub(crate) fn entry(app: &Shared, row: Entry, artwork_base: &str) -> Value {
     let raw = serde_json::from_str(&row.item.raw).unwrap_or(Value::Null);
     let artwork = resolve_entry_artwork(&raw, artwork_base);
     let logo_available = row.item.kind == "live" && app.channel_logos.find(&row.item.title, &raw).is_some();
+    let catchup = row.item.kind == "live" && iptv_providers::stalker::archive_enabled(&raw);
     json!({"id": row.item.id, "kind": row.item.kind, "parent": row.item.parent,
         "title": row.item.title, "channel_number": row.channel_number, "added": row.item.added, "favorite": row.favorite, "portal_favorite": row.portal_favorite,
-        "watched": row.watched, "position": row.position, "artwork": artwork, "logo_available": logo_available})
+        "watched": row.watched, "position": row.position, "artwork": artwork, "logo_available": logo_available,"catchup":catchup})
 }
 
 pub(crate) fn entry_artwork(raw: &str, base: &str) -> Option<String> {
@@ -177,8 +182,8 @@ async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
 }
 
 async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
-    auth(&app, &headers).await?;
-    Ok(Json(json!({"api": 1, "cached_catalog": true, "catalog_refresh": true,
+    let grant = auth(&app, &headers).await?;
+    Ok(Json(json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true,
         "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true})))
 }
 
