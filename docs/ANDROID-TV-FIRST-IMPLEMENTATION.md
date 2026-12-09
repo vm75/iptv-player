@@ -1,8 +1,8 @@
-# Android TV-first implementation plan
+# Android TV and browser implementation plan
 
-**Status:** A0 through A3 accepted. A4 Browser Client Foundation is under verification. See [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md) and [A3](A3-VERIFICATION.md) for evidence and exceptions.
+**Status:** A0 through A4 accepted. A5.1 YouTube and SponsorBlock is next. See [roadmap](ROADMAP.md), [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md), [A3](A3-VERIFICATION.md), [A4](A4-VERIFICATION.md) and [known issues](KNOWN-ISSUES.md).
 
-**Scope:** Rust server, shared production UI, Android TV and browser clients share the Rust server and production UI.
+**Scope:** Rust server, one shared production React UI, Android TV and browser clients. Browser is the desktop client. A desktop wrapper may be considered as the final implementation step only if playback investigation demonstrates an unresolved browser limitation; it must reuse the same UI. Native desktop and Slint development are retired.
 
 **Precedence:** This plan defines the target sequencing in the [roadmap](ROADMAP.md). The [architecture overview](ARCHITECTURE.md) describes the current reference clients and backend. Existing requirements and verified behaviors remain in force unless explicitly changed.
 
@@ -29,7 +29,7 @@
 | Storage | Existing SQLite library and filesystem cache | Reuse existing migrations, queries and download metadata. |
 | Tests | Rust tests, Python reference tests, Playwright, Android instrumentation, browser integration tests | Protocol, state, visuals, navigation and real playback coverage. |
 
-The React/WebView choice is conditional on the Android device proof of concept. If native video composition or remote responsiveness cannot meet the gate, first isolate the problem in the host integration; evaluate Compose for TV as a fallback only with explicit approval because it requires reimplementing visual components. Do not develop two production UIs in parallel.
+The React/WebView approach was accepted for A1–A4 progression. If native video composition or remote responsiveness cannot meet the gate, first isolate the problem in the host integration; evaluate Compose for TV as a fallback only with explicit approval because it requires reimplementing visual components. Do not develop two production UIs in parallel.
 
 Verify which IPTV formats, codecs and stream delivery paths work in the supported browsers.
 
@@ -129,7 +129,7 @@ Use opaque IDs, explicit account/profile scope, pagination, consistent timestamp
 
 ## 6. Protocol preservation (release blocker)
 
-Read [PROTOCOL.md](PROTOCOL.md) and [M6-VERIFICATION.md](M6-VERIFICATION.md) first. Keep src/stalker_tui/lib/stalker.py and stbemu.py as authoritative reference implementations. The existing Rust adapter is not a reason to invent a simplified Stalker variant.
+Read [PROTOCOL.md](PROTOCOL.md) and [protocol verification](PROTOCOL-VERIFICATION.md) first. Keep src/stalker_tui/lib/stalker.py and stbemu.py as authoritative reference implementations. The existing Rust adapter is not a reason to invent a simplified Stalker variant.
 
 1. Record existing Python and Rust test results and enumerate any known differences.
 2. Preserve the existing Rust provider and build a differential fixture harness: run Python and Rust against identical synthetic portal responses; compare request sequence, methods, paths, ordered query serialization where significant, headers, cookies, body fields, retry and cleanup.
@@ -137,7 +137,7 @@ Read [PROTOCOL.md](PROTOCOL.md) and [M6-VERIFICATION.md](M6-VERIFICATION.md) fir
 4. Cover categories, ordered lists, pagination/completeness, deduplication, metadata, EPG, series seasons/episodes/files, favorites verification, catch-up behavior where supported, stream resolution, content user agent and exact release behavior.
 5. Test connection changes: overlapping requests, profile switching, simultaneous clients, reconnects, cancelled playback creation, expired links and server restart. Do not invent a multi-session mode unsupported by the provider.
 6. Keep API tokens/cookies on the server. Pass only media-required headers to clients when direct playback is appropriate; never forward portal API authorization to an unrelated media origin.
-7. Run the existing M6 commands and a server-level authorized portal smoke test using both available provisioned device modes. Record results without credentials, signed URLs or device identifiers. Compare actual playback, EPG, catalog, favorites and release behavior against the Python reference.
+7. Run the existing protocol regression commands and a server-level authorized portal smoke test using both available provisioned device modes. Record results without credentials, signed URLs or device identifiers. Compare actual playback, EPG, catalog, favorites and release behavior against the Python reference.
 
 Do not change reference protocol behavior merely to make Rust tests pass. If Rust differs, fix Rust or document and obtain acceptance of an intentional compatibility change. A Python sidecar is a contingency only if a necessary operation cannot yet be ported faithfully; do not introduce one by default.
 
@@ -188,7 +188,7 @@ References: [YouTube developer policies](https://developers.google.com/youtube/t
 
 ## 10. Security, deployment and observability
 
-- Separate server and client configuration; server owns portal and Google credentials, clients store scoped access tokens in platform secure storage. Protect secret files with restrictive permissions; use a secret store when available. Redact credentials, MAC/device identifiers, media URLs and tokens in logs.
+- Separate server and client configuration; server owns portal and Google credentials, clients currently use scoped grants in platform storage. Replace manually provisioned token entry with password-based login and revocable sessions in A5.2; keep provider credentials server-side. Protect secret files with restrictive permissions; use a secret store when available. Redact credentials, MAC/device identifiers, media URLs and tokens in logs.
 - Require explicit client pairing/authentication even on the LAN; use encrypted transport for remote connections, restrict listening addresses and configure TLS/reverse proxy as appropriate. Avoid open LAN media proxies. Apply CORS, origin validation, WebSocket authentication and request limits.
 - Constrain media proxy URLs and provider redirects to authorized origins; guard against SSRF and DNS rebinding. Handle user-configured local portal addresses through explicit administrator-approved boundaries. Run FFmpeg with validated argument arrays, not shell commands. Enforce source-root boundaries.
 - Provide a server config example, persistent data directories, backup/restore, migration procedures, a service or container deployment option, health/readiness endpoints and structured logs. Keep media files on mounted volumes and secrets out of images. Test a fresh install and restart.
@@ -223,7 +223,7 @@ See the [device checklist](ANDROID-TV.md#chromecast-acceptance-checklist) and th
 - [x] Add iptv-server, configuration, startup/shutdown, authenticated API, WebSocket, SQLite migration and health.
 - [x] Expose existing account/profile/catalog/watch services; preserve scoped identity, snapshots and existing DB data.
 - [x] Port desktop-owned credential/session orchestration into server without GUI dependencies.
-- [x] Implement differential protocol fixtures and server-level M6 parity tests.
+- [x] Implement differential protocol fixtures and server-level protocol parity tests.
 - **Exit:** standalone server works with fixture portal and an authorized real portal; protocol parity passes.
 
 ### A3 — Android TV core vertical slice
@@ -237,22 +237,47 @@ Accepted for A4 after owner Chromecast verification. See [A3 verification](A3-VE
 
 ### A4 — Browser Client Foundation
 
-- Serve the shared browser application from the Rust server and connect the A3 workflows to its API.
-- Qualify mouse, keyboard and responsive interaction with browser automation, keeping Android TV verification.
-- Document supported media and media paths that need browser-specific capabilities.
-- **Exit:** A3 workflows pass on supported browser media. See [A4 verification](A4-VERIFICATION.md).
+**Accepted:** see [A4 verification](A4-VERIFICATION.md) and [known issues](KNOWN-ISSUES.md).
 
-### A5 — Complete Android TV and browser features
+- [x] Serve the shared browser application from the Rust server and connect A3 workflows to its API.
+- [x] Automated browser, Android and server regression verification.
+- [x] Owner accepted the implemented workflows with documented deferred issues.
+- **Exit:** supported workflows accepted; remaining playback and release checks are tracked, not presumed passed.
 
-- Finish personalization, collections and watch workflows across both clients.
-- Implement catch-up where supported, downloads, recordings and Local Library.
-- Complete applicable Settings and qualified YouTube capabilities on both clients.
-- **Exit:** applicable mockup workflows pass against real APIs on both clients.
+### A5 — Complete shared features in both clients
+
+Implement the following subphases in order, using the shared React UI and platform adapters. Keep the [known-issues inventory](KNOWN-ISSUES.md) current.
+
+#### A5.1 — YouTube and SponsorBlock (next)
+
+- Review the existing mockup, A1 feasibility evidence and the capability/policy gates in section 9.
+- Implement supported Google account authorization, subscriptions, browsing and playback for Android TV and browsers through a shared server service and UI.
+- Investigate supported phone pairing separately. Implement SponsorBlock segment lookup, cache and preferences; validate segment timing, skip and undo on permitted players and owned/synthetic media. Do not enable unqualified automated skipping on YouTube.
+- Add server, shared UI, Playwright and Android verification; report capability differences and remaining limitations rather than simulate success.
+- **Exit:** permitted features verified on both clients, limitations documented.
+
+#### A5.2 — Remaining core features and investigation
+
+- Finish personalization, collections, watch workflows, catch-up where supported, downloads, recordings and applicable Settings.
+- Replace manually entered server tokens with password-based login; investigate browser playback, missing artwork and multi-client lease/provider limits.
+- Inventory shared UI and navigation defects as features are exercised; defer broad UI polish.
+
+#### A5.3 — UI and navigation consolidation
+
+- Resolve the identified mockup, focus/navigation, browser history, channel-art and artwork issues using shared components; verify browser and physical remote behavior.
+
+#### A5.4 — Local Library (last planned feature)
+
+- Support server-local Jellyfin-organized folders, multiple user-configured libraries, existing per-folder metadata and artwork, and incremental scans. Do not require a Jellyfin server. Support authorized playback on both clients; preserve user files.
+
+#### A5.5 — Conditional desktop wrapper (last implementation step)
+
+- Only if browser playback investigation demonstrates an unresolved limitation, evaluate a minimal wrapper with a suitable media adapter. Reuse the same UI and server; do not revive separate native desktop development. Skip if browser playback suffices.
 
 ### A6 — Release qualification
 
 - Verify both clients with authorized media, including sustained sessions, restart, recovery, isolation, migrations and performance.
-- Qualify the Android TV APK and documented browser deployment, and obtain owner acceptance.
+- Qualify the Android TV APK and browser deployment (and wrapper only if needed), review remaining known issues, and obtain owner acceptance.
 
 ## 12. Test strategy and quality targets
 
@@ -273,13 +298,12 @@ CI: keep the current Rust checks and existing Python regression suite; add serve
 
 ## 13. Immediate next tasks
 
-1. Establish baseline and freeze the approved mockup and protocol tests.
-2. Implement A1 using fixture data; do not wait for the full server to validate interaction.
-3. Document the measured A1 results and approve the frontend/platform choice.
-4. Implement the Rust server/API and real Android TV vertical slice.
-5. Develop and verify common workflows in both Android TV and browser clients.
+1. Begin A5.1 YouTube and SponsorBlock from accepted A4, following section 9.
+2. Reuse the production shared UI, Rust server and mockup; verify both clients with appropriate tests.
+3. Record capability limitations and new defects in [known issues](KNOWN-ISSUES.md), without broad UI refactoring.
+4. Follow the [roadmap](ROADMAP.md) for the subsequent phases.
 
-Keep [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [requirements](REQUIREMENTS.md) and the [README](../README.md) in sync as implementation proceeds. Retain historical milestone verification records.
+Keep [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [requirements](REQUIREMENTS.md) and the [README](../README.md) in sync. Retain historical acceptance evidence without treating retired milestones as current work.
 
 ### Platform references
 

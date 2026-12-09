@@ -129,7 +129,7 @@ cargo run --locked -p iptv-server -- /path/to/server.json
 ```
 
 In a second terminal, set the six category/title environment variables
-described in [M6 verification](M6-VERIFICATION.md#authorized-portal), then run:
+described in [protocol verification](PROTOCOL-VERIFICATION.md#authorized-portal), then run:
 
 ```sh
 python3 tests/a2_server_smoke.py /path/to/server.json tv --media
@@ -154,7 +154,7 @@ account connection returns 403, and another client's lease returns 404.
 
 CI must pass for the final implementation commit. Authorized live playback,
 manual isolation and restart persistence must be verified. The existing provider
-regression suite covers additional M6 scenarios (transient failure,
+regression suite covers additional protocol regression scenarios (transient failure,
 pagination, favorites and release). Differential parity is a normalized
 protocol comparison, not full byte-for-byte proof. Pairing and credential
 rotation UI, dynamic multi-account/profile selection, downloads/recordings,

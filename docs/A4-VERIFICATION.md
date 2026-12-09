@@ -49,6 +49,10 @@ Use the [interactive mockup](../mockup/README.md) and its current captures as th
 
 ## Acceptance
 
+**Accepted December 9, 2026 for progression to A5.1.** The owner reported most functional checks validated, all automated checks successful and accepted the [known issues](KNOWN-ISSUES.md) for deferral. Specific remaining unchecked manual/release checks below are not claimed as passed.
+
+CI for implementation commit `d764b50` passed: [Browser client](https://github.com/vm75/iptv-player/actions/runs/48319707191), [Android TV](https://github.com/vm75/iptv-player/actions/runs/48319707201), and [A2 server](https://github.com/vm75/iptv-player/actions/runs/48319707225). The browser push workflow [also passed](https://github.com/vm75/iptv-player/actions/runs/48319695356).
+
 Automated verification covers the server-served entry, grant validation, events, profiles, HTTP artwork, ranged same-origin browser playback and lease release against synthetic media, catalog interaction and a narrow viewport.
 
 Local verification passed four production-browser tests each in Chromium and Firefox, 28 shared UI and Android bridge tests, nine standalone mockup tests, nine shared preview parity tests, 58 Rust tests, 31 Python tests, and both synthetic A2 server modes. APK assembly passed locally. The Rust suite skipped its opt-in transfer test.

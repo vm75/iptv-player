@@ -1,5 +1,5 @@
-# Database design (planned)
-SQLite migrations; foreign keys enabled; transactional sync; indexes for profile/account, category membership, title and timestamps. Tables:
+# Database design and implemented schema
+The original conceptual model below is a design reference, not the actual table list. See implemented schema sections for current names. SQLite migrations; foreign keys enabled; transactional sync; indexes for profile/account, category membership, title and timestamps. Conceptual tables:
 - portal_accounts (id, provider_type, config_reference); profiles (id, account_id, name).
 - media_items (id, account_id, kind, provider_id, parent_id, title, provider_added_at, first_seen_at, availability); stable scoped identity; include parent scope where IDs are reused.
 - categories (id, account_id, kind, provider_id, name); media_categories (media_id, category_id).
@@ -11,7 +11,7 @@ SQLite migrations; foreign keys enabled; transactional sync; indexes for profile
 Everything is a query over visible category membership, not a stored duplicate list. Items in multiple categories remain visible if any included category remains. Pin favorites before chosen sort with deterministic ID tie-break. Failed or partial sync never implies removal. Preserve personalization for unavailable media. Caught-up status is derived from known episodes; unknown/incomplete episodes must not imply caught up.
 
 ## Implemented schema v3
-The implemented names differ from the original planned names above. The library uses `profiles`, `media`, `categories`, `membership`, `sync_state`, `exclusions`, `favorites`, `watch`, `series_nodes`, `series_scopes`, `series_episodes`, `episode_identity`, `series_coverage`, `catalog_order`, and `metadata` from v1/v2. M3 adds:
+The implemented names differ from the original planned names above. The library uses `profiles`, `media`, `categories`, `membership`, `sync_state`, `exclusions`, `favorites`, `watch`, `series_nodes`, `series_scopes`, `series_episodes`, `episode_identity`, `series_coverage`, `catalog_order`, and `metadata` from v1/v2. Schema v3 adds:
 - `watch_sessions`: session ID, profile, media kind/ID, title, start/end timestamps, last position, duration, accumulated actual playing seconds, completed flag. A 30-second minimum applies to recent views; short sessions may still update resume state. Legacy `watch.last_played` contributes to recent VOD history.
 - `profile_preferences`: key/value settings scoped by profile; catalog sort is the first exposed preference.
 - `portal_favorites`: account/channel IDs, independent of local favorites.
