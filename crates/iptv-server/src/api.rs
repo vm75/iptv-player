@@ -18,6 +18,7 @@ pub fn router(app: Shared) -> Router {
     Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/login", post(crate::login::login).delete(crate::login::logout))
+        .route("/api/v1/password", get(crate::login::password_status).put(crate::login::set_password))
         .route("/api/v1/youtube/status", get(crate::youtube::status))
         .route("/api/v1/youtube/connect", post(crate::youtube::connect).delete(crate::youtube::disconnect))
         .route("/api/v1/youtube/subscriptions", get(crate::youtube::subscriptions))
