@@ -6,6 +6,7 @@ mod portals;
 mod state;
 mod media;
 mod sessions;
+mod youtube;
 
 #[tokio::main]
 async fn main() {
@@ -25,6 +26,7 @@ async fn run() -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(address).await
         .map_err(|error| format!("Cannot bind listener at {address}: {error}"))?;
     let shutdown = app.shutdown.clone();
+    let youtube_task = tokio::spawn(youtube::maintain(app.clone()));
     let reaper = tokio::spawn(sessions::reap(app.clone()));
     for grant in app.default_grants() {
         tokio::spawn(api::maintain_catalog(app.clone(), grant.clone()));
@@ -41,6 +43,7 @@ async fn run() -> Result<(), String> {
         }).await;
     app.shutdown.send_replace(true);
     let _ = reaper.await;
+    let _ = youtube_task.await;
     app.stop().await;
     result.map_err(|_| "HTTP server failed".into())
 }

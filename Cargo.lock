@@ -1085,6 +1085,7 @@ name = "iptv-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "getrandom 0.4.3",
  "hashlink",
@@ -1092,6 +1093,7 @@ dependencies = [
  "iptv-library",
  "iptv-providers",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

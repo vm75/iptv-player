@@ -48,6 +48,7 @@ impl Events {
 }
 
 pub struct App {
+    pub youtube: crate::youtube::Youtube,
     pub store: Store,
     pub reads: Store,
     pub history_reads: Store,
@@ -66,6 +67,8 @@ impl App {
         if config.accounts.len() > 32 || config.clients.is_empty() || config.clients.len() > 128 {
             return Err("Invalid server configuration or account/client limits".into());
         }
+        let youtube = crate::youtube::Youtube::new(&config.database)?;
+        youtube.validate_owner(&config.clients)?;
         let mut accounts = HashMap::new();
         let mut keys = HashSet::new();
         let browser_media = config.web_ui.as_ref().map(|_| crate::browser_media::BrowserMedia::new(&config.database)).transpose()?;
@@ -141,7 +144,7 @@ impl App {
             (id, Arc::new(Portal::new(key, label, config, origins, store.clone())))).collect();
         let (shutdown, _) = watch::channel(false);
         let sessions = grants.iter().map(|grant| (grant.client.clone(), tokio::sync::Mutex::new(None))).collect();
-        Ok(Arc::new(Self { store, reads, history_reads, portals, grants, sessions, browser_media, events: Events::new(), shutdown }))
+        Ok(Arc::new(Self { youtube, store, reads, history_reads, portals, grants, sessions, browser_media, events: Events::new(), shutdown }))
     }
 
     /// Deterministic default: the first configured grant on each account.

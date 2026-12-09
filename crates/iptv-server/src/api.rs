@@ -17,6 +17,11 @@ use tokio::sync::{broadcast, oneshot};
 pub fn router(app: Shared) -> Router {
     Router::new()
         .route("/api/v1/health", get(health))
+        .route("/api/v1/youtube/status", get(crate::youtube::status))
+        .route("/api/v1/youtube/connect", post(crate::youtube::connect).delete(crate::youtube::disconnect))
+        .route("/api/v1/youtube/subscriptions", get(crate::youtube::subscriptions))
+        .route("/api/v1/youtube/videos", get(crate::youtube::videos))
+        .route("/api/v1/youtube/queue", get(crate::youtube::queue).put(crate::youtube::set_queue))
         .route("/api/v1/capabilities", get(capabilities))
         .route("/api/v1/portals", get(portals))
         .route("/api/v1/portals/{id}/connection", get(connection).post(connect))
