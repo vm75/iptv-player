@@ -10,10 +10,11 @@ import { browserPlayer } from './browser-player';
 import { Artwork, ArtworkLoader, Button, Card, Dialog, Empty, Favorite, Filter, Heading, IconButton, Row, Shelf, Tabs, Thumbnail } from './ui';
 import { clock, type Media } from './catalog';
 import { ServerYouTube, YouTubeSettings, VideoDetails } from './server-youtube';
+import { NativeYouTubePlayer } from './server-youtube-player';
 
-type Page = 'Home' | 'Live TV' | 'Movies' | 'TV Series' | 'Search' | 'Favorites' | 'Watch History' | 'Settings' | 'YouTube' | 'Downloads' | 'Details' | 'Player';
+type Page = 'Home' | 'Live TV' | 'Movies' | 'TV Series' | 'Search' | 'Favorites' | 'Watch History' | 'Settings' | 'YouTube' | 'Downloads' | 'Details' | 'Player' | 'YouTube Player';
 let nextEntry = 10000;
-type Route = { page: Page; item?: ServerItem; selection?: Selection; episode?: string; settingsTab?: string };
+type Route = { page: Page; item?: ServerItem; selection?: Selection; episode?: string; settingsTab?: string; youtube?: YouTubeVideo };
 const kinds: Record<string, ServerKind> = { 'Live TV': 'live', Movies: 'movie', 'TV Series': 'series' };
 const names: Record<ServerItem['kind'], Media['kind']> = { live: 'Live TV', movie: 'Movies', series: 'TV Series', episode: 'TV Series' };
 type ArtworkOptions = { detail?: boolean; catalogId?: string | null };
@@ -274,6 +275,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     try { await api.favorite(item.kind, item.id, !item.favorite); setNotice(''); retry(); }
     catch (e) { setNotice(errorText(e)); }
   }
+  const playYouTube = (video: YouTubeVideo) => go({ page: 'YouTube Player', youtube: video });
   const action = { api, grantId: grant.id, revision, retry, open, play, favorite, playback, back, notice: setNotice };
   const links = [['Home', House], ['Live TV', Tv], ['Movies', Film], ['TV Series', Film], ['YouTube', Play],
     ['Search', Search], ['Favorites', Heart], ['Watch History', Clock], ['Downloads', ArrowDown], ['Settings', Settings]] as const;
@@ -281,10 +283,12 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
   if (!info.value && (route.page !== 'Home' || info.error)) content = <><Heading title="Server connection" />
     <Status result={info} retry={() => { setIdentityRevision(value => value + 1); retry(); }} /><Button onClick={chooseGrant}>Choose another connection</Button>{profileId !== undefined && <Button onClick={() => chooseProfile()}>Use default profile</Button>}</>;
   else switch (route.page) {
-    case 'Home': content = <ServerHome {...action} bridge={bridge} grant={grant} />; break;
-    case 'YouTube': content = <ServerYouTube api={api} grant={grant} bridge={bridge} settings={() => go({ page: 'Settings', settingsTab: 'YouTube' })} />; break;
+    case 'Home': content = <ServerHome {...action} bridge={bridge} grant={grant} playYouTube={playYouTube} />; break;
+    case 'YouTube': content = <ServerYouTube api={api} grant={grant} bridge={bridge} play={playYouTube} settings={() => go({ page: 'Settings', settingsTab: 'YouTube' })} />; break;
     case 'Live TV': case 'Movies': case 'TV Series': content = <ServerBrowse key={route.page} {...action} kind={kinds[route.page]} selected={route.item} />; break;
     case 'Details': content = route.item && <ServerDetails key={itemKey(route.item.kind, route.item.id)} {...action} item={route.item} />; break;
+    case 'YouTube Player': content = route.youtube && <NativeYouTubePlayer key={route.youtube.id} api={api} video={route.youtube} back={back} changed={retry}
+      official={() => bridge.openExternal(grant.id,'https://www.youtube.com/watch?v=' + encodeURIComponent(route.youtube!.id))} />; break;
     case 'Player': content = route.item && route.selection && <ServerVideo key={JSON.stringify(route.selection)} playback={playback} selection={route.selection} title={route.item.title} episode={route.episode} back={back}
       backToHome={stack.current.at(-1)?.route.page === 'Home'} />; break;
     case 'Search': case 'Favorites': case 'Watch History': content = <ServerList key={route.page} {...action} page={route.page} />; break;
@@ -293,7 +297,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
       switchProfile={switchProfile} refreshProfiles={refreshProfiles} initialTab={route.settingsTab} />; break;
     default: content = <><Heading title={route.page} /><Empty>Not available in A3.</Empty></>;
   }
-  if (route.page === 'Player' && info.value) return <ViewEntry.Provider value={entry}>{content}</ViewEntry.Provider>;
+  if ((route.page === 'Player' || route.page === 'YouTube Player') && info.value) return <ViewEntry.Provider value={entry}>{content}</ViewEntry.Provider>;
   return <div className={'shell page-' + route.page.toLowerCase().replace(/ /g, '-')}>
     <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><div className="sidebar-brand"><span><Play fill="currentColor" /></span><strong>IPTV Desktop</strong>
       {bridge.platform === 'browser' && <IconButton ref={menuButton} className="mobile-menu" label={mobileOpen ? 'Close navigation' : 'Open navigation'}
@@ -336,7 +340,7 @@ function ItemCard({ item, grantId, catalogId, open, favorite, onHold }: {
     </footer></Dialog>}</>;
 }
 
-function ServerHome({ bridge, grant, ...actions }: Actions & { bridge: ServerBridge; grant: SavedGrant }) {
+function ServerHome({ bridge, grant, playYouTube, ...actions }: Actions & { bridge: ServerBridge; grant: SavedGrant; playYouTube: (video: YouTubeVideo) => void }) {
   const [selected, setSelected] = useState<YouTubeVideo>();
   useBackLayer(!!selected, () => setSelected(undefined));
   const queue = useLoad('youtube-home', actions.revision, async () => {
@@ -345,6 +349,16 @@ function ServerHome({ bridge, grant, ...actions }: Actions & { bridge: ServerBri
     const preferences = await actions.api.youtubePreferences();
     return preferences.include_next ? (await actions.api.youtubeQueue()).items : [];
   });
+  const resume = useLoad('youtube-resume', actions.revision, async () => {
+    const status = await actions.api.youtubeStatus().catch(() => undefined);
+    if (!status?.connected || !(await actions.api.youtubePreferences()).include_resume) return [];
+    return (await actions.api.youtubeResume()).items;
+  });
+  const resumeCards = resume.value?.map(video => <Card key={'youtube:resume:' + video.id} item={{
+    id: 'youtube:resume:' + video.id, title: video.title, kind: 'YouTube', color: '#374958',
+    meta: video.channel, category: video.channel,
+    artwork: video.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: video.artwork }) : video.artwork) : undefined,
+  }} progress={video.position / video.duration} caption={video.channel + ' · Resume at ' + clock(video.position)} open={() => setSelected(video)} />);
   const cards = queue.value?.map(video => <Card key={'youtube:' + video.id} item={{
     id: 'youtube:' + video.id, title: video.title, kind: 'YouTube', color: '#374958',
     meta: video.channel, category: video.channel,
@@ -352,10 +366,11 @@ function ServerHome({ bridge, grant, ...actions }: Actions & { bridge: ServerBri
   }} open={() => setSelected(video)} />);
   return <div className="home"><Heading title="Home" />
     <HomeShelf {...actions} view="live" title="Recently Opened Channels" />
-    <HomeShelf {...actions} view="resume" title="Continue Watching" />
+    <HomeShelf {...actions} view="resume" title="Continue Watching" extra={resumeCards} extraCount={resumeCards?.length ?? 0} />
     <HomeShelf {...actions} view="next" title="Watch Next" extra={cards} extraCount={cards?.length ?? 0} />
+    {resume.error && <p role="alert">YouTube Continue Watching unavailable. <Button onClick={actions.retry}>Retry</Button></p>}
     {queue.error && <p role="alert">YouTube Watch Next unavailable. <Button onClick={actions.retry}>Retry</Button></p>}
-    {selected && <VideoDetails api={actions.api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} queued queueChanged={actions.retry} />}
+    {selected && <VideoDetails api={actions.api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} queued={!!queue.value?.some(v => v.id === selected.id)} queueChanged={actions.retry} play={playYouTube} />}
   </div>;
 }
 

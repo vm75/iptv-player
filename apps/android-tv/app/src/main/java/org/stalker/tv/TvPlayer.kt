@@ -49,6 +49,7 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     private val handler = Handler(Looper.getMainLooper())
     private val youtubeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var youtubeResolution: java.util.concurrent.Future<*>? = null
+    private var youtubeEpoch = 0L
     private var generation = 0L
     private var reply: JavaScriptReplyProxy? = null
     private var active = false
@@ -92,8 +93,10 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     }
 
     private fun load(media: JSONObject) {
+        youtubeEpoch++
         youtubeResolution?.cancel(true)
         youtubeResolution = null
+        handler.removeCallbacks(tick)
         active = false
         if (engine.isInitialized()) {
             player.stop()
@@ -107,12 +110,13 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
         if (youtubeId.isNotEmpty()) {
             require(YouTubeEngine.available && youtubeId.matches(Regex("[A-Za-z0-9_-]{11}")))
             val requestGeneration = generation
+            val requestEpoch = youtubeEpoch
             val start = media.optLong("resumeMs").coerceAtLeast(0)
             publish()
             youtubeResolution = youtubeExecutor.submit {
                 val result = runCatching { YouTubeEngine.resolve(activity.applicationContext, youtubeId) }
                 handler.post {
-                    if (!active || generation != requestGeneration) return@post
+                    if (!active || generation != requestGeneration || youtubeEpoch != requestEpoch) return@post
                     youtubeResolution = null
                     result.fold(onSuccess = { resolved ->
                         try {
@@ -384,6 +388,7 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     }
 
     private fun stop() {
+        youtubeEpoch++
         youtubeResolution?.cancel(true)
         youtubeResolution = null
         active = false
@@ -407,6 +412,8 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     }
 
     fun close() {
+        active = false
+        youtubeEpoch++
         youtubeResolution?.cancel(true)
         youtubeExecutor.shutdownNow()
         reply = null

@@ -22,7 +22,9 @@ export type YouTubeStatus = { configured: boolean; connected: boolean; playback:
 export type YouTubeChannel = { id: string; title: string; artwork?: string | null };
 export type YouTubeVideo = { id: string; title: string; channel: string; published: string; artwork?: string | null };
 export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean };
-export type YouTubePreferences = { categories: string[]; include_next: boolean };
+export type YouTubePreferences = { categories: string[]; include_next: boolean; include_resume?: boolean };
+export type YouTubeResume = YouTubeVideo & { position: number; duration: number };
+export type YouTubeProgress = { position: number; duration: number; finished: boolean };
 export type YouTubeSegment = { segment: [number, number]; category: string; actionType: 'skip' };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 export interface Transport {
@@ -100,6 +102,9 @@ export class ServerApi {
   }
   youtubePreferences() { return this.call<YouTubePreferences>('GET', endpoint('youtube/preferences')); }
   setYouTubePreferences(preferences: YouTubePreferences) { return this.call<YouTubePreferences>('PUT', endpoint('youtube/preferences'), preferences); }
+  youtubeResume() { return this.call<YouTubePage<YouTubeResume>>('GET', endpoint('youtube/progress')); }
+  youtubeProgress(id: string) { return this.call<{ position: number; duration: number }>('GET', endpoint('youtube/progress/' + encodeURIComponent(id))); }
+  setYouTubeProgress(id: string, progress: YouTubeProgress) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/progress/' + encodeURIComponent(id)), progress); }
   youtubeQueue() { return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/queue')); }
   setYouTubeQueue(id: string, add: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/queue'), { id, add }); }
   youtubeSegments(id: string) { return this.call<{ segments: YouTubeSegment[]; automatic_skip: false }>('GET', endpoint('youtube/segments/' + encodeURIComponent(id))); }

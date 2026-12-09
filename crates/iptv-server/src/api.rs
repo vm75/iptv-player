@@ -24,6 +24,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/youtube/subscriptions", get(crate::youtube::subscriptions))
         .route("/api/v1/youtube/videos", get(crate::youtube::videos))
         .route("/api/v1/youtube/queue", get(crate::youtube::queue).put(crate::youtube::set_queue))
+        .route("/api/v1/youtube/progress", get(crate::youtube::resume_shelf))
+        .route("/api/v1/youtube/progress/{id}", get(crate::youtube::progress).put(crate::youtube::set_progress))
         .route("/api/v1/youtube/preferences", get(crate::youtube::preferences).put(crate::youtube::set_preferences))
         .route("/api/v1/youtube/segments/{id}", get(crate::youtube::segments))
         .route("/api/v1/capabilities", get(capabilities))

@@ -234,6 +234,7 @@ pub async fn disconnect(State(app): State<Shared>, headers: HeaderMap) -> Result
     app.store.run(move |db| {
         for profile in db.connection_profiles(&key,&client,base)? {
             db.set_preference(profile.id,"youtube_watch_next","[]")?;
+            db.set_preference(profile.id,PROGRESS_KEY,"[]")?;
         }
         Ok::<_, rusqlite::Error>(())
     }).await.map_err(|_| Error::internal())?;
@@ -354,29 +355,37 @@ pub async fn videos(State(app): State<Shared>, headers: HeaderMap, Query(query):
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Preferences { categories: Vec<String>, #[serde(default = "default_next")] include_next: bool }
+pub struct Preferences { categories: Vec<String>, #[serde(default = "default_next")] include_next: bool, #[serde(default)] include_resume: bool }
 fn default_next() -> bool { true }
-impl Default for Preferences { fn default()->Self { Self { categories: vec![], include_next: true } } }
+impl Default for Preferences { fn default()->Self { Self { categories: vec![], include_next: true, include_resume: false } } }
 fn valid_preferences(p: &Preferences) -> bool {
     p.categories.len() <= CATEGORIES.len() && p.categories.iter().all(|s| CATEGORIES.contains(&s.as_str())) &&
         p.categories.iter().enumerate().all(|(i,s)| !p.categories[..i].contains(s))
+}
+fn parse_preferences(raw: Option<String>) -> Preferences {
+    raw.and_then(|s| serde_json::from_str::<Preferences>(&s).ok()).filter(valid_preferences).unwrap_or_default()
 }
 pub async fn preferences(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
     let profile = grant.profile;
     let raw = app.store.run(move |db| db.preference(profile,"youtube_sponsorblock")).await.map_err(|_| Error::internal())?;
-    let p = raw.and_then(|s| serde_json::from_str::<Preferences>(&s).ok()).filter(valid_preferences).unwrap_or_default();
+    let p = parse_preferences(raw);
     Ok(Json(json!(p)))
 }
 pub async fn set_preferences(State(app): State<Shared>, headers: HeaderMap, Json(p): Json<Preferences>) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
     if !valid_preferences(&p) { return Err(Error::invalid()); }
     let profile = grant.profile; let raw = serde_json::to_string(&p).map_err(|_| Error::internal())?;
-    app.store.run(move |db| db.set_preference(profile,"youtube_sponsorblock",&raw)).await.map_err(|_| Error::internal())?;
+    let resume = p.include_resume;
+    app.store.run(move |db| {
+        db.set_preference(profile,"youtube_sponsorblock",&raw)?;
+        if !resume { db.set_preference(profile,PROGRESS_KEY,"[]")?; }
+        Ok::<_,rusqlite::Error>(())
+    }).await.map_err(|_| Error::internal())?;
     Ok(Json(json!(p)))
 }
 // Watch Next is an explicit local queue, not inferred watch history. IDs expire after
-// 30 days; no YouTube titles, thumbnails or watch positions are persisted.
+// 30 days; queue metadata is fetched on demand. Resume checkpoints are stored separately.
 #[derive(Clone, Serialize, Deserialize)]
 struct Queued { id: String, added: u64 }
 const QUEUE_KEY: &str = "youtube_watch_next";
@@ -446,6 +455,93 @@ pub async fn set_queue(State(app): State<Shared>, headers: HeaderMap, Json(input
     Ok(Json(json!({"updated":true})))
 }
 
+// App-local playback state, never written to Google history. Opt-in, profile-scoped,
+// bounded to 50 videos, with metadata refreshed on demand and a 30-day expiry.
+const PROGRESS_KEY: &str = "youtube_progress";
+const MAX_DURATION: u64 = 7 * 24 * 3600;
+#[derive(Clone, Serialize, Deserialize)]
+struct ResumeRow { id: String, position: u64, duration: u64, finished: bool, updated: u64 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgressSample { position: u64, duration: u64, finished: bool }
+fn valid_sample(position: u64, duration: u64) -> bool {
+    duration > 0 && duration <= MAX_DURATION && position <= duration
+}
+fn read_resume(raw: Option<String>, now: u64) -> Vec<ResumeRow> {
+    let mut rows: Vec<ResumeRow> = raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    rows.retain(|r| valid_video(&r.id) && valid_sample(r.position,r.duration) &&
+        r.updated <= now && now-r.updated < QUEUE_TTL);
+    rows.sort_by(|a,b| b.updated.cmp(&a.updated));
+    rows.truncate(QUEUE_LIMIT);
+    rows
+}
+pub async fn progress(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
+    let grant = api::auth(&app,&headers).await?;
+    app.youtube.owner(&grant.client)?;
+    if !valid_video(&id) { return Err(Error::invalid()); }
+    let account = app.youtube.account.lock().await;
+    if account.refresh.is_none() { return Err(Error::forbidden()); }
+    let profile = grant.profile;
+    let row = app.store.run(move |db| {
+        let prefs = parse_preferences(db.preference(profile,"youtube_sponsorblock")?);
+        let rows = if prefs.include_resume { read_resume(db.preference(profile,PROGRESS_KEY)?,epoch()) } else { vec![] };
+        db.set_preference(profile,PROGRESS_KEY,&serde_json::to_string(&rows).expect("resume JSON"))?;
+        Ok::<_,rusqlite::Error>(rows.into_iter().find(|r| r.id==id && !r.finished))
+    }).await.map_err(|_| Error::internal())?;
+    Ok(Json(row.map(|r| json!({"position":r.position,"duration":r.duration})).unwrap_or_else(|| json!({"position":0,"duration":0}))))
+}
+pub async fn set_progress(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>, Json(sample): Json<ProgressSample>) -> Result<Json<Value>> {
+    let grant = api::auth(&app,&headers).await?;
+    app.youtube.owner(&grant.client)?;
+    if !valid_video(&id) || !valid_sample(sample.position,sample.duration) { return Err(Error::invalid()); }
+    let account = app.youtube.account.lock().await;
+    if account.refresh.is_none() { return Err(Error::forbidden()); }
+    let profile = grant.profile;
+    let enabled = app.store.run(move |db| {
+        if !parse_preferences(db.preference(profile,"youtube_sponsorblock")?).include_resume {
+            return Ok::<_,rusqlite::Error>(false);
+        }
+        let now = epoch();
+        let mut rows = read_resume(db.preference(profile,PROGRESS_KEY)?,now);
+        rows.retain(|r| r.id!=id);
+        if sample.finished {
+            let mut queue = read_queue(db.preference(profile,QUEUE_KEY)?,now);
+            queue.retain(|r| r.id!=id);
+            db.set_preference(profile,QUEUE_KEY,&queue_json(&queue))?;
+        }
+        rows.insert(0,ResumeRow{id,position:sample.position,duration:sample.duration,finished:sample.finished,updated:now});
+        rows.truncate(QUEUE_LIMIT);
+        db.set_preference(profile,PROGRESS_KEY,&serde_json::to_string(&rows).expect("resume JSON"))?;
+        Ok(true)
+    }).await.map_err(|_| Error::internal())?;
+    if !enabled { return Err(Error::forbidden()); }
+    Ok(Json(json!({"updated":true})))
+}
+pub async fn resume_shelf(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    let grant = api::auth(&app,&headers).await?;
+    let config = app.youtube.owner(&grant.client)?;
+    let mut account = app.youtube.account.lock().await;
+    if account.refresh.is_none() { return Err(Error::forbidden()); }
+    let profile = grant.profile;
+    let rows = app.store.run(move |db| {
+        let prefs = parse_preferences(db.preference(profile,"youtube_sponsorblock")?);
+        let rows = if prefs.include_resume { read_resume(db.preference(profile,PROGRESS_KEY)?,epoch()) } else { vec![] };
+        db.set_preference(profile,PROGRESS_KEY,&serde_json::to_string(&rows).expect("resume JSON"))?;
+        Ok::<_,rusqlite::Error>(rows.into_iter().filter(|r| !r.finished && r.position>0 && r.position<r.duration).collect::<Vec<_>>())
+    }).await.map_err(|_| Error::internal())?;
+    if rows.is_empty() { return Ok(Json(json!({"items":[]}))); }
+    let token = app.youtube.access(&mut account,config).await?;
+    let ids = rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>().join(",");
+    let data = fetch_data(&app.youtube.http,&token,"videos",&[("part","snippet"),("id",&ids)]).await?;
+    let items: Vec<_> = rows.into_iter().filter_map(|r| {
+        let video = data["items"].as_array()?.iter().find(|v| v["id"].as_str()==Some(r.id.as_str()))?;
+        let s = &video["snippet"];
+        Some(json!({"id":r.id,"title":text(s,"title"),"channel":text(s,"channelTitle"),"published":text(s,"publishedAt"),
+            "artwork":thumbnail(s),"position":r.position,"duration":r.duration}))
+    }).collect();
+    Ok(Json(json!({"items":items})))
+}
+
 fn extract_segments(value: &Value, id: &str) -> Vec<Segment> {
     let mut out: Vec<_> = value.as_array().into_iter().flatten().filter(|v| v["videoID"].as_str()==Some(id))
         .flat_map(|v| v["segments"].as_array().into_iter().flatten())
@@ -496,6 +592,20 @@ mod tests {
         assert_eq!(rows[0].id,"abcdefghijk");
     }
     #[test]
+    fn progress_is_opt_in_bounded_and_expiring() {
+        assert!(!parse_preferences(Some(r#"{"categories":[],"include_next":true}"#.into())).include_resume);
+        assert!(valid_sample(12,100));
+        assert!(!valid_sample(101,100));
+        assert!(!valid_sample(0,0));
+        let now = QUEUE_TTL + 100;
+        let raw = json!([{"id":"abcdefghijk","position":10,"duration":30,"finished":false,"updated":now-1},
+            {"id":"zzzzzzzzzzz","position":1,"duration":30,"finished":false,"updated":1},
+            {"id":"yyyyyyyyyyy","position":31,"duration":30,"finished":false,"updated":now}]);
+        let rows = read_resume(Some(raw.to_string()),now);
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0].id,"abcdefghijk");
+    }
+    #[test]
     fn exact_video_match_and_valid_segments() {
         let v = json!([{"videoID":"abcdefghijk","segments":[
             {"segment":[9,12],"category":"intro","actionType":"skip"},
@@ -506,6 +616,6 @@ mod tests {
         let result=extract_segments(&v,"abcdefghijk");
         assert_eq!(result.len(),2); assert_eq!(result[0].segment,[2.,3.]);
         assert!(!valid_video("../abcdefgh")); assert!(valid_video("abcdefghijk"));
-        assert!(!valid_preferences(&Preferences { categories: vec!["sponsor".into(),"sponsor".into()], include_next: true }));
+        assert!(!valid_preferences(&Preferences { categories: vec!["sponsor".into(),"sponsor".into()], include_next: true, include_resume: false }));
     }
 }
