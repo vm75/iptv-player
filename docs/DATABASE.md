@@ -47,3 +47,7 @@ GTK stores the active portal in `portal.json` beside `library.sqlite`. See [GTK 
 ## Schema v8 — server connection profiles
 
 `client_profiles` associates additional profiles with a configured client and its default profile. Watch rows, history, exclusions and preferences retain their profile keys. `server_favorites` is keyed by portal account, media kind and ID. The migration copies the union of existing local favorites into this server list without deleting legacy rows; legacy clients retain profile-local favorites. Server writes update the shared list only.
+
+## Schema v9 — indexed server favorites
+
+`media_provider_video` indexes the canonical provider video ID by portal account and media kind, including IDs that differ from catalog IDs. Server favorite reads start from the favorite sets and join indexed media IDs, without traversing the episode hierarchy. `portal_favorite_refresh` records successful live and VOD snapshots, including empty results; failed refreshes preserve the previous snapshot.
