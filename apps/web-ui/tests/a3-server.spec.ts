@@ -636,13 +636,14 @@ test('settings tabs transfer focus to the active panel and back', async ({ page 
 });
 
 test('profile menu opens on current profile and Down selects the next profile', async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('test-profiles', JSON.stringify([
-      { id: 1, account: 'test', client: 'tv', name: 'Test profile', default: true },
-      { id: 2, account: 'test', client: 'tv', name: 'Family', default: false },
-    ]));
-  });
   await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Profile Management', exact: true }).click();
+  await page.getByRole('button', { name: 'Add profile', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Add profile' });
+  await editor.getByRole('textbox', { name: 'Profile name', exact: true }).fill('Family');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('Family', { exact: true })).toBeVisible();
   const toggle = page.locator('.profile-control > button');
   await expect(toggle).toContainText('Test profile');
   await toggle.focus();
