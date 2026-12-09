@@ -1,7 +1,9 @@
 import { useState } from 'react';
+import { BrowseOrderControls } from './browse-order';
+import type { BrowseSort } from './server-api';
 import { useViewState } from './navigation';
 import { ArrowDown, Check, Grid2X2, Heart, List, MoreHorizontal, Play, Settings } from 'lucide-react';
-import { episodes, getMedia, groups, media, movies, recentChannels, series, type Media, type Section } from './catalog';
+import { channels, episodes, getMedia, groups, media, movies, recentChannels, series, type Media, type Section } from './catalog';
 import { matches, useSession } from './session';
 import { Artwork, Button, Card, Empty, Favorite, Filter, Heading, IconButton, Row, Shelf, Tabs } from './ui';
 
@@ -43,30 +45,40 @@ export function useBrowse(section: Section) {
   const [category, setCategory] = useViewState('category', groups[section].all);
   const [query, setQuery] = useViewState('filter', '');
   const [list, setList] = useViewState('list', false);
+  const [sort, setSort] = useViewState<BrowseSort>('browse-sort', 'name');
+  const [pinFavorites, setPinFavorites] = useViewState('browse-pin', true);
   const { profile, visible } = useSession();
   const selected = profile.excluded[section].includes(category) ? groups[section].all : category;
   const includes = (item: Media) => visible(item) && matches(item.title, query) &&
     (selected === groups[section].all || (selected === 'Favorites' ? profile.favorites.includes(item.id) : selected === item.category));
+  const source = section === 'Live TV' ? channels : section === 'Movies' ? movies : series;
+  const items = source.filter(includes).sort((a,b) => {
+    if (pinFavorites) {
+      const pinned = Number(profile.favorites.includes(b.id)) - Number(profile.favorites.includes(a.id));
+      if (pinned) return pinned;
+    }
+    if (sort === 'channel_number' || sort === 'channel_number_desc')
+      return (source.indexOf(a) - source.indexOf(b)) * (sort === 'channel_number' ? 1 : -1);
+    // The fixture has no update timestamps; its supplied order stands in for newest-first.
+    if (sort === 'updated') return source.indexOf(a) - source.indexOf(b);
+    return a.title.localeCompare(b.title) * (sort === 'name_desc' ? -1 : 1);
+  });
   const tools = <><Filter label={`Filter ${section === 'Live TV' ? 'channels' : section.toLowerCase()}...`} value={query} change={setQuery} />
-    <IconButton label="List view" aria-pressed={list} onClick={() => setList(true)}><List /></IconButton>
-    <IconButton label="Grid view" aria-pressed={!list} onClick={() => setList(false)}><Grid2X2 /></IconButton></>;
-  return { category: selected, setCategory, includes, list, tools };
+    <div className="browse-actions" role="group" aria-label="Browse actions"><IconButton label="List view" aria-pressed={list} onClick={() => setList(true)}><List /></IconButton>
+    <IconButton label="Grid view" aria-pressed={!list} onClick={() => setList(false)}><Grid2X2 /></IconButton>
+    <BrowseOrderControls kind={section === 'Live TV' ? 'live' : section === 'Movies' ? 'movie' : 'series'}
+      sort={sort} pinFavorites={pinFavorites} favoritesOnly={selected === 'Favorites'}
+      changeSort={setSort} changePin={setPinFavorites} /></div></>;
+  return { category: selected, setCategory, includes, items, list, tools };
 }
 
 export function Browse({ section }: { section: 'Movies' | 'TV Series' }) {
-  const { list, tools, category, setCategory, includes } = useBrowse(section);
+  const { list, tools, category, setCategory, items } = useBrowse(section);
   const { open, profile, favorite } = useSession();
   const card = useCards();
-  const [sort, setSort] = useViewState('sort', 'default');
-  const items = (section === 'Movies' ? movies : series).filter(includes);
-  if (sort === 'name') items.sort((a, b) => a.title.localeCompare(b.title));
-  if (sort === 'reverse') items.reverse();
   return <><Heading title={section}>{tools}</Heading><div className="browse-layout">
     <Categories section={section} value={category} change={setCategory} />
-    <section><div className="sort"><select aria-label="Sort titles" value={sort} onChange={event => setSort(event.target.value)}>
-      <option value="default">{section === 'Movies' ? 'Sort: Recently added' : 'Sort: Name (A–Z)'}</option>
-      <option value="name">Title alphabetically</option><option value="reverse">Reverse catalog order</option>
-    </select></div>
+    <section>
       {items.length ? list ? items.map(item => <Row key={item.id} title={item.title} detail={item.meta} open={() => open(item)} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} />)
         : <div className="poster-grid">{items.map(item => card(item, { favorite: true }))}</div> : <Empty />}
     </section>
