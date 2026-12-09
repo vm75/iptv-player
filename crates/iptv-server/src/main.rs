@@ -9,6 +9,7 @@ mod state;
 mod media;
 mod sessions;
 mod youtube;
+mod login;
 
 #[tokio::main]
 async fn main() {
@@ -20,6 +21,14 @@ async fn main() {
 
 async fn run() -> Result<(), String> {
     let path = std::env::args_os().nth(1).ok_or("Usage: iptv-server CONFIG.json")?;
+    if path == "--hash-password" {
+        use std::io::Read;
+        let mut password = String::new();
+        std::io::stdin().take(259).read_to_string(&mut password).map_err(|_| "Cannot read password")?;
+        if password.ends_with('\n') { password.pop(); if password.ends_with('\r') { password.pop(); } }
+        println!("{}", login::hash_password(&password)?);
+        return Ok(());
+    }
     let config = config::Config::load(std::path::Path::new(&path))?;
     let address = config.listen;
     let browser = config.web_ui.as_deref().map(browser::routes).transpose()?;
