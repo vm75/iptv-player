@@ -42,11 +42,12 @@ const initial: PlayerState = {
 };
 let nextGeneration = 0;
 
-export function useNativePlayback(
+export function usePlayback(
   mode: PlaybackRequest['mode'], itemId: string, frame: RefObject<HTMLElement | null>,
   fullscreen: boolean, resumeMs = 0, onState?: (state: PlayerState) => void, source?: PlaybackSource,
+  browserAdapter?: PlayerAdapter,
 ) {
-  const adapter = mode === 'youtube-player' ? undefined : nativePlayer;
+  const adapter = mode === 'youtube-player' ? undefined : nativePlayer ?? browserAdapter;
   const [state, setState] = useState(initial);
   const [attempt, setAttempt] = useState(0);
   const session = useRef(0);
@@ -63,7 +64,11 @@ export function useNativePlayback(
     const unsubscribe = adapter.subscribe((id, value) => {
       if (id !== generation || abort.signal.aborted) return;
       setState(value);
-      if (opened) source?.sample(opened, value);
+      if (opened && source && adapter !== nativePlayer && value.status === 'error') {
+        const failed = opened;
+        opened = undefined;
+        void source.close(failed).catch(() => {});
+      } else if (opened) source?.sample(opened, value);
       callbacks.current.onState?.(value);
     });
     let raf = 0;
@@ -72,7 +77,7 @@ export function useNativePlayback(
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
         // The native player discards bounds until it receives this generation's load.
-        if (!frame.current || session.current !== generation || abort.signal.aborted || !adapter) return;
+        if (!adapter || adapter !== nativePlayer || !frame.current || session.current !== generation || abort.signal.aborted) return;
         const bounds = measure(frame.current);
         const signature = JSON.stringify(bounds);
         if (signature === last) return;
@@ -94,8 +99,8 @@ export function useNativePlayback(
         ? error.message : 'Unable to open the stream. Check the connection and retry.' });
     });
 
-    const observer = new ResizeObserver(update);
-    if (frame.current) observer.observe(frame.current);
+    const observer = adapter === nativePlayer ? new ResizeObserver(update) : undefined;
+    if (frame.current) observer?.observe(frame.current);
     document.addEventListener('scroll', update, { capture: true, passive: true });
     window.addEventListener('resize', update);
     window.visualViewport?.addEventListener('resize', update);
@@ -104,7 +109,7 @@ export function useNativePlayback(
     return () => {
       abort.abort();
       cancelAnimationFrame(raf);
-      observer.disconnect();
+      observer?.disconnect();
       document.removeEventListener('scroll', update, true);
       window.removeEventListener('resize', update);
       window.visualViewport?.removeEventListener('resize', update);

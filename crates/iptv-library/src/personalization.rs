@@ -306,9 +306,21 @@ impl Library {
         // Live and Watch Next return only catalog rows. Expanding the entire
         // episode hierarchy for these views wastes CPU and blocks the shared store.
         let catalog_only = matches!(view, PersonalView::LiveHistory | PersonalView::ContinueSeries);
+        // Drive Watch Next from the small set of played series. Look up their
+        // catalog entries through the provider-ID index, including movie aliases.
+        let catalog_source = if matches!(view, PersonalView::ContinueSeries) {
+            format!("(SELECT DISTINCT i.account,i.series FROM profiles p
+                JOIN episode_identity i ON i.account=p.account
+                JOIN watch ew ON ew.profile=p.id AND ew.kind='episode' AND ew.id=i.watch_id
+                WHERE p.id=?1 AND (ew.last_played IS NOT NULL OR ew.position>0 OR ew.watched=1)) played
+                CROSS JOIN media m INDEXED BY media_provider_video ON m.account=played.account
+                AND m.kind IN ('movie','series') AND {SERIES_ID}=+played.series")
+        } else {
+            "profiles p JOIN media m ON m.account=p.account AND p.id=?1".to_owned()
+        };
         let visible_filter = match view {
             PersonalView::LiveHistory => "AND m.kind='live' AND EXISTS(SELECT 1 FROM recent r WHERE r.kind='live' AND r.media_id=m.id AND r.last IS NOT NULL)".to_owned(),
-            PersonalView::ContinueSeries => format!("AND {SERIES_ROW} AND EXISTS(SELECT 1 FROM episode_identity i JOIN watch ew ON ew.profile=?1 AND ew.kind='episode' AND ew.id=i.watch_id WHERE i.account=m.account AND i.series={SERIES_ID} AND (ew.last_played IS NOT NULL OR ew.position>0 OR ew.watched=1))"),
+            PersonalView::ContinueSeries => format!("AND {SERIES_ROW}"),
             _ => String::new(),
         };
         let episode_rows = if catalog_only { String::new() } else { format!("
@@ -324,9 +336,9 @@ impl Library {
           SELECT kind,media_id,MAX(CASE WHEN played>=30 OR finished=1 THEN started END) AS last,MAX(CASE WHEN played>0 OR finished=1 THEN started END) AS latest FROM watch_sessions WHERE profile=?1 GROUP BY kind,media_id),
           {candidates_cte}
           visible AS NOT MATERIALIZED (
-          SELECT m.* FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 {visible_filter} AND (EXISTS(
+          SELECT m.* FROM {catalog_source} WHERE 1 {visible_filter} AND (EXISTS(
             SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
-            AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)) {favorite_visibility})),
+            AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=?1 AND x.kind=c.kind AND x.category=c.category)) {favorite_visibility})),
           items AS (
             SELECT m.account,m.kind,m.id,m.parent,m.title,m.raw,m.added,NULL AS series,NULL AS season,NULL AS episode,NULL AS number FROM visible m {movie_candidates}
             {episode_rows})
@@ -362,11 +374,26 @@ impl Library {
     }
     /// Resolve a canonical episode parent to a visible series catalog selection.
     pub fn series_catalog_id(&self, profile: i64, series: &str) -> Result<Option<String>> {
-        self.db.query_row(&format!("SELECT m.id FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 AND m.kind='series' AND (m.id=?2 OR {SERIES_ID}=?2) AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)) ORDER BY (m.id=?2) DESC,m.id LIMIT 1"), params![profile,series], |r| r.get(0)).optional()
+        self.db.query_row(&self.visible_series_sql(true), params![profile,series], |r| r.get(0)).optional()
     }
     fn series_visible(&self,profile:i64,series:&str)->Result<bool>{
-        self.db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 AND {SERIES_ROW} AND (m.id=?2 OR {SERIES_ID}=?2) AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)))"),params![profile,series],|r|r.get(0))
-
+        self.db.query_row(&format!("SELECT EXISTS({})", self.visible_series_sql(false)),params![profile,series],|r|r.get(0))
+    }
+    fn visible_series_sql(&self, catalog_only: bool) -> String {
+        let kind = if catalog_only { "m.kind='series'" } else { SERIES_ROW };
+        // Split the two IDs into indexed lookups. Combining them with OR can
+        // make SQLite scan and parse every provider record for each episode.
+        format!("WITH candidates AS (
+            SELECT m.rowid AS rid,0 AS priority FROM profiles p JOIN media m
+              ON m.account=p.account AND m.kind IN ('series','movie') AND m.id=?2 WHERE p.id=?1
+            UNION ALL
+            SELECT m.rowid,1 FROM profiles p JOIN media m INDEXED BY media_provider_video
+              ON m.account=p.account AND m.kind IN ('series','movie') AND {SERIES_ID}=?2 WHERE p.id=?1)
+            SELECT m.id FROM candidates c CROSS JOIN media m ON m.rowid=c.rid
+            WHERE {kind} AND EXISTS(SELECT 1 FROM membership mc WHERE mc.account=m.account
+                AND mc.kind=m.kind AND mc.id=m.id AND mc.category!='*' AND NOT EXISTS(
+                SELECT 1 FROM exclusions x WHERE x.profile=?1 AND x.kind=mc.kind AND x.category=mc.category))
+            ORDER BY c.priority,m.id LIMIT 1")
     }
     fn episode_item(&self,profile:i64,series:&str,e:&EpisodeState)->Result<PersonalItem>{
         let number=self.db.query_row("SELECT n.number FROM profiles p JOIN series_nodes n ON n.account=p.account WHERE p.id=?1 AND n.series=?2 AND n.season=?3 AND n.id=?4",params![profile,series,e.episode.season,e.episode.id],|r|r.get::<_,Option<String>>(0)).optional()?.flatten();

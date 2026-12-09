@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Captions, ChevronLeft, ChevronRight, History, Maximize, Pause, Play, RotateCcw, RotateCw, Settings, Volume2, VolumeX } from 'lucide-react';
+import { Captions, ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Settings, Volume2, VolumeX } from 'lucide-react';
 import { channels, clock, getMedia, recorded, times, type Media } from './catalog';
 import { Categories, useBrowse } from './library';
 import { matches, useSession } from './session';
@@ -17,23 +17,37 @@ export function Live() {
   const channel = selected.kind === 'Live TV' ? selected : getMedia('sky');
   const [playing, setPlaying] = useState(true);
   const [muted, setMuted] = useState(false);
-  const video = useRef<HTMLDivElement>(null);
+  const [full, setFull] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const exit = useRef<HTMLButtonElement>(null);
+  function close() { setFull(false); opener.current?.focus({ preventScroll: true }); }
+  useEffect(() => {
+    if (!full) return;
+    exit.current?.focus();
+    function handleBack(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      close();
+    }
+    window.addEventListener('keydown', handleBack, true);
+    return () => window.removeEventListener('keydown', handleBack, true);
+  }, [full]);
   return <div className="live-page"><Heading title="Live TV">{tools}</Heading>
     <div className="live-layout">
       <Categories section="Live TV" value={category} change={setCategory} />
       <section className={`panel channel-list ${list ? 'compact-channels' : ''}`}><h3>{category} {category === 'All Channels' && '(684)'}</h3>
         {available.length ? available.map(item => <div key={item.id} className={`channel-row ${channel.id === item.id ? 'selected' : ''}`}>
-          <button onClick={() => { open(item); setPlaying(true); }}>
+          <button onFocus={() => open(item)} onClick={event => { opener.current = event.currentTarget; open(item); setPlaying(true); setFull(true); }}>
             <small>{String(channels.indexOf(item) + 1).padStart(3, '0')}</small><b>{item.logo}</b><span>{item.title}{item.catchup && <small className="accent">⌁ Catch-up</small>}</span>
           </button><Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />
         </div>) : <Empty />}
       </section>
       <section className="live-preview">
-        <div ref={video} className="live-video"><span className="live-badge">LIVE</span><div>
+        <div className={`live-video ${full ? 'fixture-fullscreen' : ''}`}><span className="live-badge">LIVE</span>{full && <div>
           <IconButton label={playing ? 'Pause live TV' : 'Play live TV'} onClick={() => setPlaying(!playing)}>{playing ? <Pause /> : <Play />}</IconButton>
           <IconButton label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted(!muted)}>{muted ? <VolumeX /> : <Volume2 />}</IconButton>
-          <IconButton label="Fullscreen" onClick={() => fullscreen(video.current)}><Maximize /></IconButton>
-        </div></div>
+          <IconButton ref={exit} label="Exit fullscreen" onClick={close}><Minimize /></IconButton>
+        </div>}</div>
         <div className="live-title"><h2>{channel.title}</h2>{channel.catchup && <Button onClick={() => go(`catchup/${channel.id}`)}><History />Catch-up</Button>}</div>
         <p className="muted">{channel.id === 'sky' ? 'Premier League: Man City vs Liverpool' : 'Now playing · Live programming'}</p>
         <div className="epg-progress"><span>14:00 – 16:00</span><Meter value={.68} /><span className="accent">Live</span></div>

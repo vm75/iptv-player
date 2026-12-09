@@ -14,18 +14,19 @@ export type Connection = { connected: boolean | null; busy?: boolean };
 export type Guide = { fetched: number; refresh_failed: boolean; programs: { start: number; end: number; title: string; description: string }[] };
 export type Series = { complete: boolean; caught_up: boolean; episodes: { season: string; id: string; watch_id: string; title: string; watched: boolean; position: number; favorite: boolean }[] };
 export type Selection = { kind: 'live' | 'movie'; id: string } | { kind: 'series'; id: string; season: string; episode: string };
-export type Lease = { id: number; url: string; user_agent: string; resume: number; lease_seconds: number };
+export type Lease = { id: number; url: string; user_agent?: string; resume: number; lease_seconds: number; hls?: boolean };
 export type Checkpoint = { position: number; duration: number; played: number; finished: boolean };
 export type ServerEvent = { topic: string; account?: string; profile?: number; revision?: number };
 export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 export interface Transport {
+  artwork?: (path: string, signal: AbortSignal) => Promise<Blob>;
   request(method: Method, path: string, body?: object, idempotencyKey?: string): Promise<{ status: number; data: unknown }>;
 }
 
 export class ServerError extends Error {
   constructor(readonly status: number, readonly code: string, readonly retryable: boolean) {
-    super(code === 'profile_unavailable' ? 'Profile name unavailable or profile limit reached' : status === 401 ? 'Invalid server grant' : status === 403 ? 'Not authorized for this account' :
+    super(code === 'profile_unavailable' ? 'Profile name unavailable or profile limit reached' : code === 'browser_media_origin' ? 'This provider media address requires explicit approval in the server configuration' : code === 'browser_media_format' ? 'The provider returned an unsupported media format' : code === 'playback_active' ? 'This account already has a playback session. Stop the other player, or wait about two minutes if it disconnected.' : status === 401 ? 'Invalid server grant' : status === 403 ? 'Not authorized for this account' :
       status === 429 ? 'Portal is busy; try again' : status === 404 ? 'Item or session no longer available' :
       'Server request failed');
   }
@@ -123,7 +124,7 @@ export class ServerApi {
   markEpisode(id: string, season: string, episode: string, watched: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'episode', id, season, episode, watched });
   }
-  start(selection: Selection, key: string) { return this.call<Lease>('POST', endpoint('playback'), selection, key); }
+  start(selection: Selection, key: string, browser = false) { return this.call<Lease>('POST', endpoint(browser ? 'browser/playback' : 'playback'), selection, key); }
   checkpoint(id: number, progress: Checkpoint) { return this.call<{ updated: boolean }>('PUT', endpoint('playback/' + id), progress); }
   stop(id: number) { return this.call<{ closed: boolean }>('DELETE', endpoint('playback/' + id)); }
 }

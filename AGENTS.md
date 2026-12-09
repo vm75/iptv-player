@@ -1,6 +1,6 @@
 # Repository guide
 
-This project is a Stalker IPTV client with a [server-backed Android TV app](docs/ANDROID-TV.md). The Rust workspace contains a UI-independent backend and a GTK/GStreamer desktop prototype. The Python/Textual client remains runnable as a protocol and behavior reference. See the [Android TV-first implementation plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) for the next architecture.
+This project is a Stalker IPTV client with [Android TV](docs/ANDROID-TV.md) and [browser](docs/A4-VERIFICATION.md) clients. The Rust workspace contains a UI-independent backend and a GTK/GStreamer reference client. The browser is the desktop client; develop common features in the shared React UI for both production clients. A desktop wrapper is conditional on unresolved browser playback compatibility and must reuse the UI. The Python/Textual client remains runnable as a protocol and behavior reference. See the [Android TV-first implementation plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) for current architecture and [roadmap](docs/ROADMAP.md) for sequencing. See [known issues](docs/KNOWN-ISSUES.md).
 
 ## Required engineering principles
 
@@ -18,7 +18,7 @@ This project is a Stalker IPTV client with a [server-backed Android TV app](docs
 | `crates/iptv-server/` | Standalone Axum/Tokio server (A2 accepted) |
 | `apps/web-ui/` | Shared React UI, fixtures and client contracts |
 | `apps/android-tv/` | Kotlin TV host and Media3 playback |
-| `apps/desktop/` | GTK interface and GStreamer playback |
+| `apps/desktop/` | GTK/GStreamer reference only |
 | `mockup/` | Approved interactive UI baseline and Playwright visual and workflow tests |
 | `src/stalker_tui/` and `tests/` | Python/Textual client and its unit tests |
 
@@ -26,10 +26,12 @@ Start with targeted searches and read the docs relevant to the change. Keep prot
 
 ## Development and verification
 
+- Run the [browser production tests](docs/A4-VERIFICATION.md#build-serve-and-test) and Android/shared UI checks for common changes. Do not duplicate production UI screens per platform. Update the known-issues backlog when new issues are identified.
+
 - Follow the [Android TV guide](docs/ANDROID-TV.md) to build the APK and the [verification record](docs/A0-A1-VERIFICATION.md#re-run-checks) to test the shared UI.
 - See [A2 verification](docs/A2-VERIFICATION.md) for server and differential checks; A2 is accepted for the provisioned MAG520 configuration; see the recorded exceptions.
 - Run Rust backend tests with `cargo test --locked -p iptv-core -p iptv-library -p iptv-providers`.
-- Run `cargo test --locked --workspace` for desktop or cross-workspace changes. See the native prerequisites and launch instructions in [Desktop](docs/DESKTOP.md).
+- Run `cargo test --locked --workspace` for GTK reference or cross-workspace changes. See the native prerequisites and launch instructions in [Desktop](docs/DESKTOP.md).
 - Run the Python client with `uv run stalker-tui`. With its environment synced, run the unit tests with `uv run --no-sync python -m unittest discover -s tests -q`.
 
 Before finishing, run the checks relevant to the change, review the diff for scope and unintended effects, and report any checks you could not complete.
@@ -46,6 +48,6 @@ For every change, check whether it affects documented behavior, commands, config
 | SQLite schema, migrations, or persistence behavior | [Database](docs/DATABASE.md) |
 | Stalker compatibility or provider behavior | [Protocol](docs/PROTOCOL.md) |
 | Android TV setup, behavior or device acceptance | [Android TV](docs/ANDROID-TV.md) and [A3 verification](docs/A3-VERIFICATION.md) |
-| Desktop setup or behavior | [Desktop](docs/DESKTOP.md) |
+| GTK reference setup or behavior | [Desktop](docs/DESKTOP.md) |
 | CI setup or test scopes | [CI](docs/CI.md) |
 | Product requirements, milestone status, or acceptance steps | [Requirements](docs/REQUIREMENTS.md), [Roadmap](docs/ROADMAP.md), or the relevant milestone verification document in `docs/` |

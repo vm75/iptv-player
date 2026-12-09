@@ -1,0 +1,39 @@
+name: Browser client
+on:
+  push:
+    branches: [main, a4-browser-client-foundation]
+    paths: &browser_paths
+      - 'apps/web-ui/**'
+      - 'crates/**'
+      - 'tests/a2_server_integration.py'
+      - 'tests/a4_browser_fixture.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/browser.yml'
+  pull_request:
+    paths: *browser_paths
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: cargo build --locked -p iptv-server
+      - run: npm --prefix apps/web-ui ci
+      - run: npm --prefix apps/web-ui run build:browser
+      - run: npm --prefix apps/web-ui exec playwright -- install --with-deps chromium firefox
+      - run: npm --prefix apps/web-ui run test:browser
+      - run: npm --prefix apps/web-ui run test:browser -- --browser=firefox
+        env:
+          IPTV_BROWSER_TEST_FORMAT: webm

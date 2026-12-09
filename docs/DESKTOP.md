@@ -1,5 +1,7 @@
 # GTK desktop reference
 
+Reference only; not a production desktop client or a roadmap milestone. Use the server-served browser for desktop.
+
 The Linux desktop prototype uses GTK 4.8 or later and GStreamer `playbin` with `gtk4paintablesink`.
 
 ## Build and run
@@ -19,9 +21,9 @@ To capture input, dropdown, and category save diagnostics, close the running app
 
 The section, category, and sort menus open below the toolbar inside the main window. This avoids the [Wayland popup stacking issue in WSLg](https://github.com/microsoft/wslg/issues/1299) while letting GTK choose its normal display backend.
 
-The desktop also supports title filtering, sorting, local favorite and watched toggles, movie details, and playback controls. See the [roadmap](ROADMAP.md) for future production desktop work.
+The desktop also supports title filtering, sorting, local favorite and watched toggles, movie details, and playback controls. See the [roadmap](ROADMAP.md) for current production clients.
 
-## M3 personalization test controls
+## Reference personalization controls
 - Profiles: create, rename, switch and delete an inactive profile (type its exact name to confirm). Profile choice is saved to portal settings; catalog sort is persisted per profile.
 - Personal library: recently watched, continue watching, continue series, recently tuned, local favorites and cached portal favorites. Choose a row and Play / Continue. Refresh reloads the selected view. Favorite and watched actions apply to selected titles; add selected items to a named collection.
 - Collections: create, rename, delete, add the selected catalog title, remove a member, reorder and play/browse members. Collections are local to the active profile.
@@ -29,7 +31,7 @@ The desktop also supports title filtering, sorting, local favorite and watched t
 - In the series browser, select an episode or season to mark/unmark it. Mark through applies across known seasons. Mark series and Unmark series refresh the hierarchy before updating known episodes. Favorite episode and Refresh progress operate on the active series; Continue series refreshes and plays the earliest unwatched episode, resuming it when applicable.
 - History is populated after 30 seconds of actual playback or on completion. Short VOD sessions can still resume. The watched threshold is 90% and checkpoints run every 10 seconds.
 
-## M4 playback verification
+## Reference playback verification
 
 Run `cargo test --locked --workspace`, then launch the desktop with an authorized portal account and check these cases.
 
@@ -40,7 +42,7 @@ Run `cargo test --locked --workspace`, then launch the desktop with an authorize
 5. Enter fullscreen and use Escape to restore the sidebar and catalog controls. Change volume, mute and aspect, switch profiles and return to confirm that playback settings are independent and persist across a restart.
 6. Interrupt a running stream. Check for a single automatic reconnect after an eligible stream error, then use **Retry** after a terminal failure. Stop while opening or change profiles while an episode is ending and confirm that the old stream does not start afterward.
 
-## M5 downloads and recording
+## Reference downloads and recording
 
 Series browsing supports **Download episode**, **Download season**, and **Download whole series**. The batch actions fetch the complete requested scope before committing queue entries.
 

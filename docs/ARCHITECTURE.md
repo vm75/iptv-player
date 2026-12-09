@@ -1,25 +1,25 @@
 # Architecture
 The Rust workspace contains provider adapters, application services, SQLite storage, and a GTK/GStreamer desktop reference. GTK uses the shared Rust services in a single process through typed commands and events. The Python terminal reference has its own Stalker transport.
 
-The [Android TV-first implementation plan](ANDROID-TV-FIRST-IMPLEMENTATION.md) defines the server and client sequence. The Android TV client uses the shared React UI through a typed playback adapter. See the [A0/A1 record](A0-A1-VERIFICATION.md#implementation) for the WebView, Media3 and data boundaries.
+The [implementation plan](ANDROID-TV-FIRST-IMPLEMENTATION.md) defines the server and client sequence. Android TV and browsers use the same React UI through typed platform and playback adapters. The browser is the desktop client; no separate production desktop UI is planned. A wrapper is conditional on unresolved browser playback limitations. See the [A0/A1 record](A0-A1-VERIFICATION.md#implementation) for the WebView, Media3 and data boundaries.
 
 Provider adapters: Stalker generic and STBEmu MAG520 request profiles, eventually Xtream and M3U/XMLTV. Compose device identity and compatibility behavior instead of inheritance. Keep provider IDs scoped by account and kind; episodes may require parent IDs. Resolve playback on demand with required media headers, cookies and lifecycle context; never persist ephemeral URLs as identity.
 Application services: catalog/sync, watch, profiles, collections/favorites, metadata, playback, downloads, subtitles. SQLite is the query source; refresh in bounded cancellable batches, preserve old data during partial failure, publish changes after committed transactions.
-Playback events drive resume and completion, with periodic checkpoints and final flush. M3 implements a 10-second checkpoint, 30-second history minimum, and 90% completion. These thresholds are currently fixed. User overrides and new episodes must be handled explicitly.
+Playback events drive resume and completion, with periodic checkpoints and final flush. The library implements a 10-second checkpoint, 30-second history minimum, and 90% completion. These thresholds are currently fixed. User overrides and new episodes must be handled explicitly.
 Security: store credentials in platform secret storage; redact device IDs, tokens, URLs and capture fixtures; do not execute portal-provided shell commands; enforce origin boundaries for API authentication.
 
-## M1 implementation
+## Shared core and storage
 - `iptv-core` owns the portal command/event worker, playback selection and URL resolution, and serialized database worker. GTK consumes those same interfaces. The worker currently targets Stalker; provider-neutral adapters are incremental future work.
 - `iptv-library` uses transactional SQLite user_version migrations (legacy unversioned schema to v1). Existing profile and watch rows remain intact.
 - GTK/GStreamer renders video in the desktop prototype.
 
-## M3 implementation
-- SQLite schema v3 adds watch sessions, profile preferences, ordered collections and account-scoped portal favorites. Watch state is retained from legacy databases; M2 episode caches are backfilled into the hierarchy.
+## Personalization and watch state
+- SQLite schema v3 adds watch sessions, profile preferences, ordered collections and account-scoped portal favorites. Watch state is retained from legacy databases; earlier episode caches are backfilled into the hierarchy.
 - Playback records actual playing intervals; checkpoints and final flushes serialize through the database worker. Short sessions can retain resume progress without appearing in Recent. Live sessions are separate from VOD history.
 - Personalized queries and series completion are shared library services. Profile category exclusions are applied without deleting underlying state. A complete nonempty series is caught up only when all known episodes are watched. Full refresh invalidates coverage until traversal succeeds.
 - The temporary GTK panels exercise these APIs; the shared provider worker handles portal favorites and series discovery. Profile switching reuses the portal account and catalog.
 
-## M4 implementation
+## Shared playback services and GTK reference
 
 - `iptv-core` defines playback controls, track selection, status and failures independently of GTK and GStreamer. The desktop implements the interface with GStreamer `playbin` and `gtk4paintablesink`.
 - The portal worker resolves stream links and releases links dropped before the desktop accepts them. The player checkpoints progress on teardown and requests a fresh link once after a recoverable stream failure. Window close gives queued portal cleanup up to five seconds to finish.
@@ -27,8 +27,14 @@ Security: store credentials in platform secret storage; redact device IDs, token
 
 ## A2 server foundation
 
-The new `iptv-server` crate composes the existing serialized Store and an independent portal worker for each configured account. An administrator provisions a client token bound to one account/profile; no globally selected portal or profile is shared between clients. REST handlers expose sanitized cached data and commit-scoped WebSocket invalidations. Playback is resolved by the originating provider worker; client-owned leases hold the original provider session, checkpoint the existing library watch state, and release on stop, idle timeout or graceful shutdown. See [A2 verification](A2-VERIFICATION.md) for the configuration, implemented routes and accepted configuration and recorded exceptions. The reference clients are unchanged.
+The `iptv-server` crate composes the existing serialized Store and an independent portal worker for each configured account. An administrator provisions a client token bound to one account/profile; no globally selected portal or profile is shared between clients. REST handlers expose sanitized cached data and commit-scoped WebSocket invalidations. Playback is resolved by the originating provider worker; client-owned leases hold the original provider session, checkpoint the existing library watch state, and release on stop, idle timeout or graceful shutdown. See [A2 verification](A2-VERIFICATION.md) for the configuration, implemented routes and accepted configuration and recorded exceptions. The reference clients are unchanged.
 
 ## A3 Android TV integration
 
 The Android host exposes a second origin-scoped message bridge for REST and WebSocket access. Client grants authorize one server account and its configured default profile plus additional profiles created under that connection. Each authenticated request and WebSocket may carry an explicit `X-Profile-ID`; the server checks membership and binds leases to the originating profile. Favorites are portal-account-wide on the server; watch and Home data remain profile-specific. Grants are encrypted at rest using Android Keystore, and never sent to media providers. HTTPS is mandatory for server requests. Media3 accepts server-resolved lease URLs and their user agent, with cleartext media requiring an explicit grant option. React consumes catalog and history snapshots, refreshes on invalidation and resync, and serializes playback lease transitions with periodic checkpoints and best-effort cleanup. The browser fixture entry remains available for regression tests; the production TV entry uses the server bridge. See [A3 verification](A3-VERIFICATION.md) for outstanding validation.
+
+## A4 browser foundation (accepted)
+
+The standalone Rust server can serve the production browser build. Both clients use the shared React screens, typed API and server-owned profile, catalog and lease state. The browser uses same-origin Fetch and an origin-checked WebSocket, keeping bearer credentials in the tab session. Its HTML video adapter uses the same lease checkpoints as Android TV. The server can relay configured provider artwork and media to the browser over the application’s HTTPS origin. Android TV uses the native REST/Events bridge and Media3. Setup and platform limits are in [A4 verification](A4-VERIFICATION.md).
+
+See [known issues](KNOWN-ISSUES.md) for current gaps. Password login is planned; current server authentication still uses provisioned grants. YouTube/SponsorBlock is the next milestone. Local Library is the last planned feature.

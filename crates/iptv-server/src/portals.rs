@@ -7,6 +7,7 @@ pub struct Portal {
     pub key: String,
     pub label: String,
     config: Config,
+    pub browser_media_origins: Vec<reqwest::Url>,
     pub commands: PortalSender,
     pub playback_slot: Arc<Semaphore>,
     pub catalog_sync: Arc<Semaphore>,
@@ -20,13 +21,13 @@ pub struct Connection {
 }
 
 impl Portal {
-    pub fn new(key: String, label: String, config: Config, store: Store) -> Self {
+    pub fn new(key: String, label: String, config: Config, browser_media_origins: Vec<reqwest::Url>, store: Store) -> Self {
         let (commands, receiver) = mpsc::unbounded_channel();
         let (events, incoming) = mpsc::unbounded_channel();
         std::thread::Builder::new().name("iptv-portal".into())
             .spawn(move || iptv_core::worker_with_store(Some(store), receiver, events)).expect("portal worker");
         Self {
-            key, label, config, commands,
+            key, label, config, browser_media_origins, commands,
             playback_slot: Arc::new(Semaphore::new(1)),
             catalog_sync: Arc::new(Semaphore::new(1)),
             favorite_sync: tokio::sync::Notify::new(),

@@ -1,0 +1,67 @@
+# A4 — Browser Client Foundation
+
+A4 adds a browser client for the server-backed Android TV workflows accepted in [A3](A3-VERIFICATION.md). The GTK and Python clients remain reference implementations. The browser and Android TV use the same React screens, Rust API and playback lease lifecycle.
+
+## Build, serve and test
+
+From the repository root:
+
+```sh
+npm --prefix apps/web-ui ci
+npm --prefix apps/web-ui run build:browser
+cargo build --release --locked -p iptv-server
+```
+
+Set `web_ui` in the private server JSON to the absolute path of `apps/web-ui/dist-browser`, or to a path relative to that JSON file. Start the server using the [existing deployment instructions](A2-VERIFICATION.md#configuration-and-operation). Open its HTTPS origin in a browser and use an administrator-provisioned client token. For local testing, browsers also permit a loopback HTTP origin. A reverse proxy must preserve the public Host and support WebSocket Upgrade on `/api/v1/browser/events`. Forward the browser artwork and stream routes to the same backend. Preserve Range requests and avoid buffering stream responses. Omit or redact `/api/v1/browser/stream/` paths in access logs because they contain temporary playback tickets.
+
+The browser connects to the origin that served the app. Grant credentials stay in session storage for the tab and survive a reload. Closing the tab normally ends the browser session. Grant metadata and selected profiles persist within those constraints. The browser uses a bearer header for REST and sends the grant in the first frame of the same-origin WebSocket. The server checks the selected profile on both transports. Android TV retains its native credential storage and bridge.
+
+Re-run the production-browser verification against the built server and synthetic portal:
+
+```sh
+cargo build --locked -p iptv-server
+npm --prefix apps/web-ui run build:browser
+npm --prefix apps/web-ui exec playwright -- install chromium firefox
+npm --prefix apps/web-ui run test:browser
+IPTV_BROWSER_TEST_FORMAT=webm npm --prefix apps/web-ui run test:browser -- --browser=firefox
+```
+
+The test fixture requires Python 3 and FFmpeg with libx264 and libvpx. The [browser workflow](../.github/workflows/browser.yml) runs Chromium with H.264 MP4 and Firefox with VP8 WebM. The local Firefox runtime advertised no H.264 support, so it uses the WebM fixture. Run [Android TV verification](A3-VERIFICATION.md) separately for Media3 and the physical remote.
+
+## Browser playback and input
+
+- The server relays HTTP artwork and eligible media over the browser’s own HTTPS connection. Configure the portal URL as usual. For playback, the server follows links issued by the portal to publicly reachable media hosts on standard HTTP(S) ports. When the portal supplies an HLS playlist on a public port of 1024 or higher, the relay also accepts that exact origin for the playlist and its resources. The relay applies the provider User-Agent and forwards byte ranges for seeking. Playback tickets expire with the lease. Unencrypted provider traffic is confined to the server-to-provider leg.
+- An operator can approve an additional private or nonstandard-port media origin using the account’s optional `browser_media_origins` array in the private server JSON. An origin consists of a scheme, host, and optional port. Playback uses only the URL from an active lease and validates redirect destinations and public DNS results before connecting. Relayed artwork is limited to known catalog entries from explicitly configured origins. HTTPS artwork may load directly.
+- The browser uses its own decoder. Test containers and codecs with the authorized provider. The server rewrites HLS playlist and segment references into lease-scoped URLs. The browser uses native HLS or hls.js with Media Source Extensions. Codec support depends on the browser. The server does not transcode media.
+- Embedded live video starts muted so the browser can autoplay it. Select a channel to expand it within the app and use the player controls to unmute. If the browser blocks autoplay, press Play. Audio and subtitle selection depends on track information the browser exposes. The browser releases failed playback and sends a lease close when leaving the page. If the tab crashes or cleanup cannot reach the server, the idle lease expires after about two minutes.
+- Tab, Enter and mouse clicks operate the standard controls. Arrow keys use the shared focus behavior. Escape closes overlays or returns to the preceding screen. A narrow layout opens navigation from the header. Android TV continues to use native surfaces and its remote-specific focus and input behavior.
+
+## Shared UI specification
+
+Use the [interactive mockup](../mockup/README.md) and its current captures as the visual baseline.
+
+- Use the shared sidebar, headings, panels, spacing, type scale, and focus indicators. Shelf rows scroll independently. On narrow browser widths, open the sidebar from the header.
+- On the browser, episode cards in Continue Watching and Watch Next use the parent series poster when an episode image is unavailable.
+- Local server check with a 42,673-item catalog: Watch Next fell from 812 ms to 46–53 ms with all three Home shelves requested concurrently. All three response bodies matched the baseline. Both visible series posters were present in the disk cache and repeat requests returned in 3–5 ms.
+- Keep view and sort controls together in the browse header. Category dialogs list available categories directly. Grid favorite hearts show state. Expose the favorite action from the card with a remote hold, long press, or browser context menu. List and detail controls remain directly actionable.
+- Keep transport controls outside the Live TV inset. Expanding a channel keeps its playback session, and Back restores the channel row. Player capability controls reflect the active platform and stream.
+- The backend defines catalog ordering, portal-wide favorites and profile-specific watch state. Shared screens own layout, navigation and focus. Platform adapters handle credential storage, player capabilities and device input. Exercise common workflow changes in both clients.
+
+## Acceptance
+
+**Accepted December 9, 2026 for progression to A5.1.** The owner reported most functional checks validated, all automated checks successful and accepted the [known issues](KNOWN-ISSUES.md) for deferral. Specific remaining unchecked manual/release checks below are not claimed as passed.
+
+CI for implementation commit `d764b50` passed: [Browser client](https://github.com/vm75/iptv-player/actions/runs/48319707191), [Android TV](https://github.com/vm75/iptv-player/actions/runs/48319707201), and [A2 server](https://github.com/vm75/iptv-player/actions/runs/48319707225). The browser push workflow [also passed](https://github.com/vm75/iptv-player/actions/runs/48319695356).
+
+Automated verification covers the server-served entry, grant validation, events, profiles, HTTP artwork, ranged same-origin browser playback and lease release against synthetic media, catalog interaction and a narrow viewport.
+
+Local verification passed four production-browser tests each in Chromium and Firefox, 28 shared UI and Android bridge tests, nine standalone mockup tests, nine shared preview parity tests, 58 Rust tests, 31 Python tests, and both synthetic A2 server modes. APK assembly passed locally. The Rust suite skipped its opt-in transfer test.
+
+The browser relay passed Chromium and Firefox fixture tests for HTTP poster decoding, provider User-Agent forwarding, ranged playback, and rejecting a stream ticket after lease closure. Chromium also played a nested HTTP HLS fixture through the relay, and the segment URL expired when playback closed. A second grant trying to play during the first session received the active-playback error. The configured portal's Movies and TV Series poster samples returned JPEG through the local backend.
+
+AMC HD played in Chromium against the running local server with the configured portal. The portal supplied an HTTP HLS playlist on port 6061. The relay fetched complete playlists, Chromium advanced playback, and returning Home released the session.
+
+- [ ] Open the deployed HTTPS browser application and verify grant entry, reload, profile selection, and same-origin WebSocket resync.
+- [ ] Verify representative live, movie and episode streams on the supported browsers against an authorized portal. Confirm artwork, seek, tracks where available, resume, and lease cleanup. Record specific incompatible sources and browsers.
+- [ ] Compare browser and Android TV screens with the mockup at the intended widths. Check mouse, keyboard, narrow navigation and the physical remote.
+- [ ] Confirm A3 release checks carried forward in the [A3 record](A3-VERIFICATION.md) for Android TV.

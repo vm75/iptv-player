@@ -1,6 +1,6 @@
 # IPTV Player
 
-Stalker IPTV client with a server-backed Android TV app, a shared Rust backend, a GTK/GStreamer desktop reference, and the original Python/Textual terminal client. The [Android TV-first plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) uses the [interactive mockup](mockup/README.md) as its UI baseline.
+Stalker IPTV player with a Rust server and one shared React interface for Android TV and browsers. The browser is the desktop client; GTK/GStreamer and Python/Textual are retained only as runnable references. A0–A4 are accepted; YouTube and SponsorBlock are next. The [Android TV-first plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) uses the [interactive mockup](mockup/README.md) as its UI baseline.
 
 - Build and install the Android TV APK using the [Android TV guide](docs/ANDROID-TV.md).
 - Run the Python reference with `uv run stalker-tui`.
@@ -8,3 +8,5 @@ Stalker IPTV client with a server-backed Android TV app, a shared Rust backend, 
 - Run the Rust backend tests with `cargo test --locked -p iptv-core -p iptv-library -p iptv-providers`. With the desktop build dependencies installed, use `cargo test --locked --workspace` for the full Rust suite.
 
 See the [requirements](docs/REQUIREMENTS.md), [current architecture](docs/ARCHITECTURE.md), [database](docs/DATABASE.md), [roadmap](docs/ROADMAP.md), and [protocol migration status](docs/PROTOCOL.md).
+
+Build and serve the browser client using the [A4 verification guide](docs/A4-VERIFICATION.md#build-serve-and-test). See the [known issues](docs/KNOWN-ISSUES.md). A desktop wrapper is conditional on unresolved browser playback limitations, not a planned separate interface.

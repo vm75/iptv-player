@@ -1,23 +1,27 @@
 # Roadmap
 
-## Reference milestones
+## Current direction
 
-M1 — Backend foundation: shared core, typed commands/events, database migrations, regression tests. Validated by user.
+A0–A4 are accepted. Android TV and browser are the production clients: one shared React/TypeScript interface, Rust server and API, with platform adapters for playback, input and credentials. The browser is the desktop client. Retain GTK and Python as runnable references; Slint and the old native desktop milestone sequence are retired.
 
-M2 — Catalog and series: Everything synchronization, exclusions, search, sorting, persisted seasons/episodes, metadata and artwork cache. Validated by user.
+Use the approved mockup as the visual baseline. Develop common features once in the shared UI and test both clients. Browser automation is the primary rapid feedback loop; real Android TV tests remain necessary for remote input and Media3 playback.
 
-M3 — Personalization: history, resume, next episode, watched hierarchies, profiles, favorites, collections. Implementation committed; awaiting milestone verification.
+## Accepted milestones
 
-M4 — Playback: engine abstraction, controls, tracks, EPG and lifecycle. Implementation ready for [desktop portal verification](DESKTOP.md#m4-playback-verification).
+- A0/A1 — baseline, contracts and Android TV feasibility ([record](A0-A1-VERIFICATION.md)).
+- A2 — Rust server foundation and protocol parity ([record](A2-VERIFICATION.md)).
+- A3 — Android TV core workflows ([record](A3-VERIFICATION.md)).
+- A4 — browser foundation and shared production UI ([record](A4-VERIFICATION.md)).
 
-M5 — Downloads and recording: persistent queues, VOD/episodes, live recording and offline playback. [Verified](DESKTOP.md#m5-downloads-and-recording).
+## Remaining milestones
 
-M6 — Backend acceptance: Python parity or better, security, regression and authorized portal tests. [Verified](M6-VERIFICATION.md).
+| Phase | Scope |
+| --- | --- |
+| A5.1 — Next | YouTube and SponsorBlock: qualify supported account, browsing, playback and segment capabilities, then implement on both clients. |
+| A5.2 | Remaining personalization, watch and collections, catch-up, downloads/recordings and settings; password-based server login; investigate stream compatibility, artwork and concurrent playback. |
+| A5.3 | Consolidate identified UI, navigation, focus, browser history and artwork issues; align both clients with the mockup. Defer broad UI polish until the issue inventory is established. |
+| A5.4 | Local Library — last planned feature: server-local folders organized for Jellyfin, including multiple libraries and existing folder metadata/artwork; scan and play from both clients. No Jellyfin server dependency. |
+| A5.5 — conditional | Only after browser playback investigation demonstrates an unresolved need, evaluate/implement a desktop wrapper reusing the same UI and server; no separate native UI. Otherwise skip. |
+| A6 | Release qualification: both clients, real media, recovery, security, performance and stability. |
 
-The [M7 verification record](M7-VERIFICATION.md) documents the former desktop prototype and its test results.
-
-## Android TV-first delivery
-
-The [implementation plan](ANDROID-TV-FIRST-IMPLEMENTATION.md#11-milestones-and-acceptance-gates) defines the sequence from baseline and real-device feasibility through server parity, Android TV release qualification, and browser qualification. The Python terminal and GTK clients remain functional references throughout migration.
-
-A0 through A3 are accepted. A4 completes the Android TV features. Browser integration follows Android TV release qualification. See [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md) and [A3](A3-VERIFICATION.md) for the acceptance records.
+See the [implementation plan](ANDROID-TV-FIRST-IMPLEMENTATION.md#11-milestones-and-acceptance-gates) for gates and [known issues](KNOWN-ISSUES.md) for the deferred backlog. Historical acceptance records do not imply that every release check has passed.

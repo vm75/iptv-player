@@ -7,7 +7,7 @@ export interface PlaybackSource {
   close(media: MediaDescriptor): Promise<void>;
 }
 
-type Active = { lease: Lease; progress: Checkpoint; playedMs: number; last: number; playing: boolean; timer?: number; sampled: boolean };
+type Active = { lease: Lease; progress: Checkpoint; playedMs: number; last: number; playing: boolean; timer?: number; sampled: boolean; onPageHide?: () => void };
 
 // Serialize lease transitions across rapid channel changes. An aborted POST may
 // still create a lease, so wait for its response and explicitly close it.
@@ -15,7 +15,7 @@ export class ServerPlayback {
   private tail: Promise<unknown> = Promise.resolve();
   private active = new Map<string, Active>();
 
-  constructor(private api: ServerApi, private allowHttpMedia = false) {}
+  constructor(private api: ServerApi, private allowHttpMedia = false, private browser = false) {}
 
   /** Wait for queued cleanup before changing the selected profile. */
   async drain() { await this.tail; }
@@ -33,11 +33,11 @@ export class ServerPlayback {
         // Same key permits recovery if the first response was lost.
         const key = crypto.randomUUID();
         let lease: Lease;
-        try { lease = await this.api.start(selection, key); }
+        try { lease = await this.api.start(selection, key, this.browser); }
         catch (error) {
           if (error instanceof ServerError && !error.retryable) throw error;
           // A transport failure can hide a successful server-side POST. Recover with the same key even if cancelled.
-          lease = await this.api.start(selection, key);
+          lease = await this.api.start(selection, key, this.browser);
         }
         const id = String(lease.id);
         if (signal.aborted) {
@@ -46,8 +46,8 @@ export class ServerPlayback {
         }
         let pathname: string;
         try {
-          const url = new URL(lease.url);
-          if (url.protocol === 'http:' && !this.allowHttpMedia) throw new Error('This stream uses HTTP. Allow unencrypted provider media in Settings → Portal Management.');
+          const url = this.browser ? new URL(lease.url, location.origin) : new URL(lease.url);
+          if (!this.browser && url.protocol === 'http:' && !this.allowHttpMedia) throw new Error('This stream uses HTTP. Allow unencrypted provider media in Settings → Portal Management.');
           if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('The portal returned an unsupported stream URL.');
           pathname = url.pathname.toLowerCase();
         } catch (error) {
@@ -57,13 +57,17 @@ export class ServerPlayback {
         const active: Active = { lease, progress: { position: lease.resume, duration: 0, played: 0, finished: false },
           playedMs: 0, last: performance.now(), playing: false, sampled: false };
         this.active.set(id, active);
+        if (this.browser) {
+          active.onPageHide = () => { void this.api.stop(lease.id).catch(() => {}); };
+          window.addEventListener('pagehide', active.onPageHide);
+        }
         // Player state is deduplicated by the native host. Heartbeat even while paused.
         active.timer = window.setInterval(() => {
           const progress = { ...active.progress };
           void this.queue(() => this.api.checkpoint(active.lease.id, progress)).catch(() => undefined);
         }, 20_000);
         return { id, url: lease.url, userAgent: lease.user_agent, serverLease: true, onDemand: selection.kind !== 'live',
-          kind: pathname.endsWith('.m3u8') ? 'hls' : pathname.endsWith('.ts') ? 'mpeg-ts' : 'progressive',
+          kind: lease.hls || pathname.endsWith('.m3u8') ? 'hls' : pathname.endsWith('.ts') ? 'mpeg-ts' : 'progressive',
           resumeMs: selection.kind === 'live' ? 0 : lease.resume * 1000 };
       }),
       sample: (media, state) => {
@@ -88,6 +92,7 @@ export class ServerPlayback {
         const active = this.active.get(media.id);
         if (!active) return;
         this.active.delete(media.id);
+        if (active.onPageHide) window.removeEventListener('pagehide', active.onPageHide);
         if (active.timer !== undefined) window.clearInterval(active.timer);
         try {
           if (active.sampled) await this.api.checkpoint(active.lease.id, active.progress);

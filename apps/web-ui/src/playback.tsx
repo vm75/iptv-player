@@ -3,7 +3,7 @@ import { Captions, ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause
 import { channels, clock, getMedia, recorded, times, type Media } from './catalog';
 import type { Aspect, PlayerState } from './contracts';
 import { useBackLayer, usePlaybackFocus, useViewState } from './navigation';
-import { isTv, useNativePlayback } from './platform';
+import { isTv, usePlayback } from './platform';
 import { createSegmentSkipper, normalizeSegments } from './segments';
 import { Categories, useBrowse } from './library';
 import { matches, useSession } from './session';
@@ -35,7 +35,7 @@ function useTvFullscreen() {
 
 const fixtureSegments = [{ startMs: 8_000, endMs: 10_500 }, { startMs: 10_000, endMs: 13_000 }];
 
-type NativePlayback = NonNullable<ReturnType<typeof useNativePlayback>>;
+type NativePlayback = NonNullable<ReturnType<typeof usePlayback>>;
 
 function PlaybackStatus({ native }: { native: NativePlayback }) {
   const { state, send } = native;
@@ -75,7 +75,7 @@ export function Live() {
   const { full, exitFullscreen, toggle: toggleTvFullscreen } = useTvFullscreen();
   const [options, setOptions] = useState(false);
   const optionsButton = useRef<HTMLButtonElement>(null);
-  const native = useNativePlayback('live', channel.id, video, full);
+  const native = usePlayback('live', channel.id, video, full);
   useBackLayer(options || full, () => {
     if (options) {
       setOptions(false);
@@ -83,8 +83,7 @@ export function Live() {
     } else exitFullscreen();
   });
   function toggleFullscreen(event: MouseEvent<HTMLButtonElement>) {
-    if (native) toggleTvFullscreen(event.currentTarget);
-    else fullscreen(video.current);
+    toggleTvFullscreen(event.currentTarget);
   }
   const activePlayback = native ? native.state.playWhenReady && !['ended', 'error'].includes(native.state.status) : playing;
   const isMuted = native?.state.muted ?? muted;
@@ -93,7 +92,7 @@ export function Live() {
       <Categories section="Live TV" value={category} change={setCategory} />
       <section className={`panel channel-list ${list ? 'compact-channels' : ''}`}><h3>{category} {category === 'All Channels' && '(684)'}</h3>
         {available.length ? available.map(item => <div key={item.id} className={`channel-row ${channel.id === item.id ? 'selected' : ''}`}>
-          <button onClick={() => { open(item); setPlaying(true); }}>
+          <button onFocus={() => { if (!native) open(item); }} onClick={event => { open(item); setPlaying(true); if (!native) toggleTvFullscreen(event.currentTarget); }}>
             <small>{String(channels.indexOf(item) + 1).padStart(3, '0')}</small><b>{item.logo}</b><span>{item.title}{item.catchup && <small className="accent">⌁ Catch-up</small>}</span>
           </button><Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />
         </div>) : <Empty />}
@@ -103,12 +102,12 @@ export function Live() {
           <span className="live-badge">LIVE</span>
           {native && <PlaybackStatus native={native} />}
           {options && native && <div className="live-options"><PlayOptions native={native} /></div>}
-          <div data-focus-zone>
+          {(native || full) && <div data-focus-zone>
             <IconButton label={activePlayback ? 'Pause live TV' : 'Play live TV'} onClick={() => native ? native.send({ type: activePlayback ? 'pause' : 'play' }) : setPlaying(!playing)}>{activePlayback ? <Pause /> : <Play />}</IconButton>
             <IconButton label={isMuted ? 'Unmute' : 'Mute'} onClick={() => native ? native.send({ type: 'setMute', value: !isMuted }) : setMuted(!muted)}>{isMuted ? <VolumeX /> : <Volume2 />}</IconButton>
             {native && <IconButton ref={optionsButton} label="Live playback settings" aria-expanded={options} onClick={() => setOptions(!options)}><Settings /></IconButton>}
             <IconButton label={full ? 'Exit fullscreen' : 'Fullscreen'} onClick={toggleFullscreen}>{full ? <Minimize /> : <Maximize />}</IconButton>
-          </div>
+          </div>}
         </div>
         <div className="live-title"><h2>{channel.title}</h2>{channel.catchup && <Button onClick={() => go(`catchup/${channel.id}`)}><History />Catch-up</Button>}</div>
         <p className="muted">{channel.id === 'sky' ? 'Premier League: Man City vs Liverpool' : 'Now playing · Live programming'}</p>
@@ -189,7 +188,7 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
     value.savedAt = value.playedMs;
   }
 
-  const native = useNativePlayback(mode, item.id, video, full, profile.fixtureResume?.[resumeKey] ?? 0, value => {
+  const native = usePlayback(mode, item.id, video, full, profile.fixtureResume?.[resumeKey] ?? 0, value => {
     const checkpointState = checkpoint.current;
     const now = Date.now();
     if (checkpointState.playing && value.status === 'playing') {

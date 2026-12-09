@@ -3,11 +3,23 @@ import type { Method, ServerEvent, Transport } from './server-api';
 type Bridge = { postMessage(message: string): void; onmessage?: (event: MessageEvent<string>) => void };
 declare global { interface Window { stalkerServer?: Bridge } }
 export type SavedGrant = { id: string; label: string; url: string; allowHttpMedia?: boolean };
+export interface ServerBridge {
+  readonly platform: 'android' | 'browser';
+  list(): Promise<SavedGrant[]>;
+  save(label: string, url: string, token: string, allowHttpMedia?: boolean): Promise<SavedGrant[]>;
+  remove(grantId: string): Promise<SavedGrant[]>;
+  setMediaPolicy(grantId: string, allowHttpMedia: boolean): Promise<SavedGrant[]>;
+  transport(grantId: string, profileId?: number): Transport;
+  connectEvents(grantId: string, profileId?: number): Promise<unknown>;
+  disconnectEvents(): Promise<unknown>;
+  subscribe(listener: (event: ServerEvent) => void): () => void;
+}
 
 type Reply = { requestId?: string; value?: unknown; error?: string; event?: ServerEvent };
 type Pending = { resolve: (value: unknown) => void; reject: (reason: Error) => void; timer: number };
 
-export class NativeServerBridge {
+export class NativeServerBridge implements ServerBridge {
+  readonly platform = 'android';
   private sequence = 0;
   private pending = new Map<string, Pending>();
   private listeners = new Set<(event: ServerEvent) => void>();
