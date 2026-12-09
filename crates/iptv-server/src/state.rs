@@ -12,6 +12,7 @@ pub struct Grant {
     pub client: String,
     pub account: String,
     pub profile: i64,
+    pub base_profile: i64,
     pub profile_name: String,
     digest: [u8; 32],
 }
@@ -92,7 +93,8 @@ impl App {
             }
         }
 
-        let library = Library::open(&config.database).map_err(|_| "Cannot migrate/open library")?;
+        let mut library = Library::open(&config.database).map_err(|_| "Cannot migrate/open library")?;
+        library.enable_server_favorites();
         let mut grants = Vec::new();
         for client in config.clients {
             let key = &accounts[&client.account].0;
@@ -104,7 +106,7 @@ impl App {
                     .map_err(|_| "Cannot create profile")?,
             };
             grants.push(Grant {
-                client: client.id, account: client.account, profile: profile.id,
+                client: client.id, account: client.account, profile: profile.id, base_profile: profile.id,
                 profile_name: profile.name, digest: token_digest(&client.token),
             });
         }
