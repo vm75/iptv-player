@@ -33,7 +33,7 @@ pub struct Client {
     pub profile_id: Option<i64>,
 }
 
-fn private_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+pub(crate) fn private_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     let file = File::open(path).map_err(|_| "Cannot open configuration file")?;
     let metadata = file.metadata().map_err(|_| "Cannot inspect configuration file")?;
     if !metadata.is_file() || metadata.len() > 1024 * 1024 {
