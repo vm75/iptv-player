@@ -178,6 +178,7 @@ pub fn worker_with_store(
                 Command::PortalFavorites { .. } => "worker.portal_favorites",
                 Command::Finish(..) => "worker.finish",
                 Command::Epg { .. } => "worker.epg",
+                Command::ArchiveGuide { .. } => "worker.archive_guide",
                 Command::Disconnect => "worker.disconnect",
                 Command::Shutdown(..) => "worker.shutdown",
             });
