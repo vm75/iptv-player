@@ -3,6 +3,11 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const references = 'references';
+const currentBrowseViews = new Map([
+  ['live/sky', 'live'],
+  ['movies', 'movies'],
+  ['series', 'series'],
+]);
 const screens = (await readdir(references)).filter(name => /^\d\d /.test(name)).sort();
 const routes = [
   'home', 'live/sky', 'movies', 'movies/oppenheimer', 'series', 'series/stranger',
@@ -51,7 +56,9 @@ test('capture and compare every export', async ({ page }, info) => {
       await page.mouse.move(0, 0);
     }
     const screenshot = modal ? await page.getByRole('dialog').screenshot() : await page.screenshot();
-    const expected = await readFile(join(references, file));
+    const current = modal ? undefined : currentBrowseViews.get(route);
+    const reference = current ? join('current', current + '.png') : file;
+    const expected = await readFile(join(references, reference));
     const label = String(index + 1).padStart(2, '0');
     await writeFile(join(output, label + '.png'), screenshot);
     const comparison = await page.evaluate(async ([expected, actual]) => {
@@ -94,7 +101,7 @@ test('capture and compare every export', async ({ page }, info) => {
     }, [expected.toString('base64'), screenshot.toString('base64')]);
     const { pair, ...metrics } = comparison;
     await writeFile(join(output, label + '-compare.png'), Buffer.from(pair, 'base64'));
-    results.push({ file, ...metrics });
+    results.push({ file: reference, current: Boolean(current), ...metrics });
   }
   await page.goto('/#settings/Local%20Library');
   await expect(page.getByRole('heading', { name: 'Local Library' })).toBeVisible();
@@ -105,6 +112,8 @@ test('capture and compare every export', async ({ page }, info) => {
     expect(result.render, result.file).toEqual(result.reference);
     // Management screens intentionally differ from the original Figma exports.
     // Keep reporting their metrics; enforce the original threshold on unchanged screens.
-    if (!/^(12|13|14|20) /.test(result.file)) expect(result.changedPercent, result.file).toBeLessThan(15);
+    if (!/^(12|13|14|20) /.test(result.file)) {
+      expect(result.changedPercent, result.file).toBeLessThan(result.current ? 1 : 15);
+    }
   }
 });

@@ -16,6 +16,8 @@ Open the URL printed by Vite. Run `npm run build` to type-check and build, then 
 
 Use Tab or the arrow keys to move between controls, Enter to select, and Escape to close dialogs or go back. Open **Library** in the compact Home and Live TV navigation to reach Search, Favorites, and Watch History. On a narrow viewport, use the menu beside **IPTV Desktop**. On Home, each shelf scrolls independently. **Settings** contains Portal Management, Profile Management, Local Library, and YouTube. Local Library simulates adding, scanning, and removing server folder sources; the demo paths and scan timestamps persist in browser storage. No actual filesystem access is performed. To try phone-controlled playback, open **YouTube → Link with TV code → Simulate phone pairing → Play phone queue**.
 
+In Live TV, Movies and TV Series, the List view, Grid view, Sort and Pin favorites controls are grouped in the header. All three screens offer A–Z and Z–A. Live TV also offers channel number in both directions. Movies and TV Series use fixture catalog order for Last update. Pinning puts favorites first while ordering each group by the selected sort.
+
 ## Component structure
 
 | Location | Responsibility |
@@ -34,4 +36,4 @@ npm test
 
 Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to use an existing Chromium binary. The [visual suite](tests/visual.spec.ts) captures all 22 screens at 1440 × 810 and crops all five dialogs to their exported bounds. It writes renders, side-by-side comparisons, and per-image RGB metrics under `test-results/`. The [workflow suite](tests/workflows.spec.ts) covers profile isolation, filtering and favorites, playback and catch-up, downloads, YouTube pairing, Home scrolling, and mobile and TV-sized navigation.
 
-The original Figma exports remain unchanged. The visual suite reports comparisons for the redesigned management screens (12, 13, 14 and 20) without enforcing their old pixel-difference threshold, and captures a new `local-library.png` for review. The existing threshold remains enforced for the other reference screens.
+The [current browse captures](references/current/) cover Live TV, Movies and TV Series with the approved A3 toolbar and default ordering. The standalone mockup and shared UI are compared against the same captures with a 1% changed-pixel limit. Historical Figma exports are retained. Management layouts are covered by the [shared UI snapshots](../apps/web-ui/tests/reference/), and the remaining Figma comparisons retain their existing 15% threshold. The suite also captures `local-library.png` for review.

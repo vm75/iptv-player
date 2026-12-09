@@ -12,13 +12,12 @@ function fullscreen(element: HTMLElement | null) {
 
 export function Live() {
   const { route, go, open, profile, favorite } = useSession();
-  const { tools, category, setCategory, includes, list } = useBrowse('Live TV');
+  const { tools, category, setCategory, items: available, list } = useBrowse('Live TV');
   const selected = getMedia(route[1] ?? 'sky');
   const channel = selected.kind === 'Live TV' ? selected : getMedia('sky');
   const [playing, setPlaying] = useState(true);
   const [muted, setMuted] = useState(false);
   const video = useRef<HTMLDivElement>(null);
-  const available = channels.filter(includes);
   return <div className="live-page"><Heading title="Live TV">{tools}</Heading>
     <div className="live-layout">
       <Categories section="Live TV" value={category} change={setCategory} />

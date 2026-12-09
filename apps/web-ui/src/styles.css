@@ -146,7 +146,6 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .categories header .icon-button { background: var(--sidebar); color: var(--muted); }
 .categories > .button { border-color: transparent; width: 100%; min-height: 48px; margin-top: 5px; padding: 6px 11px; }
 .categories .button small { margin-left: auto; }
-.sort { display: flex; justify-content: end; margin: -24px 0 11px; }
 .poster-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 29px 16px; padding-right: 6px; }
 .poster-grid .artwork { aspect-ratio: 202 / 260; }
 .detail-hero { display: grid; grid-template-columns: 198px 1fr; gap: 46px; margin-bottom: 22px; }
@@ -427,7 +426,6 @@ dialog::backdrop { background: #080a10a8; }
   .sidebar nav svg { width: 17px; }
   .connection { padding-inline: 7px; font-size: 13px; }
   .heading { flex-wrap: wrap; min-height: auto; }
-  .sort { margin-top: 0; }
   .heading .tools .icon-button:last-child { margin-right: 0; }
   .heading .tools .filter { width: min(300px, 50vw); }
   .heading .tools > .button:not(.icon-button) { min-width: auto; }

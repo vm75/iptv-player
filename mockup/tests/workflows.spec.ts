@@ -66,6 +66,40 @@ test('live guide, replay and media watch progress survive reload', async ({ page
   await expect(page.getByText(/S3 E2 · 70%/)).toBeVisible();
 });
 
+test('browse toolbar sorts both favorite groups and restores focus when closed', async ({ page }) => {
+  await page.goto('/#live/sky');
+  const toolbar = page.getByRole('group', { name: 'Browse actions' });
+  const sort = toolbar.getByRole('button', { name: /^Sort:/ });
+  const pin = toolbar.getByRole('checkbox', { name: 'Pin favorites' });
+  const dialog = page.getByRole('dialog', { name: 'Sort titles' });
+  const channelRows = page.locator('.channel-list .channel-row > button:not(.favorite)');
+  await sort.focus();
+  await page.keyboard.press('Enter');
+  await expect(dialog.getByRole('button', { name: /Last update/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(sort).toBeFocused();
+
+  await sort.click();
+  await dialog.getByRole('button', { name: 'Channel number (descending)' }).click();
+  await expect(channelRows.nth(0)).toContainText('Sky Sports Main Event HD');
+  await expect(channelRows.nth(1)).toContainText('BBC One HD');
+  await expect(channelRows.nth(2)).toContainText('Dune Extra');
+  await pin.uncheck();
+  await expect(channelRows.nth(0)).toContainText('Dune Extra');
+  await expect(page.getByRole('button', { name: 'Remove BBC One HD from favorites' })).toBeVisible();
+
+  await page.goto('/#movies');
+  await sort.click();
+  await expect(dialog.getByRole('button', { name: /Channel number/ })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Last update (newest first)' }).click();
+  const titles = page.locator('.poster-grid .card-link strong');
+  await expect(titles.nth(0)).toHaveText('Dune: Part Two');
+  await expect(titles.nth(2)).toHaveText('Oppenheimer');
+  await pin.uncheck();
+  await expect(titles.nth(0)).toHaveText('Oppenheimer');
+});
+
 test('download confirmation, queue changes and persistence', async ({ page }) => {
   await page.clock.install();
   await page.goto('/#series/stranger');

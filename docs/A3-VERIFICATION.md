@@ -47,6 +47,16 @@ build or uninstall (which clears saved grants).
 
 Record source commit, APK SHA-256, device model, Android/WebView version,
 display configuration, portal type and observed results. Do not record secrets.
+Use the physical remote. Start with the saved grant for browse and playback,
+then use a disposable setup for fresh install, empty-database and grant isolation
+checks. For each unchecked item, record pass, fail or pending with a short
+observation. For a failure, include the screen, focused control and key sequence.
+
+Prior device evidence already covers advancing movie and episode frames,
+advancing live frames in the inset and fullscreen, 4K HEVC fixture decoding
+and the injected D-pad path from Forward 10 seconds through Mute, Settings and
+the seek bar. The remaining playback steps cover interaction, audio, tracks,
+resume and lifecycle.
 
 - [ ] Fresh install: add HTTPS server URL, descriptive grant label and
   provisioned token. Verify account/profile identity and restart persistence.
@@ -68,13 +78,12 @@ display configuration, portal type and observed results. Do not record secrets.
 - [ ] Open a movie's real details and toggle its local favorite and watched
   state. Check grid focus advances title-to-title, long-press opens favorite actions,
   and the passive heart fills and changes color on the card and details.
-  Verify visible video, pause, seek and stop. From Forward 10 seconds, press
-  Right twice to reach Mute and Settings. Press Up to seek and Down to return
-  to Settings. Restart app and server and confirm resume.
+  Verify pause, seek and stop using the physical remote. Restart app and server
+  and confirm resume.
 - [ ] Open a previously unvisited series and verify seasons and episodes load automatically.
   Reopen it and verify the cached hierarchy appears without another provider fetch.
   Test explicit Refresh episodes, choose a season and episode. Verify
-  visible video, stop, then resume from history/Continue Watching. Check episode identity
+  stop, then resume from history/Continue Watching. Check episode identity
   and the profile's server-side watch state.
 - [ ] Select a sidebar item with the D-pad and verify focus moves into the
   section. On Home, hold center on a movie in Continue Watching and an episode
@@ -86,10 +95,17 @@ display configuration, portal type and observed results. Do not record secrets.
 - [ ] Disconnect Wi-Fi and reconnect; confirm offline indication, WebSocket
   reconnect/resync and server-backed state updates. Test playback Retry,
   sleep/wake, background/foreground, audio tracks and subtitles.
-- [ ] Compare the server-backed screens with the approved mockup and A1
-  captures. Confirm remote activation, keyboard dismissal, exact Back focus,
-  scrolling and embedded/fullscreen surfaces; carry forward outstanding A1
-  performance, device and stability checks.
+- [ ] Launch from the TV launcher and compare server-backed screens with the
+  [approved mockup](../mockup/README.md#validate) and A1 captures. Check legibility,
+  clipping, remote activation, keyboard dismissal, exact Back focus and
+  independent Home shelf scrolling. During playback, check audio, overlay
+  placement and cropping in embedded and fullscreen layouts.
+- [ ] Run the remaining [A1 physical-remote and stability checks](ANDROID-TV.md#chromecast-acceptance-checklist).
+  In particular, record p95 key-to-visible-focus from at least 30 presses at
+  120 fps or faster against the 100 ms target. Include repeated tuning,
+  fullscreen transitions and seeks in a longer session. Record any stutter,
+  audio drift or dropped frames. Use the [A1 fixtures](ANDROID-TV.md#historical-a1-playback-fixtures)
+  when a check needs a known codec, track, subtitle or owned-media segment.
 - [ ] Verify that deferred YouTube, downloads and Local Library are not
   represented as successful simulated operations.
 
@@ -124,7 +140,26 @@ Use the release server and latest APK. Record cold versus warm Home and page-loa
   Injected D-pad events moved from Forward 10 seconds
   to Mute, Settings, and the seek bar, then back to Settings.
 - [A2 server regression on intermediate A3 commit](https://github.com/vm75/iptv-player/actions/runs/48185609512): passed.
-- Final-commit CI, APK and physical Chromecast acceptance: not yet recorded.
+- [A2 server regression at `f1fa50e`](https://github.com/vm75/iptv-player/actions/runs/48235531534):
+  passed Rust, Python, protocol differential and synthetic server checks.
+- [Android TV CI at `92eb9af`](https://github.com/vm75/iptv-player/actions/runs/48235526713):
+  passed APK assembly/lint and shared UI tests. The parity suite failed because
+  the old Movies browse export differed by 36.21% after the approved toolbar
+  and ordering changes. Live TV, Movies and TV Series now use
+  [current browse captures](../mockup/references/current/).
+- Local checks on the browse-baseline update passed 28 shared UI tests,
+  nine mockup tests, nine parity tests, 58 Rust tests and 31 Python tests.
+  The Rust suite skipped its opt-in transfer test.
+- Local APK assembly passed. SHA-256
+  `62e9e37739891f56f170291367953b57584545a39ca6b1a96190dc3a3ff16be4`.
+  Local offline lint could not resolve the uncached
+  `androidx.collection:collection:1.0.0` dependency. Final CI and owner
+  acceptance remain pending. The local APK installed over the existing app
+  and launched successfully through ADB with the saved grants preserved.
+- Connected device identified through ADB as Chromecast with Google TV 4K
+  (`sabrina`), Android 14 build `UTTA.260813.002.16086604`, with Android
+  System WebView 158.0.8127.92. Display was 1920 × 1080 at 59.94 Hz during
+  metadata collection.
 - A3 uses a separate server-backed React screen composition built from the
   existing UI components and CSS. Exact visual/remote parity requires device
   confirmation.
