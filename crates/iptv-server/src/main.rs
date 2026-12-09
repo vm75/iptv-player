@@ -6,6 +6,7 @@ mod portals;
 mod state;
 mod media;
 mod sessions;
+mod youtube;
 
 #[tokio::main]
 async fn main() {

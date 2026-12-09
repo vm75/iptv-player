@@ -372,3 +372,27 @@ async fn websocket_filters_account_and_profile_and_reconnects() {
     app.stop().await;
     server.abort();
 }
+
+#[tokio::test]
+async fn youtube_capabilities_and_preferences_are_scoped() {
+    let fixture = Fixture::new();
+    let app = App::new(fixture.config("http://127.0.0.1:9")).unwrap();
+    let router = api::router(app.clone());
+    let status = "/api/v1/youtube/status";
+    assert_eq!(request(&router,"GET",status,None,None).await.0,StatusCode::UNAUTHORIZED);
+    let result = request(&router,"GET",status,Some(A),None).await.1;
+    assert_eq!(result["automatic_skip"],false);
+    assert_eq!(result["tv_code"],false);
+    assert_eq!(result["configured"],false);
+    assert_eq!(request(&router,"POST","/api/v1/youtube/connect",Some(A),Some(json!({}))).await.0,StatusCode::FORBIDDEN);
+    let prefs = "/api/v1/youtube/preferences";
+    assert_eq!(request(&router,"PUT",prefs,Some(A),Some(json!({"categories":["sponsor","intro"]}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET",prefs,Some(A),None).await.1["categories"],json!(["sponsor","intro"]));
+    for token in [B,C] { assert_eq!(request(&router,"GET",prefs,Some(token),None).await.1["categories"],json!([])); }
+    assert_eq!(request(&router,"PUT",prefs,Some(A),Some(json!({"categories":["unknown"]}))).await.0,StatusCode::BAD_REQUEST);
+    assert_eq!(request(&router,"GET","/api/v1/youtube/segments/invalid",Some(A),None).await.0,StatusCode::BAD_REQUEST);
+    assert_eq!(request(&router,"GET","/api/v1/youtube/segments/abcdefghijk",None,None).await.0,StatusCode::UNAUTHORIZED);
+    let callback = router.clone().oneshot(Request::builder().uri("/api/v1/youtube/callback?state=bad&code=bad").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(callback.status(),StatusCode::BAD_REQUEST);
+    app.stop().await;
+}

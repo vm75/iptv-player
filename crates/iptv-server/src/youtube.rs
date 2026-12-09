@@ -169,7 +169,6 @@ pub async fn connect(State(app): State<Shared>, headers: HeaderMap) -> Result<Js
     let mut account = app.youtube.account.lock().await;
     if account.refresh.is_some() { return Err(Error::conflict()); }
     let state = random()?; let verifier = random()?;
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let mut url = config.redirect.clone();
     url.set_path("/api/v1/youtube/authorize");
     url.query_pairs_mut().append_pair("state", &state);
