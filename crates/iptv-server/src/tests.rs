@@ -73,7 +73,7 @@ async fn profile_request(router: &Router, method: &str, path: &str, token: Optio
 #[tokio::test]
 async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data() {
     let fixture = Fixture::new();
-    let app = App::new(fixture.config("http://127.0.0.1:9")).unwrap();
+    let app = App::new_for_test(fixture.config("http://127.0.0.1:9"),None).unwrap();
     let key = app.portals["one"].key.clone();
     app.store.run(move |db| {
         db.category(&key, "movie", "category", "Movies")?;
@@ -242,7 +242,7 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, fixture_router).await.unwrap(); });
     let fixture = Fixture::new();
-    let app = App::new(fixture.config(&url)).unwrap();
+    let app = App::new_for_test(fixture.config(&url),None).unwrap();
     let router = api::router(app.clone());
     for category in [Value::Null, json!("4")] {
         assert_eq!(request(&router, "POST", "/api/v1/catalog/refresh", Some(A),
@@ -392,7 +392,7 @@ async fn websocket_filters_account_and_profile_and_reconnects() {
         }).await.unwrap()
     }
     let fixture=Fixture::new();
-    let app=App::new(fixture.config("http://127.0.0.1:9")).unwrap();
+    let app=App::new_for_test(fixture.config("http://127.0.0.1:9"),None).unwrap();
     let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr=listener.local_addr().unwrap();
     let router=api::router(app.clone());
@@ -422,7 +422,7 @@ async fn websocket_filters_account_and_profile_and_reconnects() {
 #[tokio::test]
 async fn youtube_endpoints_require_a_server_grant_and_have_no_callback() {
     let fixture = Fixture::new();
-    let app = App::new(fixture.config("http://127.0.0.1:9")).unwrap();
+    let app = App::new_for_test(fixture.config("http://127.0.0.1:9"),None).unwrap();
     let router = api::router(app.clone());
     for endpoint in ["status","subscriptions","videos","queue"] {
         let path = format!("/api/v1/youtube/{endpoint}");
@@ -441,7 +441,7 @@ async fn saved_media_is_account_scoped_ranged_and_revocable() {
     use iptv_library::TransferTarget;
     let fixture = Fixture::new();
     let root = fixture.dir.join("downloads");
-    let app = App::new_with_download_dir(fixture.config("http://127.0.0.1:9"),Some(root.clone())).unwrap();
+    let app = App::new_for_test(fixture.config("http://127.0.0.1:9"),Some(root.clone())).unwrap();
     let key = app.portals["one"].key.clone();
     let id = app.store.run(move |db| {
         let id = db.enqueue_transfer(&key,&TransferTarget::Movie("7".into()),"Saved movie")?.unwrap();
