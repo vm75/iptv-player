@@ -38,7 +38,7 @@ impl Progress {
 pub struct Start { kind:String, id:String, season:Option<String>, episode:Option<String> }
 
 pub async fn start(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<Start>) -> Result<impl IntoResponse> {
-    let grant = api::auth(&app, &headers)?;
+    let grant = api::auth(&app, &headers).await?;
     if !matches!(q.kind.as_str(),"live"|"movie"|"series") ||
         (q.kind=="series") != (q.season.is_some() && q.episode.is_some()) ||
         (q.kind!="series" && (q.season.is_some() || q.episode.is_some())) {
@@ -49,7 +49,7 @@ pub async fn start(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<
     let result = tokio::spawn(async move {
         let mut slot = app.sessions[&grant.client].try_lock().map_err(|_| Error::busy())?;
         if let Some(active)=slot.as_mut() {
-            if key.is_some() && active.request_key==key {
+            if active.grant.profile == grant.profile && key.is_some() && active.request_key==key {
                 if active.selection!=q {return Err(Error::conflict());}
                 active.last=Instant::now();
                 return Ok(active.descriptor.clone());
@@ -142,10 +142,10 @@ async fn release(app:&App, active:Active) -> Result<()> {
 }
 
 pub async fn checkpoint(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<i64>,Json(p):Json<Progress>) -> Result<Json<Value>> {
-    let grant=api::auth(&app,&headers)?;
+    let grant=api::auth(&app,&headers).await?;
     if !p.valid(){return Err(Error::invalid());}
     let mut slot=app.sessions[&grant.client].lock().await;
-    let active=slot.as_mut().filter(|a|a.id==id).ok_or_else(Error::missing)?;
+    let active=slot.as_mut().filter(|a|a.id==id && a.grant.profile==grant.profile).ok_or_else(Error::missing)?;
     if p.played<active.progress.played{return Err(Error::invalid());}
     active.progress=p;
     active.last=Instant::now();
@@ -154,10 +154,10 @@ pub async fn checkpoint(State(app):State<Shared>,headers:HeaderMap,Path(id):Path
 }
 
 pub async fn stop(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<i64>) -> Result<Json<Value>> {
-    let grant=api::auth(&app,&headers)?;
+    let grant=api::auth(&app,&headers).await?;
     tokio::spawn(async move {
         let mut slot=app.sessions[&grant.client].lock().await;
-        if !slot.as_ref().is_some_and(|a|a.id==id){return Err(Error::missing());}
+        if !slot.as_ref().is_some_and(|a|a.id==id && a.grant.profile==grant.profile){return Err(Error::missing());}
         release(&app,slot.take().unwrap()).await?;
         Ok(Json(json!({"closed":true})))
     }).await.map_err(|_|Error::internal())?
@@ -191,8 +191,8 @@ pub async fn reap(app:Shared) {
 }
 
 pub async fn describe(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<i64>) -> Result<impl IntoResponse> {
-    let grant=api::auth(&app,&headers)?;
+    let grant=api::auth(&app,&headers).await?;
     let slot=app.sessions[&grant.client].lock().await;
-    let active=slot.as_ref().filter(|a|a.id==id).ok_or_else(Error::missing)?;
+    let active=slot.as_ref().filter(|a|a.id==id && a.grant.profile==grant.profile).ok_or_else(Error::missing)?;
     Ok(([(header::CACHE_CONTROL,"no-store")],Json(active.descriptor.clone())))
 }
