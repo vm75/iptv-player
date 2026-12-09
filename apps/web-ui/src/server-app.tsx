@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, Captions, ChevronDown, ChevronLeft, Film, Heart, House, Clock, Maximize, Minimize, Pause, Pencil, Play, RotateCcw, RotateCw, Search, Settings, Tv, Volume2, VolumeX, Users } from 'lucide-react';
 import { NativeServerBridge, type SavedGrant } from './server-bridge';
-import { ServerApi, itemKey, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type HistoryRow, type ServerEvent } from './server-api';
+import { ServerApi, itemKey, type BrowseSort, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type HistoryRow, type ServerEvent } from './server-api';
 import { ServerPlayback } from './server-playback';
 import { captureFocus, focusSection, restoreFocus, useBackLayer, useDirectionalFocus, usePlaybackFocus, useViewState, ViewEntry } from './navigation';
 import { useNativePlayback } from './platform';
@@ -369,6 +369,14 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
   const [limit, setLimit] = useViewState('server-limit', 100);
   const [refreshing, setRefreshing] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [sort, setSort] = useViewState<BrowseSort>('server-sort', 'name');
+  const [pinFavorites, setPinFavorites] = useViewState('server-pin-favorites', true);
+  const [sortOpen, setSortOpen] = useState(false);
+  const closeSort = () => setSortOpen(false);
+  useBackLayer(sortOpen, closeSort);
+  const sortLabels: Record<BrowseSort, string> = {
+    name: 'Alphabetical (A–Z)', name_desc: 'Reverse alphabetical (Z–A)', updated: 'Last update (newest first)',
+  };
   const [list, setList] = useViewState('server-list', false);
   const [focused, setFocused] = useState<ServerItem>();
   const [preview, setPreview] = useState(selected);
@@ -396,15 +404,15 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
     else restoreFocus();
   }, [full]);
   const categories = useLoad('categories-' + kind, revision, () => api.categories(kind));
-  const result = useLoad('catalog-' + kind + '-' + category + '-' + limit, revision, async () => {
+  const result = useLoad(JSON.stringify(['catalog', kind, category, limit, sort, pinFavorites]), revision, async () => {
     const rows: ServerItem[] = [];
     for (let offset = 0; offset < limit; offset += 100) {
       if (category === 'favorites') {
-        const page = await api.favorites(kind, offset);
+        const page = await api.favorites(kind, offset, false, sort);
         rows.push(...page);
         if (page.length < 100) break;
       } else {
-        const page = await api.catalog(kind, offset, category || undefined);
+        const page = await api.catalog(kind, offset, category || undefined, '', 100, sort, pinFavorites);
         rows.push(...page.items);
         if (page.items.length < page.limit) break;
       }
@@ -416,7 +424,7 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
   const channel = preview ?? items[0];
   async function refresh() {
     setRefreshing(true);
-    try { if (category === 'favorites') await api.favorites(kind, 0, true); else await api.refresh(kind, category || undefined); retry(); notice(''); }
+    try { if (category === 'favorites') await api.favorites(kind, 0, true, sort); else await api.refresh(kind, category || undefined); retry(); notice(''); }
     catch (e) { notice(errorText(e)); }
     finally { setRefreshing(false); }
   }
@@ -431,6 +439,12 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
         <Status result={categories} retry={retry} />{categories.value?.filter(row => !row.hidden).map(row => <Button key={row.id} primary={row.id === category} onClick={() => change(row.id)}>{row.name}</Button>)}
       </aside>
       <section className={kind === 'live' ? 'panel channel-list' : ''}><h3>{category === 'favorites' ? 'Favorites' : selectedCategory?.name ?? title}</h3>
+        <div className="browse-order" aria-label="Catalog ordering">
+          <Button onClick={() => setSortOpen(true)} aria-label={'Sort: ' + sortLabels[sort]}>Sort: {sort === 'name' ? 'A–Z' : sort === 'name_desc' ? 'Z–A' : 'Last update'} <ChevronDown size={16} /></Button>
+          <label><input type="checkbox" checked={pinFavorites} disabled={category === 'favorites'} onChange={event => {
+            setPinFavorites(event.target.checked); setLimit(100);
+          }} />Pin favorites</label>
+        </div>
         <Status result={result} retry={retry} />
         {!items.length && !result.loading && <Empty>{category === 'favorites' ? 'No favorites found' : 'Empty catalog. Refresh categories, select one, then refresh that category.'}</Empty>}
         {kind === 'live' || list ? items.map(item => <Row key={itemKey(item.kind, item.id)} title={item.title} detail={kind === 'live' ? undefined : media(item, grantId).meta}
@@ -442,7 +456,12 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
       </section>
       {kind === 'live' && <section className="live-preview">{channel ? <ServerVideo key={channel.id} playback={playback} selection={{ kind: 'live', id: channel.id }} title={channel.title}
         live={{ full, exitFullscreen, guide: <GuideView api={api} id={channel.id} revision={revision} retry={retry} /> }} /> : <Empty>Select a channel to play.</Empty>}</section>}
-    </div>{editing && <CategoryEditor api={api} kind={kind} categories={categories} close={() => setEditing(false)} retry={retry}
+    </div>{sortOpen && <Dialog title="Sort titles" close={closeSort}>
+      <div className="sort-options">{(Object.keys(sortLabels) as BrowseSort[]).map(value =>
+        <Button key={value} primary={sort === value} aria-pressed={sort === value} onClick={() => {
+          setSort(value); setLimit(100); closeSort();
+        }}>{sortLabels[value]}</Button>)}</div>
+    </Dialog>}{editing && <CategoryEditor api={api} kind={kind} categories={categories} close={() => setEditing(false)} retry={retry}
       onHidden={id => { if (category === id) change(''); }} />}</>;
 }
 
