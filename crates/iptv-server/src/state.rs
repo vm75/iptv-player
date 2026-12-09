@@ -51,6 +51,7 @@ impl Events {
 pub struct App {
     pub youtube: crate::youtube::Youtube,
     pub login: crate::login::Login,
+    pub transfers: HashMap<String, iptv_core::transfers::Transfers>,
     pub store: Store,
     pub reads: Store,
     pub history_reads: Store,
@@ -145,11 +146,23 @@ impl App {
         let reads = reads.unwrap_or_else(|| store.clone());
         let history_reads = history_reads.unwrap_or_else(|| store.clone());
         drop(readers);
-        let portals = accounts.into_iter().map(|(id, (key, label, config, origins))|
+        let portals: HashMap<_,_> = accounts.into_iter().map(|(id, (key, label, config, origins))|
             (id, Arc::new(Portal::new(key, label, config, origins, store.clone())))).collect();
+        let mut transfers = HashMap::new();
+        if let Some(root) = std::env::var_os("IPTV_SERVER_DOWNLOAD_DIR") {
+            let root = std::path::PathBuf::from(root);
+            if !root.is_absolute() || config.database.as_os_str() == ":memory:" {
+                return Err("Downloads require an absolute media directory and persistent database".into());
+            }
+            for (id, portal) in &portals {
+                let worker = iptv_core::transfers::Transfers::open_scoped(root.clone(), store.clone(),
+                    portal.commands.clone(),portal.key.clone(),portal.playback_slot.clone())?;
+                transfers.insert(id.clone(),worker);
+            }
+        }
         let (shutdown, _) = watch::channel(false);
         let sessions = grants.iter().map(|grant| (grant.client.clone(), tokio::sync::Mutex::new(None))).collect();
-        Ok(Arc::new(Self { youtube, login, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
+        Ok(Arc::new(Self { youtube, login, transfers, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
     }
 
     /// Deterministic default: the first configured grant on each account.
@@ -197,6 +210,7 @@ impl App {
     pub async fn stop(&self) {
         self.shutdown.send_replace(true);
         crate::sessions::close_all(self).await;
+        for worker in self.transfers.values() { worker.shutdown().await; }
         for portal in self.portals.values() { portal.shutdown().await; }
         self.store.flush();
     }
