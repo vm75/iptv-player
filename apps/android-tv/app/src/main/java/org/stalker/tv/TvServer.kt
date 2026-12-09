@@ -35,6 +35,7 @@ internal class TvServer(context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
     private val cachedReads = Executors.newFixedThreadPool(3)
+    private val metadataReads = Executors.newFixedThreadPool(2)
     private val http = OkHttpClient.Builder()
         .followRedirects(false).followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS)
@@ -121,7 +122,9 @@ internal class TvServer(context: Context) {
         // SQLite-backed reads can finish while portal metadata or playback cleanup is pending.
         val cachedRead = command.optString("type") == "request" && command.optString("method") == "GET" &&
             command.optString("path").substringBefore('?') in cachedPaths
-        (if (cachedRead) cachedReads else executor).execute {
+        val metadataRead = command.optString("type") == "request" && command.optString("method") == "GET" &&
+            command.optString("path").substringBefore('?') in setOf("/api/v1/details", "/api/v1/epg")
+        (if (cachedRead) cachedReads else if (metadataRead) metadataReads else executor).execute {
             try {
                 val value: Any = when (command.getString("type")) {
                     "list" -> publicGrants(grants())
@@ -309,6 +312,7 @@ internal class TvServer(context: Context) {
         disconnect()
         releaseAll()
         cachedReads.shutdownNow()
+        metadataReads.shutdownNow()
         executor.shutdown()
     }
 
