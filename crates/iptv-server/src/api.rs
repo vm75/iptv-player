@@ -480,27 +480,40 @@ async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Quer
 enum Mark {
     Movie { id: String, watched: bool },
     Episode { id: String, season: String, episode: String, watched: bool },
+    Season { id: String, season: String, watched: bool },
+    Series { id: String, watched: bool },
 }
 
 async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Mark>) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
-    let (id, episode, watched) = match input {
-        Mark::Movie { id, watched } => (id, None, watched),
-        Mark::Episode { id, season, episode, watched } if identifier(&season) && identifier(&episode) => {
-            (id, Some((season, episode)), watched)
-        }
+    let (id, is_series, season, episode, watched) = match input {
+        Mark::Movie { id, watched } => (id, false, None, None, watched),
+        Mark::Episode { id, season, episode, watched } if identifier(&season) && identifier(&episode) =>
+            (id, true, Some(season), Some(episode), watched),
+        Mark::Season { id, season, watched } if identifier(&season) =>
+            (id, true, Some(season), None, watched),
+        Mark::Series { id, watched } => (id, true, None, None, watched),
         _ => return Err(Error::invalid()),
     };
     if !identifier(&id) { return Err(Error::invalid()); }
     let events = app.events.clone();
     let changed = app.store.run(move |db| {
-        if let Some((season, episode)) = episode {
+        if is_series {
             let Some(series) = db.entry(grant.profile, "series", &id)? else { return Ok(false); };
             let series = crate::media::series_id(&series);
-            let Some(episode) = db.series_status(grant.profile, &series)?.episodes.into_iter()
-                .find(|row| row.episode.season == season && row.episode.id == episode)
-                else { return Ok(false); };
-            db.mark(grant.profile, "episode", &episode.episode.watch_id, watched)?;
+            let status = db.series_status(grant.profile, &series)?;
+            if let Some(episode) = episode {
+                let Some(row) = status.episodes.into_iter().find(|row|
+                    Some(row.episode.season.as_str()) == season.as_deref() && row.episode.id == episode)
+                    else { return Ok(false); };
+                db.mark(grant.profile, "episode", &row.episode.watch_id, watched)?;
+            } else {
+                // Bulk actions require a complete provider traversal. Future uploads remain unwatched.
+                if !status.complete { return Ok(false); }
+                if db.mark_series(grant.profile, &series, season.as_deref(), None, watched)? == 0 {
+                    return Ok(false);
+                }
+            }
         } else {
             if db.entry(grant.profile, "movie", &id)?.is_none() { return Ok(false); }
             db.mark(grant.profile, "movie", &id, watched)?;
