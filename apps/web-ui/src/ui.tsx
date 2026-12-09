@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
+import { createContext, useContext, useState, useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { ChevronLeft, ChevronRight, Heart, Play, Search, X } from 'lucide-react';
 import { clock, type Media } from './catalog';
 
@@ -40,9 +40,45 @@ export function Artwork({ item, progress, badge }: { item: Media; progress?: num
   </div>;
 }
 
+export const ArtworkLoader = createContext<((path: string, signal: AbortSignal) => Promise<Blob>) | undefined>(undefined);
+
 export function Thumbnail({ src }: { src?: string }) {
+  const load = useContext(ArtworkLoader);
+  return src && load && src.startsWith('/api/v1/browser/artwork?')
+    ? <ServerThumbnail key={src} src={src} load={load} />
+    : <ThumbnailImage src={src} />;
+}
+
+function ThumbnailImage({ src }: { src?: string }) {
   return src ? <img key={src} className="thumbnail" src={src} alt="" loading="lazy" decoding="async"
     onError={event => { event.currentTarget.hidden = true; }} /> : null;
+}
+
+function ServerThumbnail({ src, load }: {
+  src: string; load: (path: string, signal: AbortSignal) => Promise<Blob>;
+}) {
+  const marker = useRef<HTMLSpanElement>(null);
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    const request = new AbortController();
+    let objectUrl: string | undefined;
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observer.disconnect();
+      void load(src, request.signal).then(blob => {
+        if (request.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setUrl(objectUrl);
+      }).catch(() => {});
+    }, { rootMargin: '150px' });
+    if (marker.current) observer.observe(marker.current);
+    return () => {
+      observer.disconnect();
+      request.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [src, load]);
+  return url ? <ThumbnailImage src={url} /> : <span ref={marker} aria-hidden="true" className="thumbnail-observer" />;
 }
 
 export function Favorite({ title, active, portal, action }: { title: string; active: boolean; portal?: boolean; action: () => void }) {

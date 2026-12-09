@@ -79,15 +79,38 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
     }
     video.textTracks.addEventListener('change', () => emit(video), options);
     video.audioTracks?.addEventListener('change', () => emit(video), options);
+    let hls: import('hls.js').default | undefined;
     cleanup = () => {
       listeners.abort();
+      hls?.destroy();
       video.pause();
       video.removeAttribute('src');
       video.load();
     };
     emit(video);
-    video.src = media.url;
-    play(video);
+    if (media.kind === 'hls' && !video.canPlayType('application/vnd.apple.mpegurl')) {
+      void import('hls.js').then(({ default: Hls }) => {
+        if (listeners.signal.aborted) return;
+        if (!Hls.isSupported()) throw new Error();
+        hls = new Hls({ enableWorker: false });
+        hls.on(Hls.Events.ERROR, (_, failure) => {
+          if (!failure.fatal || listeners.signal.aborted) return;
+          playWhenReady = false;
+          error = 'The browser could not play this HLS stream (' + failure.details + ').';
+          update('error')();
+        });
+        hls.on(Hls.Events.MANIFEST_PARSED, () => play(video));
+        hls.loadSource(media.url);
+        hls.attachMedia(video);
+      }).catch(() => {
+        if (listeners.signal.aborted) return;
+        error = 'HLS playback is unavailable in this browser.';
+        update('error')();
+      });
+    } else {
+      video.src = media.url;
+      play(video);
+    }
   }
 
   return {

@@ -30,6 +30,9 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/history", get(history))
         .route("/api/v1/events", get(events))
         .route("/api/v1/browser/events", get(browser_events))
+        .route("/api/v1/browser/artwork", get(crate::browser_media::artwork))
+        .route("/api/v1/browser/playback", post(crate::sessions::start_browser))
+        .route("/api/v1/browser/stream/{client}/{ticket}", get(crate::browser_media::stream))
         .route("/api/v1/details", get(crate::media::details))
         .route("/api/v1/epg", get(crate::media::epg))
         .route("/api/v1/series", get(crate::media::series).post(crate::media::sync_series))
@@ -83,9 +86,12 @@ impl Error {
     pub(crate) fn forbidden() -> Self { Self(StatusCode::FORBIDDEN, "forbidden", "Scope is not authorized", false) }
     pub(crate) fn invalid() -> Self { Self(StatusCode::BAD_REQUEST, "invalid_request", "Invalid request", false) }
     pub(crate) fn internal() -> Self { Self(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Library operation failed", true) }
+    pub(crate) fn playing() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "playback_active", "An existing playback session is using this account", false) }
     pub(crate) fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "portal_busy", "Portal operation in progress", true) }
     pub(crate) fn portal() -> Self { Self(StatusCode::BAD_GATEWAY, "portal_error", "Portal operation failed", true) }
     pub(crate) fn conflict() -> Self { Self(StatusCode::CONFLICT, "idempotency_conflict", "Idempotency key was already used for another selection", false) }
+    pub(crate) fn media_origin() -> Self { Self(StatusCode::FORBIDDEN, "browser_media_origin", "Provider media uses a destination that requires explicit approval", false) }
+    pub(crate) fn media_format() -> Self { Self(StatusCode::UNSUPPORTED_MEDIA_TYPE, "browser_media_format", "Provider media format requires direct playback", false) }
     pub(crate) fn missing() -> Self { Self(StatusCode::NOT_FOUND, "not_found", "Item not found in this profile", false) }
 }
 

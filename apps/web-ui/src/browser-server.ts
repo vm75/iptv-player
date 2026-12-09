@@ -51,17 +51,27 @@ export class BrowserServer implements ServerBridge {
   }
 
   private authorized(token?: string, profileId?: number): Transport {
+    const authorizedHeaders = () => {
+      const headers = new Headers();
+      if (token) headers.set('Authorization', 'Bearer ' + token);
+      if (profileId !== undefined) headers.set('X-Profile-ID', String(profileId));
+      return headers;
+    };
     return {
+      async artwork(path, signal) {
+        const response = await fetch(path, { headers: authorizedHeaders(), signal,
+          mode: 'same-origin', credentials: 'omit', redirect: 'error' });
+        if (!response.ok) throw new Error('Artwork unavailable');
+        return response.blob();
+      },
       async request(method, path, body, idempotencyKey) {
-        const headers = new Headers();
-        if (token) headers.set('Authorization', 'Bearer ' + token);
-        if (profileId !== undefined) headers.set('X-Profile-ID', String(profileId));
+        const headers = authorizedHeaders();
         if (idempotencyKey) headers.set('Idempotency-Key', idempotencyKey);
         if (body) headers.set('Content-Type', 'application/json');
         let response: Response;
         try {
           response = await fetch(path, {
-            method, headers, body: body ? JSON.stringify(body) : undefined,
+            method, headers, keepalive: method === 'DELETE', body: body ? JSON.stringify(body) : undefined,
             mode: 'same-origin', credentials: 'omit', redirect: 'error', cache: 'no-store',
             signal: AbortSignal.timeout(120_000),
           });

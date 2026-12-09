@@ -37,8 +37,6 @@ impl ArtworkCache {
         {
             return Err("Unsupported artwork URL".into());
         }
-        let _guard = self.gate.lock().await;
-        std::fs::create_dir_all(&self.root).map_err(|_| "Artwork directory unavailable")?;
         let key = format!("{:x}", Sha256::digest(url.as_bytes()));
         let path = self.root.join(&key);
         let missing = self.root.join(format!("{key}.missing"));
@@ -49,6 +47,13 @@ impl ArtworkCache {
                 .and_then(|t| SystemTime::now().duration_since(t).ok())
                 .is_some_and(|age| age < ttl)
         };
+        // A cached poster must not queue behind an unrelated provider download.
+        if fresh(&path, Duration::from_secs(7 * 86400)) {
+            return Ok(path);
+        }
+        let _guard = self.gate.lock().await;
+        std::fs::create_dir_all(&self.root).map_err(|_| "Artwork directory unavailable")?;
+        // A concurrent request may have filled this entry while we waited.
         if fresh(&path, Duration::from_secs(7 * 86400)) {
             return Ok(path);
         }
@@ -206,7 +211,9 @@ mod cache_tests {
         let expected = root.join(format!("{:x}", Sha256::digest(url.as_bytes())));
         std::fs::write(&expected, b"cached").unwrap();
         let cache = ArtworkCache::new(&root, 1024).unwrap();
-        assert_eq!(cache.get(url).await.unwrap(), expected);
+        let _download = cache.gate.lock().await;
+        let hit = tokio::time::timeout(Duration::from_secs(1), cache.get(url)).await;
+        assert_eq!(hit.expect("cache hit queued behind a download").unwrap(), expected);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -53,6 +53,7 @@ pub struct App {
     pub history_reads: Store,
     pub portals: HashMap<String, Arc<Portal>>,
     grants: Vec<Grant>,
+    pub browser_media: Option<crate::browser_media::BrowserMedia>,
     pub sessions: crate::sessions::Sessions,
     pub events: Events,
     pub shutdown: watch::Sender<bool>,
@@ -67,6 +68,7 @@ impl App {
         }
         let mut accounts = HashMap::new();
         let mut keys = HashSet::new();
+        let browser_media = config.web_ui.as_ref().map(|_| crate::browser_media::BrowserMedia::new(&config.database)).transpose()?;
         for account in config.accounts {
             if !config::valid_id(&account.id) || account.label.trim().is_empty() ||
                 account.label.len() > 128 || accounts.contains_key(&account.id) {
@@ -81,7 +83,8 @@ impl App {
             }
             iptv_providers::stalker::Stalker::new(portal.clone())
                 .map_err(|_| "Invalid portal device configuration")?;
-            accounts.insert(account.id, (key, account.label, portal));
+            let origins = crate::browser_media::origins(&endpoint, &account.browser_media_origins)?;
+            accounts.insert(account.id, (key, account.label, portal, origins));
         }
 
         let mut seen_clients = HashSet::new();
@@ -134,11 +137,11 @@ impl App {
         let reads = reads.unwrap_or_else(|| store.clone());
         let history_reads = history_reads.unwrap_or_else(|| store.clone());
         drop(readers);
-        let portals = accounts.into_iter().map(|(id, (key, label, config))|
-            (id, Arc::new(Portal::new(key, label, config, store.clone())))).collect();
+        let portals = accounts.into_iter().map(|(id, (key, label, config, origins))|
+            (id, Arc::new(Portal::new(key, label, config, origins, store.clone())))).collect();
         let (shutdown, _) = watch::channel(false);
         let sessions = grants.iter().map(|grant| (grant.client.clone(), tokio::sync::Mutex::new(None))).collect();
-        Ok(Arc::new(Self { store, reads, history_reads, portals, grants, sessions, events: Events::new(), shutdown }))
+        Ok(Arc::new(Self { store, reads, history_reads, portals, grants, sessions, browser_media, events: Events::new(), shutdown }))
     }
 
     /// Deterministic default: the first configured grant on each account.

@@ -34,7 +34,7 @@ impl Fixture {
             options.mode(0o600);
         }
         options.open(&path).unwrap().write_all(&serde_json::to_vec(&settings).unwrap()).unwrap();
-        Account { id: id.into(), label: id.into(), settings: path }
+        Account { id: id.into(), label: id.into(), settings: path, browser_media_origins: Vec::new() }
     }
     fn config(&self, url: &str) -> Config {
         Config {

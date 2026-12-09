@@ -12,6 +12,7 @@
     "test:browser": "playwright test --config playwright.browser.config.ts"
   },
   "dependencies": {
+    "hls.js": "1.6.13",
     "lucide-react": "0.517.0",
     "react": "19.1.0",
     "react-dom": "19.1.0"

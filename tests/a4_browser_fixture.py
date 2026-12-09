@@ -1,4 +1,5 @@
 """Launch the production Rust browser entry against an authorized synthetic portal."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -8,18 +9,46 @@ import subprocess
 import tempfile
 import threading
 from http.server import ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 from a2_server_integration import Portal
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
+POSTER = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQyVgDAAHsATleaPIZAAAAAElFTkSuQmCC")
+
+
 class BrowserPortal(Portal):
+    def send(self, status, body, content_type="application/json"):
+        query = parse_qs(urlsplit(self.path).query)
+        if status == 200 and query.get("action") == ["get_ordered_list"]:
+            envelope = json.loads(body)
+            for item in envelope["js"]["data"]:
+                item["poster"] = "/poster.png"
+            body = json.dumps(envelope).encode()
+        if status == 200 and self.server.hls and query.get("action") == ["create_link"] and query.get("type") == ["itv"]:
+            body = body.replace(b"/media/live?", b"/media/master.m3u8?")
+        return super().send(status, body, content_type)
+
     def do_GET(self):
+        if self.path == "/poster.png":
+            if self.headers.get("Authorization") or self.headers.get("Cookie"):
+                return self.send(403, b"")
+            return self.send(200, POSTER, "image/png")
         if not self.path.startswith("/media/"):
             return super().do_GET()
-        if self.headers.get("Authorization") or self.headers.get("Cookie"):
+        if self.headers.get("Authorization") or self.headers.get("Cookie") or self.headers.get("User-Agent") != "fixture-media":
             return self.send(403, b"")
+        if self.server.hls:
+            resource = urlsplit(self.path).path.removeprefix("/media/")
+            if resource.endswith(".m3u8") and self.headers.get("Range"):
+                return self.send(416, b"")
+            if resource == "master.m3u8":
+                return self.send(200, b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nvariant.m3u8\n", "application/vnd.apple.mpegurl")
+            if resource in self.server.hls:
+                mime = "application/vnd.apple.mpegurl" if resource.endswith(".m3u8") else "video/mp2t"
+                return self.send(200, self.server.hls[resource], mime)
         video = self.server.video
         range_value = self.headers.get("Range")
         if not range_value:
@@ -49,6 +78,11 @@ def main():
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
             "testsrc2=size=160x90:rate=15", "-t", "60", *encoding, "-threads", "1", str(video),
         ], check=True)
+        portal.hls = {}
+        if not webm:
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(video), "-c", "copy", "-t", "20",
+                            "-hls_time", "3", "-hls_list_size", "0", str(root / "variant.m3u8")], check=True)
+            portal.hls = {p.name: p.read_bytes() for p in [root / "variant.m3u8", *root.glob("*.ts")]}
         portal.mode, portal.trace, portal.leaked = "mag520", [], False
         portal.video = video.read_bytes()
         portal.video_type = "video/webm" if webm else "video/mp4"

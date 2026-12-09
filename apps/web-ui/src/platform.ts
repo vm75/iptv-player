@@ -64,7 +64,11 @@ export function usePlayback(
     const unsubscribe = adapter.subscribe((id, value) => {
       if (id !== generation || abort.signal.aborted) return;
       setState(value);
-      if (opened) source?.sample(opened, value);
+      if (opened && source && adapter !== nativePlayer && value.status === 'error') {
+        const failed = opened;
+        opened = undefined;
+        void source.close(failed).catch(() => {});
+      } else if (opened) source?.sample(opened, value);
       callbacks.current.onState?.(value);
     });
     let raf = 0;

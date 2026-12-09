@@ -19,6 +19,8 @@ pub struct Account {
     pub id: String,
     pub label: String,
     pub settings: PathBuf,
+    #[serde(default)]
+    pub browser_media_origins: Vec<String>,
 }
 
 #[derive(Deserialize)]

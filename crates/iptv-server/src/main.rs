@@ -1,5 +1,6 @@
 mod api;
 mod browser;
+mod browser_media;
 mod config;
 mod portals;
 mod state;
