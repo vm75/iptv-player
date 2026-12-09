@@ -12,7 +12,7 @@ Android TV and browser are the production clients, sharing one UI and Rust serve
 - Mark movie, episode, season, series watched/unwatched; marking a series affects known episodes only. Newly discovered episodes make it no longer caught up. Support mark through episode.
 - Profiles share a portal account, catalog and server favorites, but own history, resume, exclusions, preferences and named custom collections. Collections do not mutate portal favorites. Legacy clients retain their reference-specific local favorites.
 - Android TV and browser share playback UI with embedded video, fullscreen, tracks and navigation, subject to platform capabilities. Android TV uses Media3; browser uses HTML video/HLS.
-- YouTube uses device authorization and external playback. The external app handles SponsorBlock where it supports it. Separate YouTube account connections per IPTV profile, password login and concurrent playback investigation are planned for A5.2; see [known issues](KNOWN-ISSUES.md).
+- YouTube uses device authorization and external playback. The external app handles SponsorBlock where it supports it. Separate YouTube account connections per IPTV profile, and password login are planned for A5.2; concurrent playback investigation is deferred to A5.5a hardening; see [known issues](KNOWN-ISSUES.md).
 - Local Library is the last planned feature: scan server-local Jellyfin-organized folders and reuse existing metadata/artwork without requiring a Jellyfin server.
 - Future: web subtitle discovery, cached external subtitles, language/offset settings; player-native rendering.
 
