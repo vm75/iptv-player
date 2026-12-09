@@ -71,7 +71,7 @@ pub type Shared = Arc<App>;
 impl App {
     pub fn new(config: Config) -> Result<Shared, String> {
         let youtube = crate::youtube::Youtube::new(&config.database)?;
-        let login = crate::login::Login::new(&config.clients)?;
+        let login = crate::login::Login::new();
         let download_dir = std::env::var_os("IPTV_SERVER_DOWNLOAD_DIR").map(std::path::PathBuf::from);
         Self::new_with_services(config, download_dir, youtube, login)
     }
@@ -80,7 +80,7 @@ impl App {
     // while Rust tests run concurrently or reuse an operator's credentials.
     #[cfg(test)]
     pub(crate) fn new_for_test(config: Config, download_dir: Option<std::path::PathBuf>) -> Result<Shared, String> {
-        Self::new_with_services(config, download_dir, crate::youtube::Youtube::disabled()?, crate::login::Login::disabled())
+        Self::new_with_services(config, download_dir, crate::youtube::Youtube::disabled()?, crate::login::Login::new())
     }
 
     fn new_with_services(config: Config, download_dir: Option<std::path::PathBuf>,
@@ -203,6 +203,18 @@ impl App {
             }
             Ok::<_, rusqlite::Error>(ids.into_iter().collect())
         }).await.unwrap_or_default()
+    }
+
+    /// A replaced token, portal identity or base profile invalidates the old
+    /// password credential; an administrator can set a new one with the new token.
+    pub(crate) fn password_binding(&self, client: &str) -> Option<[u8;32]> {
+        let grant = self.grants.iter().find(|grant| grant.client == client)?;
+        let mut hash = Sha256::new();
+        hash.update(b"iptv-client-password-v1");
+        hash.update(grant.digest);
+        hash.update(grant.base_profile.to_be_bytes());
+        hash.update(self.portals[&grant.account].key.as_bytes());
+        Some(hash.finalize().into())
     }
 
     pub fn authenticate(&self, token: &str) -> Option<Grant> {
