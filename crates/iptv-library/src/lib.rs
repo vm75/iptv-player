@@ -10,6 +10,7 @@ pub use services::*;
 pub use transfers::*;
 pub struct Library {
     db: Connection,
+    server_favorites: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -52,7 +53,18 @@ impl Library {
     fn init(db: Connection) -> Result<Self> {
         db.execute_batch("PRAGMA foreign_keys=ON;")?;
         services::migrate(&db)?;
-        Ok(Self { db })
+        Ok(Self { db, server_favorites: false })
+    }
+    /// Server clients share a portal-level list; reference clients keep their legacy profile favorites.
+    pub fn enable_server_favorites(&mut self) {
+        self.server_favorites = true;
+    }
+    pub(crate) fn favorite_join(&self, profile: &str, account: &str, kind: &str, id: &str) -> String {
+        if self.server_favorites {
+            format!("LEFT JOIN server_favorites f ON f.account={account} AND f.kind={kind} AND f.id={id}")
+        } else {
+            format!("LEFT JOIN favorites f ON f.profile={profile} AND f.kind={kind} AND f.id={id}")
+        }
     }
     pub fn profile(&self, account: &str, name: &str) -> Result<i64> {
         self.db.execute(
@@ -201,6 +213,15 @@ impl Library {
         tx.commit()
     }
     pub fn favorite(&self, profile: i64, kind: &str, id: &str, value: bool) -> Result<()> {
+        if self.server_favorites {
+            let account = self.profile_account(profile)?;
+            if value {
+                self.db.execute("INSERT OR IGNORE INTO server_favorites VALUES(?1,?2,?3)",params![account,kind,id])?;
+            } else {
+                self.db.execute("DELETE FROM server_favorites WHERE account=?1 AND kind=?2 AND id=?3",params![account,kind,id])?;
+            }
+            return Ok(());
+        }
         if value {
             self.db.execute(
                 "INSERT OR IGNORE INTO favorites VALUES(?1,?2,?3)",
@@ -322,6 +343,7 @@ impl Library {
                   WHERE e.profile=p.id AND e.kind=c.kind AND e.category=c.category))",
             )
         };
+        let favorite_join = self.favorite_join("p.id", "m.account", "m.kind", "m.id");
         let watched = series_watched_sql("p.id");
         let favorite_filter = if favorites_only {
             format!("AND (f.id IS NOT NULL OR {portal_favorite})")
@@ -331,7 +353,7 @@ impl Library {
         let sql = format!(
             "SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0),{portal_favorite}
              FROM {source}
-             LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
+             {favorite_join}
              LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
              WHERE p.id=?1 AND instr(lower(m.title),lower(?4))>0 AND ({visibility} {favorite_visibility}) {favorite_filter}
              ORDER BY (f.id IS NOT NULL) DESC,{order},m.id LIMIT ?5 OFFSET ?6"
@@ -359,13 +381,14 @@ impl Library {
         rows.collect()
     }
     pub fn entry(&self, profile: i64, kind: &str, id: &str) -> Result<Option<Entry>> {
+        let favorite_join = self.favorite_join("p.id", "m.account", "m.kind", "m.id");
         let watched = series_watched_sql("p.id");
         let portal_favorite = portal_favorite_sql();
         let uncategorized_favorite = uncategorized_portal_favorite_sql();
         self.db.query_row(
             &format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0),{portal_favorite}
                 FROM profiles p JOIN media m ON m.account=p.account AND m.kind=?2
-                LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
+                {favorite_join}
                 LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
                 WHERE p.id=?1 AND m.id=?3 AND (EXISTS(
                     SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
