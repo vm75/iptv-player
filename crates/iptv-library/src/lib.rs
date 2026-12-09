@@ -43,6 +43,28 @@ pub enum Sort {
     Watched,
     Provider,
 }
+/// Server browse order; legacy clients retain their existing Sort modes.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum BrowseSort {
+    #[default]
+    Name,
+    NameDescending,
+    Updated,
+}
+impl BrowseSort {
+    pub fn order(self, alias: &str, updated: &str) -> String {
+        match self {
+            Self::Name => format!("{alias}title COLLATE NOCASE,{alias}id"),
+            Self::NameDescending => format!("{alias}title COLLATE NOCASE DESC,{alias}id DESC"),
+            Self::Updated => format!("{updated} DESC,{alias}id"),
+        }
+    }
+    fn index(self) -> &'static str {
+        match self { Self::Updated => "media_browse_updated", _ => "media_browse_name" }
+    }
+}
+const BROWSE_UPDATED: &str = "COALESCE(m.updated_at,m.added,m.first_seen)";
+
 impl Library {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::init(Connection::open(path)?)
@@ -380,7 +402,7 @@ impl Library {
     /// Browse ordered IDs first, then hydrate only the requested page. In
     /// particular, do not calculate series watch completion for the full catalog.
     pub fn server_catalog(&self, profile:i64, kind:&str, category:Option<&str>, filter:&str,
-                          limit:u32, offset:u32) -> Result<Vec<Entry>> {
+                          limit:u32, offset:u32, sort:BrowseSort, pin_favorites:bool) -> Result<Vec<Entry>> {
         let account=self.profile_account(profile)?;
         let visible = if category.is_some() {
             "EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category=?3
@@ -393,26 +415,35 @@ impl Library {
         // Keep favorites-first ordering without sorting every title in All Movies.
         // For a narrow category start at its membership index instead.
         let regular_source=if category.is_some() {
-            "membership mc INDEXED BY membership_category CROSS JOIN media m ON m.account=mc.account AND m.kind=mc.kind AND m.id=mc.id"
-        } else { "media m INDEXED BY media_browse_name" };
+            "membership mc INDEXED BY membership_category CROSS JOIN media m ON m.account=mc.account AND m.kind=mc.kind AND m.id=mc.id".to_owned()
+        } else { format!("media m INDEXED BY {}",sort.index()) };
         let category_constraint=if category.is_some() {"AND mc.account=?1 AND mc.kind=?2 AND mc.category=?3"} else {"AND ?3 IS ?3"};
-        let sql=format!("WITH preferred AS MATERIALIZED (
-            SELECT m.id,m.title,1 AS priority FROM favorites f
-            CROSS JOIN media m ON m.account=?1 AND m.kind=f.kind AND m.id=f.id
-            WHERE f.profile=?4 AND f.kind=?2 AND {matches}
-            ORDER BY m.title COLLATE NOCASE,m.id LIMIT (?6+?7)),
+        let media_order=sort.order("m.",BROWSE_UPDATED);
+        let page_order=sort.order("","updated");
+        let (prefix, page_source, priority_order, exclude_favorites) = if pin_favorites {
+            (format!("preferred AS MATERIALIZED (
+                SELECT m.id,m.title,{BROWSE_UPDATED} AS updated,1 AS priority FROM favorites f
+                CROSS JOIN media m ON m.account=?1 AND m.kind=f.kind AND m.id=f.id
+                WHERE f.profile=?4 AND f.kind=?2 AND {matches}
+                ORDER BY {media_order} LIMIT (?6+?7)),"),
+             "SELECT * FROM preferred UNION ALL SELECT * FROM regular", "priority DESC,",
+             "AND NOT EXISTS(SELECT 1 FROM favorites f WHERE f.profile=?4 AND f.kind=m.kind AND f.id=m.id)")
+        } else {
+            (String::new(), "SELECT * FROM regular", "", "")
+        };
+        let outer_priority=if pin_favorites {"page.priority DESC,"}else{""};
+        let sql=format!("WITH {prefix}
           regular AS MATERIALIZED (
-            SELECT m.id,m.title,0 AS priority FROM {regular_source}
-            WHERE {matches} {category_constraint}
-            AND NOT EXISTS(SELECT 1 FROM favorites f WHERE f.profile=?4 AND f.kind=m.kind AND f.id=m.id)
-            ORDER BY m.title COLLATE NOCASE,m.id LIMIT (?6+?7)),
+            SELECT m.id,m.title,{BROWSE_UPDATED} AS updated,0 AS priority FROM {regular_source}
+            WHERE {matches} {category_constraint} {exclude_favorites}
+            ORDER BY {media_order} LIMIT (?6+?7)),
           page AS MATERIALIZED (
-            SELECT * FROM preferred UNION ALL SELECT * FROM regular
-            ORDER BY priority DESC,title COLLATE NOCASE,id LIMIT ?6 OFFSET ?7)
-            SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,page.priority,{},COALESCE(w.position,0),0
+            {page_source} ORDER BY {priority_order}{page_order} LIMIT ?6 OFFSET ?7)
+            SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),0
             FROM page CROSS JOIN media m ON m.account=?1 AND m.kind=?2 AND m.id=page.id
+            LEFT JOIN favorites f ON f.profile=?4 AND f.kind=m.kind AND f.id=m.id
             LEFT JOIN watch w ON w.profile=?4 AND w.kind=m.kind AND w.id=m.id
-            ORDER BY page.priority DESC,m.title COLLATE NOCASE,m.id",series_watched_sql("?4"));
+            ORDER BY {outer_priority}{media_order}",series_watched_sql("?4"));
         let mut stmt=self.db.prepare_cached(&sql)?;
         let rows=stmt.query_map(params![account,kind,category,profile,filter,limit,offset],|r|Ok(Entry{
             item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},
@@ -449,7 +480,11 @@ pub fn portal_account_key(endpoint: &str, mac: &str) -> String {
 }
 
 const UPSERT_MEDIA: &str = "INSERT INTO media(account,kind,id,parent,title,raw,added) VALUES(?1,?2,?3,?4,?5,?6,?7)
-    ON CONFLICT(account,kind,id) DO UPDATE SET parent=excluded.parent,title=excluded.title,raw=excluded.raw,added=COALESCE(excluded.added,media.added)";
+    ON CONFLICT(account,kind,id) DO UPDATE SET
+    updated_at=CASE WHEN media.parent IS NOT excluded.parent OR media.title IS NOT excluded.title
+        OR media.raw IS NOT excluded.raw OR (excluded.added IS NOT NULL AND media.added IS NOT excluded.added)
+        THEN unixepoch() ELSE media.updated_at END,
+    parent=excluded.parent,title=excluded.title,raw=excluded.raw,added=COALESCE(excluded.added,media.added)";
 
 fn portal_favorite_sql() -> String {
     format!("m.kind IN ('live','movie','series') AND EXISTS(SELECT 1 FROM portal_favorites pf WHERE pf.account=m.account
