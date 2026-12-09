@@ -13,6 +13,8 @@ test.beforeEach(async ({ page }) => {
     let mediaScheme = 'https';
     let heldPlayback: (() => void) | undefined;
     let holdPlayback = false;
+    let heldWatched: (() => void) | undefined;
+    let holdWatched = false;
     let watchedMovie = false;
     let ytWatched = false, ytConnected = false, ytFail = false, ytQueued = false;
     const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', published: '2026-01-01', watched: ytWatched });
@@ -32,6 +34,10 @@ test.beforeEach(async ({ page }) => {
       holdPlayback = false;
       heldPlayback?.();
       heldPlayback = undefined;
+    }, holdWatched() { holdWatched = true; }, releaseWatched() {
+      holdWatched = false;
+      heldWatched?.();
+      heldWatched = undefined;
     }, event(topic: string) {
       w.stalkerServer.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ event: { topic } }) }));
     } };
@@ -119,6 +125,7 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'playback/7') data = { updated: true, closed: true };
       else { status = 404; data = { error: { code: 'not_found' } }; }
       if (path === 'playback' && holdPlayback) heldPlayback = () => reply({ status, data });
+      else if (path === 'youtube/watched' && holdWatched) heldWatched = () => reply({ status, data });
       else reply({ status, data });
     } };
     localStorage.setItem('stalker-active-grant', 'grant');
@@ -584,4 +591,20 @@ test('latest YouTube subscription upload appears in Watch Next without a manual 
   await dialog.getByRole('button', { name: 'Play on YouTube' }).click();
   await expect(dialog).toHaveCount(0);
   await expect(next.getByRole('button', { name: /Test YouTube upload/ })).toHaveCount(0);
+});
+
+test('YouTube feed refresh keeps the active revision key when a server event lands during watched update', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => (window as any).a3Test.connectYouTube());
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  await page.getByRole('button', { name: /Test YouTube upload/ }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'Test YouTube upload' });
+  await page.evaluate(() => (window as any).a3Test.holdWatched());
+  await dialog.getByRole('button', { name: 'Play on YouTube' }).click();
+  await page.waitForTimeout(50);
+  await page.evaluate(() => (window as any).a3Test.event('catalog'));
+  await page.waitForTimeout(350);
+  await page.evaluate(() => (window as any).a3Test.releaseWatched());
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText('No videos found')).toBeVisible();
 });

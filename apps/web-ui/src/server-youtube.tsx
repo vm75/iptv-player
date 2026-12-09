@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Heart, ListVideo } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import type { ServerApi, YouTubeChannel, YouTubeVideo, YouTubeStatus, YouTubePage } from './server-api';
@@ -89,29 +89,33 @@ export function YouTubeSettings({ api }: Props) {
 function usePage<T extends { id: string }>(key: string, enabled: boolean, load: (page?: string) => Promise<YouTubePage<T>>) {
   const [state, setState] = useState<{ key: string; items: T[]; next?: string | null; loading: boolean; error?: string; partial?: boolean }>({ key, items: [], loading: enabled });
   const generation = useRef(0);
-  const loader = useRef(load); loader.current = load;
-  async function fetchPage(more = false) {
-    if (!enabled || (more && (!state.next || state.loading))) return;
+  const latest = useRef({ key, enabled, load, state });
+  latest.current = { key, enabled, load, state };
+  const fetchPage = useCallback(async (more = false) => {
+    const { key: activeKey, enabled: isEnabled, load: activeLoad, state: activeState } = latest.current;
+    if (!isEnabled || (more && (activeState.key !== activeKey || !activeState.next || activeState.loading))) return;
     const id = ++generation.current;
-    const token = more ? state.next ?? undefined : undefined;
-    setState(old => ({ key, items: more && old.key === key ? old.items : [], loading: true }));
+    const token = more ? activeState.next ?? undefined : undefined;
+    setState(old => ({ key: activeKey, items: more && old.key === activeKey ? old.items : [], loading: true }));
     try {
-      const result = await loader.current(token);
+      const result = await activeLoad(token);
       if (generation.current !== id) return;
       setState(old => {
-        const merged = new Map((more && old.key === key ? old.items : []).map(item => [item.id, item]));
+        const merged = new Map((more && old.key === activeKey ? old.items : []).map(item => [item.id, item]));
         for (const item of result.items) merged.set(item.id, item);
-        return { key, items: [...merged.values()], next: result.next, loading: false, partial: result.partial || (more && old.partial) };
+        return { key: activeKey, items: [...merged.values()], next: result.next, loading: false, partial: result.partial || (more && old.partial) };
       });
     } catch (e) {
-      if (generation.current === id) setState(old => ({ ...old, next: token, loading: false, error: message(e) }));
+      if (generation.current === id) {
+        setState(old => ({ key: activeKey, items: more && old.key === activeKey ? old.items : [], next: token, loading: false, error: message(e) }));
+      }
     }
-  }
+  }, []);
   useEffect(() => {
     if (enabled) void fetchPage();
     else setState({ key, items: [], loading: false });
     return () => { generation.current++; };
-  }, [key, enabled]);
+  }, [key, enabled, fetchPage]);
   const current: typeof state = state.key === key && enabled ? state : { key, items: [], loading: enabled };
   return { ...current, fetchPage };
 }
@@ -173,18 +177,20 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
   const [watched, setWatched] = useState(!!video.watched);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const latest = useRef({ close, queueChanged });
+  latest.current = { close, queueChanged };
   async function mark(value: boolean) {
     await api.setYouTubeWatched(video.id,value);
     setWatched(value);
     if (value) setInQueue(false);
-    queueChanged?.();
+    latest.current.queueChanged?.();
   }
   async function play() {
     setBusy(true); setError('');
     try {
       await bridge.openExternal(grant.id,'https://www.youtube.com/watch?v=' + encodeURIComponent(video.id));
       await mark(true);
-      close();
+      latest.current.close();
     } catch (e) { setError(message(e)); }
     finally { setBusy(false); }
   }
@@ -194,7 +200,7 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
     {error && <p role="alert">{error}</p>}
     <footer><Button onClick={close}>Back</Button>
       <Button disabled={busy} onClick={() => { setBusy(true); void mark(!watched).catch(e => setError(message(e))).finally(() => setBusy(false)); }}>{watched ? 'Mark unwatched' : 'Mark watched'}</Button>
-      {!video.automatic_next && <Button disabled={busy || watched} onClick={() => { setBusy(true); void api.setYouTubeQueue(video.id,!inQueue).then(() => { setInQueue(!inQueue); queueChanged?.(); }, e => setError(message(e))).finally(() => setBusy(false)); }}>{inQueue ? 'Remove from Watch Next' : 'Add to Watch Next'}</Button>}
+      {!video.automatic_next && <Button disabled={busy || watched} onClick={() => { setBusy(true); void api.setYouTubeQueue(video.id,!inQueue).then(() => { setInQueue(!inQueue); latest.current.queueChanged?.(); }, e => setError(message(e))).finally(() => setBusy(false)); }}>{inQueue ? 'Remove from Watch Next' : 'Add to Watch Next'}</Button>}
       <Button primary disabled={busy} onClick={() => void play()}>Play on YouTube</Button></footer>
   </Dialog>;
 }
