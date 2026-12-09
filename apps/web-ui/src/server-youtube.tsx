@@ -83,7 +83,7 @@ export function YouTubeSettings({ api, bridge, grant }: Props) {
     if (!prefs) return;
     setBusy(true); setError('');
     const next = prefs.categories.includes(category) ? prefs.categories.filter(c => c !== category) : [...prefs.categories, category];
-    try { setPrefs(await api.setYouTubePreferences(next)); }
+    try { setPrefs(await api.setYouTubePreferences({ ...prefs, categories: next })); }
     catch (e) { setError(message(e)); }
     finally { setBusy(false); }
   }
@@ -106,8 +106,12 @@ export function YouTubeSettings({ api, bridge, grant }: Props) {
       <Button disabled={busy || !status.value?.configured} onClick={() => void status.refresh()}>Refresh account</Button></div>
     <div className="setting-block vertical"><h3>Home integration</h3>
       <label><input type="checkbox" disabled checked={false} /> Include YouTube in Continue Watching</label>
-      <label><input type="checkbox" disabled checked={false} /> Include YouTube in Watch Next</label>
-      <p className="muted">Official playback handoff does not report watch progress to Media Player. These shelves cannot track YouTube yet.</p>
+      <label><input type="checkbox" disabled={!prefs || busy} checked={prefs?.include_next ?? false} onChange={() => {
+        if (!prefs) return;
+        setBusy(true); setError('');
+        void api.setYouTubePreferences({ ...prefs, include_next: !prefs.include_next }).then(setPrefs, e => setError(message(e))).finally(() => setBusy(false));
+      }} /> Include YouTube in Watch Next</label>
+      <p className="muted">Manually added videos appear in Watch Next. Official playback handoff cannot report progress or advance the queue automatically.</p>
     </div>
     <div className="setting-block vertical"><h3>SponsorBlock</h3>
       <p className="muted">Optional community segment metadata, separate from YouTube. Automatic skipping and undo are unavailable on official YouTube playback. Category selection does not modify the player.</p>
@@ -150,7 +154,8 @@ function usePage<T extends { id: string }>(key: string, enabled: boolean, load: 
     else setState({ key, items: [], loading: false });
     return () => { generation.current++; };
   }, [key, enabled]);
-  return { ...((state.key === key && enabled) ? state : { key, items: [], loading: enabled }), fetchPage };
+  const current: typeof state = state.key === key && enabled ? state : { key, items: [], loading: enabled };
+  return { ...current, fetchPage };
 }
 
 export function ServerYouTube({ api, bridge, grant, settings }: Props & { settings: () => void }) {
@@ -210,8 +215,11 @@ export function ServerYouTube({ api, bridge, grant, settings }: Props & { settin
   </>;
 }
 
-function VideoDetails({ api, bridge, grant, video, close }: Props & { video: YouTubeVideo; close: () => void }) {
+export function VideoDetails({ api, bridge, grant, video, close, queued = false, queueChanged }: Props & { video: YouTubeVideo; close: () => void; queued?: boolean; queueChanged?: () => void }) {
   const [segments, setSegments] = useState<YouTubeSegment[]>();
+  const [inQueue, setInQueue] = useState(queued);
+  const [queueBusy, setQueueBusy] = useState(false);
+  const [queueNotice, setQueueNotice] = useState('');
   const [error, setError] = useState('');
   const [segmentError, setSegmentError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -233,6 +241,13 @@ function VideoDetails({ api, bridge, grant, video, close }: Props & { video: You
       {segments && (segments.length ? <ul>{segments.map((s,i) => <li key={i}>{categories[s.category]}: {clock(s.segment[0])}–{clock(s.segment[1])}</li>)}</ul> : <p>No selected community segments found.</p>)}
     </div>
     {error && <p role="alert">{error}</p>}
-    <footer><Button onClick={close}>Back</Button><Button primary onClick={() => void bridge.openExternal(grant.id, 'https://www.youtube.com/watch?v=' + encodeURIComponent(video.id)).catch(e => setError(message(e)))}>Play on YouTube</Button></footer>
+    {queueNotice && <p role="status">{queueNotice}</p>}
+    <footer><Button onClick={close}>Back</Button><Button disabled={queueBusy} onClick={() => {
+      setQueueBusy(true); setError('');
+      void api.setYouTubeQueue(video.id, !inQueue).then(() => {
+        setInQueue(!inQueue); setQueueNotice(inQueue ? 'Removed from Watch Next' : 'Added to Media Player Watch Next');
+        queueChanged?.();
+      }, e => setError(message(e))).finally(() => setQueueBusy(false));
+    }}>{inQueue ? 'Remove from Watch Next' : 'Add to Watch Next'}</Button><Button primary onClick={() => void bridge.openExternal(grant.id, 'https://www.youtube.com/watch?v=' + encodeURIComponent(video.id)).catch(e => setError(message(e)))}>Play on YouTube</Button></footer>
   </Dialog>;
 }

@@ -7,7 +7,7 @@ use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, fs, io::Write, path::{Path as FsPath, PathBuf}, time::{Duration, Instant}};
+use std::{collections::HashMap, fs, io::Write, path::{Path as FsPath, PathBuf}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use tokio::sync::Mutex;
 use subtle::ConstantTimeEq;
 
@@ -230,6 +230,13 @@ pub async fn disconnect(State(app): State<Shared>, headers: HeaderMap) -> Result
         Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(_) => return Err(Error::internal()),
     }
     *account = Account::default();
+    let (key, client, base) = (app.portal(&grant).key.clone(), grant.client.clone(), grant.base_profile);
+    app.store.run(move |db| {
+        for profile in db.connection_profiles(&key,&client,base)? {
+            db.set_preference(profile.id,"youtube_watch_next","[]")?;
+        }
+        Ok::<_, rusqlite::Error>(())
+    }).await.map_err(|_| Error::internal())?;
     Ok(Json(json!({"connected":false,"revoked":revoked})))
 }
 #[derive(Deserialize)]
@@ -341,8 +348,9 @@ pub async fn videos(State(app): State<Shared>, headers: HeaderMap, Query(query):
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Preferences { categories: Vec<String> }
-impl Default for Preferences { fn default()->Self { Self { categories: vec![] } } }
+pub struct Preferences { categories: Vec<String>, #[serde(default = "default_next")] include_next: bool }
+fn default_next() -> bool { true }
+impl Default for Preferences { fn default()->Self { Self { categories: vec![], include_next: true } } }
 fn valid_preferences(p: &Preferences) -> bool {
     p.categories.len() <= CATEGORIES.len() && p.categories.iter().all(|s| CATEGORIES.contains(&s.as_str())) &&
         p.categories.iter().enumerate().all(|(i,s)| !p.categories[..i].contains(s))
@@ -361,6 +369,77 @@ pub async fn set_preferences(State(app): State<Shared>, headers: HeaderMap, Json
     app.store.run(move |db| db.set_preference(profile,"youtube_sponsorblock",&raw)).await.map_err(|_| Error::internal())?;
     Ok(Json(json!(p)))
 }
+// Watch Next is an explicit local queue, not inferred watch history. IDs expire after
+// 30 days; no YouTube titles, thumbnails or watch positions are persisted.
+#[derive(Clone, Serialize, Deserialize)]
+struct Queued { id: String, added: u64 }
+const QUEUE_KEY: &str = "youtube_watch_next";
+const QUEUE_LIMIT: usize = 50;
+const QUEUE_TTL: u64 = 30 * 24 * 3600;
+fn epoch() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() }
+fn read_queue(raw: Option<String>, now: u64) -> Vec<Queued> {
+    let mut rows: Vec<Queued> = raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    rows.retain(|row| valid_video(&row.id) && row.added <= now && now-row.added < QUEUE_TTL);
+    rows.truncate(QUEUE_LIMIT); rows
+}
+fn queue_json(rows: &[Queued]) -> String { serde_json::to_string(rows).expect("serializable queue") }
+pub async fn queue(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    let grant = api::auth(&app,&headers).await?;
+    let config = app.youtube.owner(&grant.client)?;
+    let mut account = app.youtube.account.lock().await;
+    let token = app.youtube.access(&mut account,config).await?;
+    let profile = grant.profile;
+    let rows = app.store.run(move |db| {
+        let rows = read_queue(db.preference(profile,QUEUE_KEY)?,epoch());
+        db.set_preference(profile,QUEUE_KEY,&queue_json(&rows))?;
+        Ok::<_,rusqlite::Error>(rows)
+    }).await.map_err(|_| Error::internal())?;
+    if rows.is_empty() { return Ok(Json(json!({"items":[]}))); }
+    let ids = rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>().join(",");
+    let data = fetch_data(&app.youtube.http,&token,"videos",&[("part","snippet"),("id",&ids)]).await?;
+    let by_id: HashMap<_,_> = data["items"].as_array().into_iter().flatten().filter_map(|row| {
+        let id = row["id"].as_str().filter(|id| valid_video(id))?;
+        let snippet = &row["snippet"];
+        Some((id.to_owned(),json!({"id":id,"title":text(snippet,"title"),"channel":text(snippet,"channelTitle"),"published":text(snippet,"publishedAt"),"artwork":thumbnail(snippet)})))
+    }).collect();
+    let mut items = Vec::new();
+    let mut retained = Vec::new();
+    for row in rows {
+        if let Some(item) = by_id.get(&row.id) {
+            items.push(item.clone()); retained.push(row);
+        }
+    }
+    app.store.run(move |db| db.set_preference(profile,QUEUE_KEY,&queue_json(&retained))).await.map_err(|_| Error::internal())?;
+    Ok(Json(json!({"items":items})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueChange { id: String, add: bool }
+pub async fn set_queue(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<QueueChange>) -> Result<Json<Value>> {
+    let grant = api::auth(&app,&headers).await?;
+    let config = app.youtube.owner(&grant.client)?;
+    if !valid_video(&input.id) { return Err(Error::invalid()); }
+    let mut account = app.youtube.account.lock().await;
+    if input.add {
+        let token = app.youtube.access(&mut account,config).await?;
+        let value = fetch_data(&app.youtube.http,&token,"videos",&[("part","id"),("id",&input.id)]).await?;
+        if !value["items"].as_array().is_some_and(|rows| rows.iter().any(|row| row["id"].as_str()==Some(input.id.as_str()))) { return Err(Error::missing()); }
+    }
+    let profile = grant.profile;
+    let full = app.store.run(move |db| {
+        let mut rows = read_queue(db.preference(profile,QUEUE_KEY)?,epoch());
+        let exists = rows.iter().any(|row| row.id==input.id);
+        if input.add && !exists {
+            if rows.len()>=QUEUE_LIMIT { return Ok::<_,rusqlite::Error>(true); }
+            rows.push(Queued{id:input.id,added:epoch()});
+        } else if !input.add { rows.retain(|row| row.id!=input.id); }
+        db.set_preference(profile,QUEUE_KEY,&queue_json(&rows))?;
+        Ok(false)
+    }).await.map_err(|_| Error::internal())?;
+    if full { return Err(Error::conflict()); }
+    Ok(Json(json!({"updated":true})))
+}
+
 fn extract_segments(value: &Value, id: &str) -> Vec<Segment> {
     let mut out: Vec<_> = value.as_array().into_iter().flatten().filter(|v| v["videoID"].as_str()==Some(id))
         .flat_map(|v| v["segments"].as_array().into_iter().flatten())
@@ -412,6 +491,6 @@ mod tests {
         let result=extract_segments(&v,"abcdefghijk");
         assert_eq!(result.len(),2); assert_eq!(result[0].segment,[2.,3.]);
         assert!(!valid_video("../abcdefgh")); assert!(valid_video("abcdefghijk"));
-        assert!(!valid_preferences(&Preferences { categories: vec!["sponsor".into(),"sponsor".into()] }));
+        assert!(!valid_preferences(&Preferences { categories: vec!["sponsor".into(),"sponsor".into()], include_next: true }));
     }
 }

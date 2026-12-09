@@ -22,7 +22,7 @@ export type YouTubeStatus = { configured: boolean; connected: boolean; playback:
 export type YouTubeChannel = { id: string; title: string; artwork?: string | null };
 export type YouTubeVideo = { id: string; title: string; channel: string; published: string; artwork?: string | null };
 export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean };
-export type YouTubePreferences = { categories: string[] };
+export type YouTubePreferences = { categories: string[]; include_next: boolean };
 export type YouTubeSegment = { segment: [number, number]; category: string; actionType: 'skip' };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 export interface Transport {
@@ -99,7 +99,9 @@ export class ServerApi {
     return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/videos', { ...(channel ? { channel } : {}), ...(q ? { q } : {}), ...(page ? { page } : {}) }));
   }
   youtubePreferences() { return this.call<YouTubePreferences>('GET', endpoint('youtube/preferences')); }
-  setYouTubePreferences(categories: string[]) { return this.call<YouTubePreferences>('PUT', endpoint('youtube/preferences'), { categories }); }
+  setYouTubePreferences(preferences: YouTubePreferences) { return this.call<YouTubePreferences>('PUT', endpoint('youtube/preferences'), preferences); }
+  youtubeQueue() { return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/queue')); }
+  setYouTubeQueue(id: string, add: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/queue'), { id, add }); }
   youtubeSegments(id: string) { return this.call<{ segments: YouTubeSegment[]; automatic_skip: false }>('GET', endpoint('youtube/segments/' + encodeURIComponent(id))); }
   health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }
   portals() { return this.call<Portal[]>('GET', endpoint('portals')); }
