@@ -166,6 +166,15 @@ Use the release server and latest APK. Record cold versus warm Home and page-loa
   showed different Chromium subpixel text antialiasing between local and CI
   captures. Both browse capture configurations now disable LCD text
   antialiasing. The comparison limits stay the same.
+- [Android TV CI at `48397c9`](https://github.com/vm75/iptv-player/actions/runs/48239171864/attempts/2)
+  passed APK assembly and lint, 28 shared UI tests, and nine mockup parity
+  tests. The first attempt was rate-limited by Maven Central. The downloaded
+  APK matched the published SHA-256
+  `a3e6c4bbfce2329766dcbe88920d78609c7de07f127b5632ea818557eb2432b8`.
+  Its compiled DEX and web application assets matched the APK installed on
+  the Chromecast.
+- [A2 server regression at `48397c9`](https://github.com/vm75/iptv-player/actions/runs/48239177968)
+  passed Rust, Python, protocol differential and standalone server checks.
 - Local checks for candidate `7d7407e` passed 28 shared UI tests,
   nine mockup tests, nine parity tests, 58 Rust tests and 31 Python tests.
   The Rust suite skipped its opt-in transfer test.
@@ -174,8 +183,7 @@ Use the release server and latest APK. Record cold versus warm Home and page-loa
   Local offline lint could not resolve the uncached
   `androidx.collection:collection:1.0.0` dependency. The local APK installed over
   the existing app and launched successfully through ADB. The installed APK
-  checksum matched. Its compiled DEX and web application assets matched the
-  CI build at `7d7407e`.
+  checksum matched.
 - Connected device identified through ADB as Chromecast with Google TV 4K
   (`sabrina`), Android 14 build `UTTA.260813.002.16086604`, with Android
   System WebView 158.0.8127.92. Display was 1920 × 1080 at 59.94 Hz during
