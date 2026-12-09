@@ -40,6 +40,7 @@ impl Events {
     // Call from the serialized Store job, only after the SQLite write commits.
     pub fn publish(&self, account: String, profile: Option<i64>, topic: &'static str) {
         let revision = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
+        iptv_core::diagnostics::log(format_args!("event publish topic={topic} revision={revision} scoped={}", profile.is_some()));
         let _ = self.tx.send(Event { revision, account, profile, topic });
     }
 
@@ -123,10 +124,10 @@ impl App {
         let (reads, history_reads) = if config.database.as_os_str() == ":memory:" {
             (None, None)
         } else {
-            (Some(Store::new(Library::open_server_reader(&config.database).map_err(|_| "Cannot open catalog reader")?)),
-             Some(Store::new(Library::open_server_reader(&config.database).map_err(|_| "Cannot open history reader")?)))
+            (Some(Store::named(Library::open_server_reader(&config.database).map_err(|_| "Cannot open catalog reader")?, "browse")),
+             Some(Store::named(Library::open_server_reader(&config.database).map_err(|_| "Cannot open history reader")?, "history")))
         };
-        let store = Store::new(library);
+        let store = Store::named(library, "writer");
         let reads = reads.unwrap_or_else(|| store.clone());
         let history_reads = history_reads.unwrap_or_else(|| store.clone());
         let portals = accounts.into_iter().map(|(id, (key, label, config))|
