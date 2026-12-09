@@ -27,11 +27,11 @@ Omit `adb pair` when using the device's direct network debugging mode, and use t
 
 ## Server-backed browsing and playback
 
-Use the pencil beside **Categories** in Live TV, Movies or TV Series to hide or show categories for the current profile. A filled heart marks a profile or portal favorite. The heart button edits the profile's favorites. Posters and channel logos appear where the portal supplies supported artwork.
+Use the pencil beside **Categories** in Live TV, Movies or TV Series to hide or show categories for the current profile. A filled heart marks a profile or portal favorite. Grid and Home shelf hearts are indicators, not focus targets: hold the D-pad center button on a title to add or remove a profile favorite. List rows and details retain their favorite controls. The category editor lists all categories without a filter. Posters and channel logos appear where the portal supplies supported artwork.
 
 Select a sidebar item to open the section and move focus into it. On Home, each shelf shows its titles as soon as it loads. Up and Down move between shelves with available items. Press Left from the first item in a shelf to return to the sidebar. Hold the D-pad center button on a movie or episode in Continue Watching or Watch Next to open **Mark as watched**. Watch Next advances to the next eligible episode.
 
-When a saved connection opens, the server refreshes Live TV, Movies and TV Series categories and their titles in the background. Cached titles stay available while the refresh runs.
+When a saved connection opens, the server fills missing or stale Live TV, Movies and TV Series categories in the background. Completed catalog snapshots are reused for six hours; manual refresh still requests fresh data. The client coalesces and caches reads per connection for 60 seconds (five minutes for details) and invalidates affected reads on server events. Fresh SQLite metadata and guides bypass the portal worker. Playback leases and signed URLs are never cached.
 
 Live TV starts a preview and tunes to the focused channel after a short pause. Select a channel to play it fullscreen. Press Back to return to the channel list while the same stream continues in the inset. The inset has no transport controls.
 
@@ -40,6 +40,8 @@ Opening a channel, movie or episode from Home starts playback. Press Back from t
 Use Left and Right to move through the player controls. For seekable movies and episodes, press Up to reach the seek bar, Left or Right to seek, and Down to return to the control you came from.
 
 If the portal provides HTTP streams or artwork, enable **Allow unencrypted provider media and artwork** for the connection in **Settings → Portal Management**. The API connection still uses HTTPS.
+
+For performance measurements, run the Rust server in release mode (`cargo run --release --locked -p iptv-server -- ~/.config/iptv-server/server.json`). Slow API requests (500 ms or longer) report only HTTP method, route template, status and elapsed milliseconds to stderr. Do not share raw stream URLs or tokens.
 
 ## Historical A1 playback fixtures
 
