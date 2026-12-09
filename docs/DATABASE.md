@@ -55,3 +55,7 @@ GTK stores the active portal in `portal.json` beside `library.sqlite`. See [GTK 
 ## Schema v11 — catalog ordering
 
 A nullable `media.updated_at` records the last observed change to a catalog record (parent, title, raw metadata or provider added timestamp), not each refresh. Existing unchanged rows sort using `COALESCE(updated_at,added,first_seen)`. `media_browse_updated` indexes that expression for newest-first pagination; the existing case-insensitive title index supports both alphabetical directions. Profile favorites remain a separate indexed set; when pinned, the server merges bounded ordered favorite and ordinary pages before hydrating watch badges.
+
+## Schema v12 — Live TV channel ordering
+
+Two partial expression indexes on live media support channel-number ascending and descending, with missing or invalid numbers last. The number is read from the cached provider `number` field, never from the opaque media ID. Non-live catalog rows are excluded from these indexes.
