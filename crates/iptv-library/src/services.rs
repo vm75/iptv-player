@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 11 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 12 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -124,6 +124,16 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         tx.execute_batch("ALTER TABLE media ADD COLUMN updated_at INTEGER;
             CREATE INDEX media_browse_updated ON media(account,kind,COALESCE(updated_at,added,first_seen) DESC,id);
             PRAGMA user_version=11;")?;
+        tx.commit()?;
+    }
+    if version < 12 {
+        let tx=db.unchecked_transaction()?;
+        let number=CHANNEL_NUMBER.replace("m.","");
+        tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS media_browse_channel_asc
+            ON media(account,kind,({number}) IS NULL,{number},id) WHERE kind='live';
+            CREATE INDEX IF NOT EXISTS media_browse_channel_desc
+            ON media(account,kind,({number}) IS NULL,{number} DESC,id) WHERE kind='live';
+            PRAGMA user_version=12;"))?;
         tx.commit()?;
     }
     Ok(())
@@ -316,7 +326,9 @@ mod migration_tests {
             parent: None, raw: "{}".into(), added: None,
         }], true).unwrap();
         lib.enqueue_transfer(&old, &crate::TransferTarget::Live("42".into()), "Channel").unwrap();
-        lib.db.execute_batch("DROP TABLE portal_favorites;
+        lib.db.execute_batch("DROP INDEX media_browse_updated;
+            ALTER TABLE media DROP COLUMN updated_at;
+            DROP TABLE portal_favorites;
             CREATE TABLE portal_favorites(account TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(account,id));
             PRAGMA user_version=6;").unwrap();
         lib.db.execute("INSERT INTO portal_favorites VALUES(?1,'42')", [&old]).unwrap();
@@ -343,7 +355,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db, server_favorites: false };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),11);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),12);
     }
     #[test]
     fn v2_episode_cache_and_legacy_watch_upgrade_without_losing_state() {
