@@ -251,7 +251,15 @@ type Actions = { api: ServerApi; grantId: string; revision: number; retry: () =>
   playback: ServerPlayback; back: () => boolean; notice: (message: string) => void };
 
 function ItemCard({ item, grantId, open, favorite, onHold }: { item: ServerItem; grantId: string; open: () => void; favorite?: () => void; onHold?: () => void }) {
-  return <Card item={media(item, grantId)} open={open} active={item.favorite} portalFavorite={item.portal_favorite} favorite={favorite} onHold={onHold} />;
+  const [menu, setMenu] = useState(false);
+  const close = () => setMenu(false);
+  const action = useRef<HTMLButtonElement>(null);
+  useBackLayer(menu, close);
+  return <><Card item={media(item, grantId)} open={open} active={item.favorite} portalFavorite={item.portal_favorite}
+    passiveFavorite={!!favorite} onHold={onHold ?? (favorite ? () => setMenu(true) : undefined)} />
+    {menu && <Dialog title={item.title} close={close} initialFocus={action}><footer>
+      <Button primary ref={action} onClick={() => { close(); favorite?.(); }}>{item.favorite ? 'Remove from favorites' : 'Add to favorites'}</Button>
+    </footer></Dialog>}</>;
 }
 
 function ServerHome(actions: Actions) {
@@ -262,7 +270,7 @@ function ServerHome(actions: Actions) {
   </div>;
 }
 
-function HomeShelf({ api, grantId, revision, retry, open, play, notice, view, title }: Actions & {
+function HomeShelf({ api, grantId, revision, retry, open, play, favorite, notice, view, title }: Actions & {
   view: 'live' | 'resume' | 'next'; title: string;
 }) {
   const result = useLoad('home-' + view, revision, () => api.history(view));
@@ -288,7 +296,8 @@ function HomeShelf({ api, grantId, revision, retry, open, play, notice, view, ti
   }
   return <><Shelf title={title}>{!result.value?.length && <Status result={result} retry={retry} />}{result.value?.length
       ? result.value.map(row => <ItemCard key={itemKey(row.item.kind, row.item.id)} item={row.item} grantId={grantId}
-        onHold={view !== 'live' && (row.item.kind === 'movie' || (row.episode && row.catalog_id)) ? () => {
+        favorite={row.item.kind !== 'episode' ? () => favorite(row.item) : undefined}
+        onHold={(row.item.kind !== 'episode' || (row.episode && row.catalog_id)) ? () => {
           setError('');
           setMenu(row);
         } : undefined} open={() => {
@@ -302,7 +311,8 @@ function HomeShelf({ api, grantId, revision, retry, open, play, notice, view, ti
       : !result.loading && !result.error && <Empty>No titles yet</Empty>}</Shelf>
     {menu && <Dialog title={menu.item.title} close={close} initialFocus={markButton}>
       {error && <p role="alert">{error}</p>}
-      <footer><Button primary ref={markButton} disabled={saving} onClick={() => void markWatched(menu)}>Mark as watched</Button></footer>
+      <footer>{menu.item.kind !== 'episode' && <Button ref={menu.item.kind === 'live' ? markButton : undefined} disabled={saving} onClick={() => { favorite(menu.item); close(); }}>{menu.item.favorite ? 'Remove from favorites' : 'Add to favorites'}</Button>}
+      {menu.item.kind !== 'live' && <Button primary ref={markButton} disabled={saving} onClick={() => void markWatched(menu)}>Mark as watched</Button>}</footer>
     </Dialog>}</>;
 }
 
@@ -390,7 +400,6 @@ function CategoryEditor({ api, kind, categories, close, retry, onHidden }: {
   api: ServerApi; kind: ServerKind; categories: { value?: ServerCategory[]; loading: boolean; error?: string };
   close: () => void; retry: () => void; onHidden: (id: string) => void;
 }) {
-  const [text, setText] = useState('');
   const [saving, setSaving] = useState<string>();
   const [error, setError] = useState('');
   const [updated, setUpdated] = useState<Record<string, boolean>>({});
@@ -408,10 +417,9 @@ function CategoryEditor({ api, kind, categories, close, retry, onHidden }: {
     finally { setSaving(undefined); }
   }
   return <Dialog title="Edit categories" className="category-dialog" close={close}>
-    <Filter label="Filter categories..." value={text} change={setText} />
     {!categories.value && <Status result={categories} retry={retry} />}
     {error && <p role="alert">{error}</p>}
-    <div className="checkbox-list">{categories.value?.filter(row => row.name.toLowerCase().includes(text.trim().toLowerCase())).map(row => {
+    <div className="checkbox-list">{categories.value?.map(row => {
       const hidden = Object.hasOwn(updated, row.id) ? updated[row.id] : row.hidden;
       return <label key={row.id}><input type="checkbox" checked={!hidden} onChange={() => void change(row.id, !hidden)} />
         {row.name}<small className={hidden ? 'muted' : 'good'}>{saving === row.id ? 'Saving…' : hidden ? 'Excluded' : 'Visible'}</small></label>;
