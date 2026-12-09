@@ -68,7 +68,9 @@ display configuration, portal type and observed results. Do not record secrets.
   Verify visible video, pause, seek and stop. From Forward 10 seconds, press
   Right twice to reach Mute and Settings. Press Up to seek and Down to return
   to Settings. Restart app and server and confirm resume.
-- [ ] Open a series, Refresh episodes, choose a season and episode. Verify
+- [ ] Open a previously unvisited series and verify seasons and episodes load automatically.
+  Reopen it and verify the cached hierarchy appears without another provider fetch.
+  Test explicit Refresh episodes, choose a season and episode. Verify
   visible video, stop, then resume from history/Continue Watching. Check episode identity
   and the profile's server-side watch state.
 - [ ] Select a sidebar item with the D-pad and verify focus moves into the
