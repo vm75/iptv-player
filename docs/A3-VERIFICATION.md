@@ -58,6 +58,12 @@ and the injected D-pad path from Forward 10 seconds through Mute, Settings and
 the seek bar. The remaining playback steps cover interaction, audio, tracks,
 resume and lifecycle.
 
+- [x] Using the verification APK and current release server, the owner
+  reported that opening Live TV, Movies and TV Series from the sidebar moved
+  focus into those sections. They confirmed the Sort and Pin favorites test,
+  Live TV channel number descending and Back from fullscreen, and Last update
+  plus title focus restoration on Back in the on-demand check.
+
 - [ ] Fresh install: add HTTPS server URL, descriptive grant label and
   provisioned token. Verify account/profile identity and restart persistence.
   Invalid token, untrusted TLS and unreachable server must fail clearly.
@@ -85,8 +91,7 @@ resume and lifecycle.
   Test explicit Refresh episodes, choose a season and episode. Verify
   stop, then resume from history/Continue Watching. Check episode identity
   and the profile's server-side watch state.
-- [ ] Select a sidebar item with the D-pad and verify focus moves into the
-  section. On Home, hold center on a movie in Continue Watching and an episode
+- [ ] On Home, hold center on a movie in Continue Watching and an episode
   in Watch Next. Mark each watched and check that the next eligible episode
   appears without changing another profile.
 - [ ] Play and pause for longer than the lease timeout while connected; verify
@@ -147,7 +152,16 @@ Use the release server and latest APK. Record cold versus warm Home and page-loa
   the old Movies browse export differed by 36.21% after the approved toolbar
   and ordering changes. Live TV, Movies and TV Series now use
   [current browse captures](../mockup/references/current/).
-- Local checks on the browse-baseline update passed 28 shared UI tests,
+- [Android TV CI at `7d7407e`](https://github.com/vm75/iptv-player/actions/runs/48237587877):
+  passed APK assembly/lint and 28 shared UI tests. The downloaded CI APK
+  matched published SHA-256
+  `06c3d4e01db044c9d184ed9f56a09396ae11bf6fcd055a3e1f691dd968a9ecf4`.
+  The initial Live TV browse capture differed by 2.72% on the runner,
+  exceeding the new 1% limit. The three current browse captures now use the
+  bundled TV font to keep the font identical in local and CI renders.
+- [A2 server regression at `7d7407e`](https://github.com/vm75/iptv-player/actions/runs/48237609303):
+  passed all checks on the A3 pull request.
+- Local checks for candidate `7d7407e` passed 28 shared UI tests,
   nine mockup tests, nine parity tests, 58 Rust tests and 31 Python tests.
   The Rust suite skipped its opt-in transfer test.
 - Local APK assembly passed. SHA-256
@@ -155,11 +169,22 @@ Use the release server and latest APK. Record cold versus warm Home and page-loa
   Local offline lint could not resolve the uncached
   `androidx.collection:collection:1.0.0` dependency. Final CI and owner
   acceptance remain pending. The local APK installed over the existing app
-  and launched successfully through ADB with the saved grants preserved.
+  and launched successfully through ADB. The installed APK checksum matched.
 - Connected device identified through ADB as Chromecast with Google TV 4K
   (`sabrina`), Android 14 build `UTTA.260813.002.16086604`, with Android
   System WebView 158.0.8127.92. Display was 1920 × 1080 at 59.94 Hz during
   metadata collection.
+- The local release server built at `7d7407e`, replaced the older debug
+  process using the same private configuration and library, and returned HTTP
+  200 from the health endpoint. The development configuration still binds to
+  all interfaces. The loopback bind and trusted HTTPS proxy setup are pending
+  for owner acceptance.
+- A read-only probe of the configured grant's cached All catalog exercised
+  all supported sort orders and both pin settings for Live TV, Movies and
+  TV Series. The first 200 rows matched two successive 100-row pages, with
+  no duplicate IDs and favorites grouped first when pinned. Local 200-row
+  reads took 4–11 ms for Live TV, 6–36 ms for Movies and 7–10 ms for TV Series.
+  The physical-remote, portal favorites and performance checks remain open.
 - A3 uses a separate server-backed React screen composition built from the
   existing UI components and CSS. Exact visual/remote parity requires device
   confirmation.

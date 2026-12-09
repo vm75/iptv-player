@@ -8,6 +8,12 @@ const currentBrowseViews = new Map([
   ['movies', 'movies'],
   ['series', 'series'],
 ]);
+const browseReferenceFont = (await Promise.all([
+  ['Regular', 400], ['Bold', 700],
+].map(async ([name, weight]) => {
+  const bytes = await readFile(new URL(`../../apps/web-ui/src/fonts/LiberationSans-${name}.ttf`, import.meta.url));
+  return `@font-face { font-family: BrowseReference; src: url(data:font/ttf;base64,${bytes.toString('base64')}); font-weight: ${weight}; }`;
+}))).join('\n') + '\n:root { font-family: BrowseReference, Arial, sans-serif; }';
 const screens = (await readdir(references)).filter(name => /^\d\d /.test(name)).sort();
 const routes = [
   'home', 'live/sky', 'movies', 'movies/oppenheimer', 'series', 'series/stranger',
@@ -55,8 +61,12 @@ test('capture and compare every export', async ({ page }, info) => {
       await expect(page.getByRole('dialog')).toBeVisible();
       await page.mouse.move(0, 0);
     }
-    const screenshot = modal ? await page.getByRole('dialog').screenshot() : await page.screenshot();
     const current = modal ? undefined : currentBrowseViews.get(route);
+    if (current) {
+      await page.addStyleTag({ content: browseReferenceFont });
+      await page.evaluate(() => document.fonts.ready);
+    }
+    const screenshot = modal ? await page.getByRole('dialog').screenshot() : await page.screenshot();
     const reference = current ? join('current', current + '.png') : file;
     const expected = await readFile(join(references, reference));
     const label = String(index + 1).padStart(2, '0');
