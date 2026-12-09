@@ -218,3 +218,22 @@ test('live fixtures switch generations and recover through the error overlay', a
   await expect(page.getByText('YouTube playback is unavailable in this fixture build.')).toBeVisible();
   expect(await commands(page)).toHaveLength(0);
 });
+
+test('preview places sort and pin next to both view buttons in the top toolbar', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 540 });
+  for (const route of ['movies','series','live']) {
+    await page.goto('/#' + route);
+    const group = page.locator('.heading .tools').getByRole('group', { name: 'Browse actions' });
+    await expect(group.getByRole('button', { name: 'List view' })).toBeVisible();
+    await expect(group.getByRole('button', { name: 'Grid view' })).toBeVisible();
+    await expect(group.getByRole('button', { name: /Sort:/ })).toBeVisible();
+    await expect(group.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
+    expect(await group.evaluate(node => {
+      const centers = [...node.querySelectorAll(':scope > button, :scope > label')].map(el => {
+        const r = el.getBoundingClientRect(); return r.top + r.height / 2;
+      });
+      return Math.max(...centers) - Math.min(...centers);
+    })).toBeLessThanOrEqual(2);
+    await expect(page.locator('.browse-layout .sort')).toHaveCount(0);
+  }
+});
