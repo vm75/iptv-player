@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prepare pinned upstream source in an external staging directory. Only build metadata
-# is adapted for our AGP version; no upstream Java/Kotlin implementation is modified.
+# is adapted for our AGP version; a narrow OkHttp API compatibility patch is applied.
 set -euo pipefail
 if [[ $# != 1 ]]; then
     echo "Usage: $0 /absolute/path/to/new-engine-directory" >&2
@@ -51,6 +51,7 @@ text = text.replace("buildToolsVersion = '30.0.3'", "buildToolsVersion = '36.0.0
 constants.write_text(text)
 (root / "prepared.txt").write_text("MediaServiceCore 42384aa92f8a4ba9051e36ac9fd2fbe520710721\nSharedModules 3ba376dd50714984705314680d9a28a24c06a96d\n")
 PY
+python3 "$(dirname "${BASH_SOURCE[0]}")/patch-smarttube-engine.py" "$tmp"
 mv "$tmp" "$dest"
 trap - EXIT
 printf 'Prepared engine: %s\n' "$dest"
