@@ -64,6 +64,8 @@ test.beforeEach(async ({ page }) => {
       let data: any = {};
       let status = 200;
       if (path === 'health') data = { api: 1, status: 'ready' };
+      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true };
+      else if (path === 'collections') data = [];
       else if (path === 'portals') data = [{ id: 'test', label: 'Test portal' }];
       else if (path === 'profiles') {
         if (request.method === 'POST') {
@@ -461,14 +463,22 @@ test('series navigation separates actions from seasons and episodes', async ({ p
   const season = page.getByRole('button', { name: 'Season 1 1 episode', exact: true });
   const episode = page.getByRole('button', { name: 'Real episode' });
   await play.focus();
-  await page.keyboard.press('ArrowRight');
-  await expect(refresh).toBeFocused();
+  for (const name of ['Add to collection', 'Download series', 'Mark series watched', 'Refresh episodes']) {
+    await page.keyboard.press('ArrowRight');
+    await expect(page.getByRole('button', { name, exact: true })).toBeFocused();
+  }
   await page.keyboard.press('ArrowRight');
   await expect(refresh).toBeFocused();
   await season.focus();
   await page.keyboard.press('ArrowRight');
   await expect(episode).toBeFocused();
   await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Mark watched', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Download episode', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByRole('button', { name: 'Mark watched', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
   await expect(episode).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(season).toBeFocused();
@@ -607,4 +617,56 @@ test('YouTube feed refresh keeps the active revision key when a server event lan
   await page.evaluate(() => (window as any).a3Test.releaseWatched());
   await expect(dialog).toHaveCount(0);
   await expect(page.getByText('No videos found')).toBeVisible();
+});
+
+test('settings tabs transfer focus to the active panel and back', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  for (const [tabName, controlName] of [['Portal Management', 'Choose connection'], ['YouTube', 'Connect Google']]) {
+    const tab = page.locator('.settings-nav').getByRole('button', { name: tabName, exact: true });
+    await tab.click();
+    const control = page.locator('.settings-main').getByRole('button', { name: controlName, exact: true });
+    await expect(control).toBeEnabled();
+    await tab.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(control).toBeFocused();
+    await page.keyboard.press('ArrowLeft');
+    await expect(tab).toBeFocused();
+  }
+});
+
+test('profile menu opens on current profile and Down selects the next profile', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('test-profiles', JSON.stringify([
+      { id: 1, account: 'test', client: 'tv', name: 'Test profile', default: true },
+      { id: 2, account: 'test', client: 'tv', name: 'Family', default: false },
+    ]));
+  });
+  await page.goto('/');
+  const toggle = page.locator('.profile-control > button');
+  await expect(toggle).toContainText('Test profile');
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  const menu = page.locator('.profile-popover');
+  await expect(menu.getByRole('button', { name: 'Test profile', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(menu.getByRole('button', { name: 'Family', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(toggle).toBeFocused();
+});
+
+test('new collection dialog navigates from close to name before footer', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Favorites', exact: true }).click();
+  await page.getByRole('button', { name: 'Collections', exact: true }).click();
+  await page.getByRole('button', { name: 'New collection' }).click();
+  const dialog = page.getByRole('dialog', { name: 'New collection' });
+  const close = dialog.getByRole('button', { name: 'Close', exact: true });
+  const name = dialog.getByRole('textbox', { name: 'Collection name', exact: true });
+  await close.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(name).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(close).toBeFocused();
 });
