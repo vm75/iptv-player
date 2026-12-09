@@ -108,6 +108,8 @@ export class ServerApi {
   setYouTubeQueue(id: string, add: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/queue'), { id, add }); }
   setYouTubeWatched(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/watched'), { id, value }); }
   setYouTubeFavorite(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/favorite'), { id, value }); }
+  passwordStatus() { return this.call<{ configured: boolean; can_reset: boolean }>('GET', endpoint('password')); }
+  setPassword(password: string) { return this.call<{ configured: boolean; can_reset: boolean }>('PUT', endpoint('password'), { password }); }
   health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }
   portals() { return this.call<Portal[]>('GET', endpoint('portals')); }
   profiles() { return this.call<ServerProfile[]>('GET', endpoint('profiles')); }
