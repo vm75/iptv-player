@@ -24,7 +24,7 @@ pub fn series_id(row: &Entry) -> String {
 pub struct ItemQuery { kind: String, id: String }
 
 pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<ItemQuery>) -> Result<Json<Value>> {
-    let grant = api::auth(&app, &headers)?;
+    let grant = api::auth(&app, &headers).await?;
     let row = visible(&app, &grant, kind_name(api::kind(&q.kind)?), &q.id).await?;
     let portal = app.portal(&grant);
     let (account, kind, id) = (portal.key.clone(), row.item.kind.clone(), row.item.id.clone());
@@ -60,7 +60,7 @@ pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
 pub struct EpgQuery { id: String, #[serde(default)] force: bool }
 
 pub async fn epg(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<EpgQuery>) -> Result<Json<Value>> {
-    let grant = api::auth(&app, &headers)?;
+    let grant = api::auth(&app, &headers).await?;
     visible(&app, &grant, "live", &q.id).await?;
     let portal = app.portal(&grant);
     if !q.force {
@@ -95,7 +95,7 @@ async fn series_status(app: &Shared, profile: i64, id: &str) -> Result<iptv_libr
 }
 
 pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<SeriesQuery>) -> Result<Json<Value>> {
-    let grant = api::auth(&app, &headers)?;
+    let grant = api::auth(&app, &headers).await?;
     let row = visible(&app, &grant, "series", &q.id).await?;
     let id = series_id(&row);
     let mut status = series_status(&app, grant.profile, &id).await?;
@@ -136,7 +136,7 @@ async fn refresh_series(app: Shared, grant: Grant, id: String, only_if_empty: bo
 }
 
 pub async fn sync_series(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<SeriesQuery>) -> Result<Json<Value>> {
-    let grant = api::auth(&app, &headers)?;
+    let grant = api::auth(&app, &headers).await?;
     let row = visible(&app, &grant, "series", &q.id).await?;
     let count = refresh_series(app, grant, series_id(&row), false).await?;
     Ok(Json(json!({"count":count})))
@@ -146,7 +146,7 @@ pub async fn sync_series(State(app): State<Shared>, headers: HeaderMap, Json(q):
 pub struct SearchQuery { q: String, limit: Option<u32>, #[serde(default)] offset: u32 }
 
 pub async fn search(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<SearchQuery>) -> Result<Json<Value>> {
-    let grant = api::auth(&app, &headers)?;
+    let grant = api::auth(&app, &headers).await?;
     let limit = q.limit.unwrap_or(50);
     if !(1..=200).contains(&limit) || q.q.len()>512 {return Err(Error::invalid());}
     let rows = app.store.run(move |db| db.search(grant.profile, &q.q, limit, q.offset))
@@ -156,7 +156,7 @@ pub async fn search(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
 }
 
 pub async fn favorites(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
-    let grant = api::auth(&app, &headers)?;
+    let grant = api::auth(&app, &headers).await?;
     let rows = app.store.run(move |db| db.personal_items(grant.profile, PersonalView::AllFavorites, 200))
         .await.map_err(|_| Error::internal())?;
     let portal = app.portal(&grant);
@@ -168,14 +168,14 @@ pub async fn favorites(State(app): State<Shared>, headers: HeaderMap) -> Result<
 pub struct Favorite {kind:String,id:String,value:bool}
 
 pub async fn favorite(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<Favorite>) -> Result<Json<Value>> {
-    let grant = api::auth(&app, &headers)?;
+    let grant = api::auth(&app, &headers).await?;
     let kind = kind_name(api::kind(&q.kind)?);
     if !api::identifier(&q.id) {return Err(Error::invalid());}
     let events = app.events.clone();
     let changed = app.store.run(move |db| {
         if db.entry(grant.profile,kind,&q.id)?.is_none(){return Ok(false);}
         db.favorite(grant.profile,kind,&q.id,q.value)?;
-        events.publish(grant.account,Some(grant.profile),"favorites");
+        events.publish(grant.account,None,"favorites");
         Ok::<_,rusqlite::Error>(true)
     }).await.map_err(|_| Error::internal())?;
     if !changed {return Err(Error::missing());}
@@ -183,7 +183,7 @@ pub async fn favorite(State(app): State<Shared>, headers: HeaderMap, Json(q): Js
 }
 
 pub async fn portal_favorites(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
-    let grant=api::auth(&app,&headers)?;
+    let grant=api::auth(&app,&headers).await?;
     let rows=app.store.run(move |db| db.personal_items(grant.profile,PersonalView::PortalFavorites,200))
         .await.map_err(|_|Error::internal())?;
     let portal = app.portal(&grant);
@@ -195,7 +195,7 @@ pub async fn portal_favorites(State(app): State<Shared>, headers: HeaderMap) -> 
 pub struct PortalFavorite {kind:String, toggle:Option<String>}
 
 pub async fn refresh_portal_favorites(State(app):State<Shared>,headers:HeaderMap,Json(q):Json<PortalFavorite>) -> Result<Json<Value>> {
-    let grant=api::auth(&app,&headers)?;
+    let grant=api::auth(&app,&headers).await?;
     let kind=api::kind(&q.kind)?;
     let toggle=if let Some(id)=q.toggle {
         let row=visible(&app,&grant,kind_name(kind),&id).await?;
