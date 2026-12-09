@@ -177,7 +177,47 @@ impl Library {
         for id in ids {
             tx.execute("INSERT OR IGNORE INTO portal_favorites VALUES(?1,?2,?3)", params![account,scope,id])?;
         }
+        tx.execute("INSERT INTO portal_favorite_refresh VALUES(?1,?2,unixepoch()) ON CONFLICT(account,scope) DO UPDATE SET fetched=excluded.fetched",params![account,scope])?;
         tx.commit()
+    }
+
+    pub fn portal_favorites_fresh(&self, account: &str, vod: bool) -> Result<Option<bool>> {
+        self.db.query_row("SELECT fetched >= unixepoch()-300 FROM portal_favorite_refresh WHERE account=?1 AND scope=?2",
+            params![account, if vod {"vod"} else {"live"}], |r|r.get(0)).optional()
+    }
+
+    /// Server favorite lists start with the small indexed favorite sets, never
+    /// the entire media catalog or episode hierarchy. Only hydrate matching titles.
+    pub fn server_favorite_entries(&self, profile: i64, kind: Option<&str>, portal_only: bool,
+                                   limit: u32, offset: u32) -> Result<Vec<Entry>> {
+        let account = self.profile_account(profile)?;
+        let sql = format!("WITH candidates AS MATERIALIZED (
+            SELECT kind,id FROM server_favorites WHERE account=?1 AND NOT ?4 AND (?2 IS NULL OR kind=?2)
+            UNION
+            SELECT m.kind,m.id FROM portal_favorites pf
+              CROSS JOIN media m ON m.account=pf.account AND m.kind='live' AND m.id=pf.id
+              WHERE pf.account=?1 AND pf.scope='live' AND (?2 IS NULL OR ?2='live')
+            UNION
+            SELECT m.kind,m.id FROM portal_favorites pf
+              CROSS JOIN media m INDEXED BY media_provider_video ON m.account=pf.account
+                  AND m.kind IN ('movie','series') AND {SERIES_ID}=pf.id
+              WHERE pf.account=?1 AND pf.scope='vod' AND (?2 IS NULL OR m.kind=?2)
+          )
+          SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),{}
+          FROM candidates c CROSS JOIN media m ON m.account=?1 AND m.kind=c.kind AND m.id=c.id
+          JOIN profiles p ON p.id=?3 AND p.account=m.account
+          LEFT JOIN server_favorites f ON f.account=m.account AND f.kind=m.kind AND f.id=m.id
+          LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
+          WHERE (EXISTS(SELECT 1 FROM membership mc WHERE mc.account=m.account AND mc.kind=m.kind AND mc.id=m.id AND mc.category!='*'
+            AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=mc.kind AND x.category=mc.category)) OR ({}))
+          ORDER BY m.title COLLATE NOCASE,m.kind,m.id LIMIT ?5 OFFSET ?6",
+          series_watched_sql("p.id"),portal_favorite_sql(),uncategorized_portal_favorite_sql());
+        let mut stmt=self.db.prepare(&sql)?;
+        let rows=stmt.query_map(params![account,kind,profile,portal_only,limit,offset],|r|Ok(Entry {
+            item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},
+            favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?
+        }))?;
+        rows.collect()
     }
     pub fn personal_items(&self,profile:i64,view:PersonalView,limit:u32)->Result<Vec<PersonalItem>>{
         let portal_favorites = portal_favorite_sql();
