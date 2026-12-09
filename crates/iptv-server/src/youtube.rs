@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 const SCOPE: &str = "https://www.googleapis.com/auth/youtube.readonly";
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 
-struct Settings { id: String, secret: String, owner: String, key: LessSafeKey, path: PathBuf }
+struct Settings { id: String, secret: String, key: LessSafeKey, path: PathBuf }
 struct Pending { device_code: String, user_code: String, url: String, until: Instant, next_poll: Instant, interval: Duration }
 struct Access { token: String, until: Instant }
 #[derive(Default)]
@@ -107,24 +107,14 @@ impl Youtube {
                 let env = |name: &str| std::env::var(name).map_err(|_| format!("Missing {name}"));
                 if database.as_os_str() == ":memory:" { return Err("YouTube requires a persistent database".into()); }
                 let secret = env("IPTV_YOUTUBE_CLIENT_SECRET")?;
-                let owner = env("IPTV_YOUTUBE_OWNER_CLIENT")?;
-                if id.is_empty() || secret.is_empty() || !crate::config::valid_id(&owner) { return Err("Invalid YouTube configuration".into()); }
-                Some(Settings { id, secret, owner, key: key_from_hex(&env("IPTV_YOUTUBE_TOKEN_KEY")?)?,
+                if id.is_empty() || secret.is_empty() { return Err("Invalid YouTube configuration".into()); }
+                Some(Settings { id, secret, key: key_from_hex(&env("IPTV_YOUTUBE_TOKEN_KEY")?)?,
                     path: database.with_extension("youtube-device.enc") })
             }
         };
         let http = Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15))
             .build().map_err(|_| "Cannot initialize YouTube HTTP client")?;
         Ok(Self { http, config, profiles: Mutex::new(HashMap::new()) })
-    }
-    pub fn validate_owner(&self, clients: &[crate::config::Client]) -> std::result::Result<(), String> {
-        if let Some(c) = &self.config {
-            if !clients.iter().any(|client| client.id == c.owner) { return Err("Unknown YouTube owner client".into()); }
-        }
-        Ok(())
-    }
-    fn owner(&self, client: &str) -> Result<&Settings> {
-        self.config.as_ref().filter(|c| c.owner == client).ok_or_else(Error::forbidden)
     }
     fn configured(&self) -> Result<&Settings> { self.config.as_ref().ok_or_else(Error::forbidden) }
     async fn profile(&self, profile: i64) -> Result<Arc<ProfileYoutube>> {
@@ -193,11 +183,11 @@ pub async fn status(State(app): State<Shared>, headers: HeaderMap) -> Result<Jso
     let state = app.youtube.profile(grant.profile).await?;
     let account = state.account.lock().await;
     Ok(Json(json!({"configured":app.youtube.config.is_some(),"connected":account.refresh.is_some(),
-        "can_manage":app.youtube.owner(&grant.client).is_ok(),"pending":account.pending.as_ref().is_some_and(|p| p.until > Instant::now())})))
+        "can_manage":app.youtube.config.is_some(),"pending":account.pending.as_ref().is_some_and(|p| p.until > Instant::now())})))
 }
 pub async fn connect(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
-    let config = app.youtube.owner(&grant.client)?;
+    let config = app.youtube.configured()?;
     let profile = grant.profile;
     let state = app.youtube.profile(profile).await?;
     let mut account = state.account.lock().await;
@@ -287,30 +277,51 @@ async fn poll(app: &Shared, profile: i64) -> Result<()> {
     *state.feed.lock().await = None;
     account.refresh = Some(refresh.into());
     account.access = Some(access);
+    for account in app.portals.keys() { app.events.publish(account.clone(),Some(profile),"youtube"); }
     Ok(())
 }
 pub async fn maintain(app: Shared) {
     if app.youtube.config.is_none() { return; }
+    // Load credentials for configured, accessible profiles before any client opens YouTube.
+    for profile in app.youtube_profile_ids().await {
+        let _ = app.youtube.profile(profile).await;
+    }
     let mut shutdown = app.shutdown.subscribe();
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     let mut refresh = tokio::time::interval(Duration::from_secs(900));
+    let mut feed_task: Option<tokio::task::JoinHandle<()>> = None;
     loop {
         tokio::select! {
             _ = ticker.tick() => {
                 let profiles: Vec<_> = app.youtube.profiles.lock().await.keys().copied().collect();
-                for profile in profiles { let _ = poll(&app, profile).await; }
+                use futures_util::{stream, StreamExt};
+                let shared = app.clone();
+                stream::iter(profiles).for_each_concurrent(4, |profile| {
+                    let app = shared.clone();
+                    async move { let _ = poll(&app, profile).await; }
+                }).await;
             }
             _ = refresh.tick() => {
-                let profiles: Vec<_> = app.youtube.profiles.lock().await.keys().copied().collect();
-                for profile in profiles { let _ = refresh_feed(&app, profile).await; }
+                if feed_task.as_ref().is_none_or(|task| task.is_finished()) {
+                    let app = app.clone();
+                    feed_task = Some(tokio::spawn(async move {
+                        use futures_util::{stream, StreamExt};
+                        let profiles: Vec<_> = app.youtube.profiles.lock().await.keys().copied().collect();
+                        stream::iter(profiles).for_each_concurrent(2, |profile| {
+                            let app = app.clone();
+                            async move { let _ = refresh_feed(&app, profile).await; }
+                        }).await;
+                    }));
+                }
             }
             _ = shutdown.changed() => { if *shutdown.borrow() { break; } }
         }
     }
+    if let Some(task) = feed_task { task.abort(); let _ = task.await; }
 }
 pub async fn disconnect(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
-    let config = app.youtube.owner(&grant.client)?;
+    let config = app.youtube.configured()?;
     let profile = grant.profile;
     let state = app.youtube.profile(profile).await?;
     let mut account = state.account.lock().await;
@@ -323,6 +334,7 @@ pub async fn disconnect(State(app): State<Shared>, headers: HeaderMap) -> Result
     *account = Account::default();
     state.cache.lock().await.clear();
     *state.feed.lock().await = None;
+    app.events.publish(grant.account,Some(profile),"youtube");
     Ok(Json(json!({"connected":false,"revoked":revoked})))
 }
 #[derive(Deserialize)]
