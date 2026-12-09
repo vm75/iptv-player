@@ -51,3 +51,7 @@ GTK stores the active portal in `portal.json` beside `library.sqlite`. See [GTK 
 ## Schema v9 — indexed server favorites
 
 `media_provider_video` indexes the canonical provider video ID by portal account and media kind, including IDs that differ from catalog IDs. Server favorite reads start from the favorite sets and join indexed media IDs, without traversing the episode hierarchy. `portal_favorite_refresh` records successful live and VOD snapshots, including empty results; failed refreshes preserve the previous snapshot.
+
+## Schema v11 — catalog ordering
+
+A nullable `media.updated_at` records the last observed change to a catalog record (parent, title, raw metadata or provider added timestamp), not each refresh. Existing unchanged rows sort using `COALESCE(updated_at,added,first_seen)`. `media_browse_updated` indexes that expression for newest-first pagination; the existing case-insensitive title index supports both alphabetical directions. Profile favorites remain a separate indexed set; when pinned, the server merges bounded ordered favorite and ordinary pages before hydrating watch badges.
