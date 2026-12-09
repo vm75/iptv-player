@@ -50,20 +50,38 @@ pub enum BrowseSort {
     Name,
     NameDescending,
     Updated,
+    ChannelNumber,
+    ChannelNumberDescending,
 }
 impl BrowseSort {
-    pub fn order(self, alias: &str, updated: &str) -> String {
+    pub fn order(self, alias: &str, updated: &str, number: &str, missing: &str) -> String {
         match self {
             Self::Name => format!("{alias}title COLLATE NOCASE,{alias}id"),
             Self::NameDescending => format!("{alias}title COLLATE NOCASE DESC,{alias}id DESC"),
             Self::Updated => format!("{updated} DESC,{alias}id"),
+            Self::ChannelNumber => format!("{missing},{number},{alias}id"),
+            Self::ChannelNumberDescending => format!("{missing},{number} DESC,{alias}id"),
         }
     }
+    pub fn is_channel_number(self) -> bool {
+        matches!(self, Self::ChannelNumber | Self::ChannelNumberDescending)
+    }
     fn index(self) -> &'static str {
-        match self { Self::Updated => "media_browse_updated", _ => "media_browse_name" }
+        match self {
+            Self::Updated => "media_browse_updated",
+            Self::ChannelNumber => "media_browse_channel_asc",
+            Self::ChannelNumberDescending => "media_browse_channel_desc",
+            _ => "media_browse_name",
+        }
     }
 }
 const BROWSE_UPDATED: &str = "COALESCE(m.updated_at,m.added,m.first_seen)";
+// Stalker channel numbers are distinct from opaque channel IDs. Accept positive
+// integral numbers (including strings); malformed and missing values sort last.
+const CHANNEL_NUMBER: &str = "CASE WHEN json_valid(m.raw) THEN
+    CASE WHEN trim(CAST(json_extract(m.raw,'$.number') AS TEXT)) NOT GLOB '*[^0-9]*'
+      AND CAST(json_extract(m.raw,'$.number') AS INTEGER)>0
+    THEN CAST(json_extract(m.raw,'$.number') AS INTEGER) END END";
 
 impl Library {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -411,18 +429,25 @@ impl Library {
             "EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
              AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=?4 AND x.kind=c.kind AND x.category=c.category))"
         };
-        let matches=format!("m.account=?1 AND m.kind=?2 AND (?5='' OR instr(lower(m.title),lower(?5))>0) AND {visible}");
+        let channel_constraint=if sort.is_channel_number() {
+            if kind!="live" { return Err(rusqlite::Error::InvalidQuery); }
+            "AND m.kind='live'"
+        } else { "" };
+        let matches=format!("m.account=?1 AND m.kind=?2 {channel_constraint} AND (?5='' OR instr(lower(m.title),lower(?5))>0) AND {visible}");
         // Keep favorites-first ordering without sorting every title in All Movies.
         // For a narrow category start at its membership index instead.
         let regular_source=if category.is_some() {
             "membership mc INDEXED BY membership_category CROSS JOIN media m ON m.account=mc.account AND m.kind=mc.kind AND m.id=mc.id".to_owned()
         } else { format!("media m INDEXED BY {}",sort.index()) };
         let category_constraint=if category.is_some() {"AND mc.account=?1 AND mc.kind=?2 AND mc.category=?3"} else {"AND ?3 IS ?3"};
-        let media_order=sort.order("m.",BROWSE_UPDATED);
-        let page_order=sort.order("","updated");
+        let number=if sort.is_channel_number() { CHANNEL_NUMBER } else { "NULL" };
+        let missing=format!("({number}) IS NULL");
+        let media_order=sort.order("m.",BROWSE_UPDATED,number,&missing);
+        let page_order=sort.order("","updated","channel_number","number_missing");
+        let outer_order=sort.order("m.",BROWSE_UPDATED,"page.channel_number","page.number_missing");
         let (prefix, page_source, priority_order, exclude_favorites) = if pin_favorites {
             (format!("preferred AS MATERIALIZED (
-                SELECT m.id,m.title,{BROWSE_UPDATED} AS updated,1 AS priority FROM favorites f
+                SELECT m.id,m.title,{BROWSE_UPDATED} AS updated,{number} AS channel_number,{missing} AS number_missing,1 AS priority FROM favorites f
                 CROSS JOIN media m ON m.account=?1 AND m.kind=f.kind AND m.id=f.id
                 WHERE f.profile=?4 AND f.kind=?2 AND {matches}
                 ORDER BY {media_order} LIMIT (?6+?7)),"),
@@ -434,7 +459,7 @@ impl Library {
         let outer_priority=if pin_favorites {"page.priority DESC,"}else{""};
         let sql=format!("WITH {prefix}
           regular AS MATERIALIZED (
-            SELECT m.id,m.title,{BROWSE_UPDATED} AS updated,0 AS priority FROM {regular_source}
+            SELECT m.id,m.title,{BROWSE_UPDATED} AS updated,{number} AS channel_number,{missing} AS number_missing,0 AS priority FROM {regular_source}
             WHERE {matches} {category_constraint} {exclude_favorites}
             ORDER BY {media_order} LIMIT (?6+?7)),
           page AS MATERIALIZED (
@@ -443,7 +468,7 @@ impl Library {
             FROM page CROSS JOIN media m ON m.account=?1 AND m.kind=?2 AND m.id=page.id
             LEFT JOIN favorites f ON f.profile=?4 AND f.kind=m.kind AND f.id=m.id
             LEFT JOIN watch w ON w.profile=?4 AND w.kind=m.kind AND w.id=m.id
-            ORDER BY {outer_priority}{media_order}",series_watched_sql("?4"));
+            ORDER BY {outer_priority}{outer_order}",series_watched_sql("?4"));
         let mut stmt=self.db.prepare_cached(&sql)?;
         let rows=stmt.query_map(params![account,kind,category,profile,filter,limit,offset],|r|Ok(Entry{
             item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},
