@@ -378,3 +378,21 @@ test('profile management creates and switches profiles without another connectio
   await page.locator('.profile-popover').getByRole('button', { name: 'Test profile', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Continue Watching' }).getByText('Authorized test movie')).toBeVisible();
 });
+
+test('Movies and TV Series favorites request only the requested kind and refresh on demand', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Movies', exact: true }).click();
+  await page.locator('.categories').getByRole('button', { name: 'Favorites', exact: true }).click();
+  const requested = (kind: string, force = false) => page.evaluate(({ kind, force }) =>
+    (window as any).a3Test.requests.some((r: any) => {
+      if (!r.path?.startsWith('/api/v1/favorites?')) return false;
+      const q = new URLSearchParams(r.path.split('?')[1]);
+      return q.get('kind') === kind && q.get('sync') === 'true' && (!force || q.get('force') === 'true');
+    }), { kind, force });
+  await expect.poll(() => requested('movie')).toBe(true);
+  await page.getByRole('button', { name: 'Refresh favorites' }).click();
+  await expect.poll(() => requested('movie', true)).toBe(true);
+  await page.getByRole('link', { name: 'TV Series', exact: true }).click();
+  await page.locator('.categories').getByRole('button', { name: 'Favorites', exact: true }).click();
+  await expect.poll(() => requested('series')).toBe(true);
+});
