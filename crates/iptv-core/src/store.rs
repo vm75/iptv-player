@@ -28,13 +28,13 @@ impl Store {
     // Capture the caller before constructing the future, so even existing
     // callers have a useful source location in the trace.
     #[track_caller]
-    pub fn run<T, E>(
-        &self,
+    pub fn run<'a, T, E>(
+        &'a self,
         job: impl FnOnce(&mut Library) -> Result<T, E> + Send + 'static,
-    ) -> impl std::future::Future<Output = Result<T, String>> + Send + '_
+    ) -> impl std::future::Future<Output = Result<T, String>> + Send + 'a
     where
         T: Send + 'static,
-        E: Display,
+        E: Display + 'a,
     {
         self.run_named(std::panic::Location::caller().file(), std::panic::Location::caller().line(), job)
     }
