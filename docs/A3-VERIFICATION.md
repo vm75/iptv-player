@@ -101,6 +101,8 @@ necessary. Provider-side URL revocation remains an A2 documented exception.
 
 ## Performance re-verification
 
+With existing portal favorites, open Movies → Favorites and TV Series → Favorites. Verify portal titles appear on the first open, repeated opens use the cache, the two categories share one VOD refresh, and Refresh favorites reflects changes made on the portal. Confirm the server remains responsive and other accounts cannot see these favorites.
+
 Use the release server and latest APK. Record cold versus warm Home and page-load times, time to first frame for live, movie and episode, and server CPU while idle and during catalog sync. Navigate back to Home and through categories repeatedly; verify cached reads avoid provider traffic, and favorite/watch changes still invalidate the affected pages. Confirm the category editor has no search field. Capture sanitized `slow API:` lines when a page or playback stalls; do not capture bearer tokens or media URLs. The current cache and query changes have not been benchmarked against the owner's portal or accepted on the physical TV.
 
 ## Verification record
