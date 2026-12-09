@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.util.Log
+import androidx.media3.datasource.HttpDataSource
 import android.widget.FrameLayout
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -42,6 +44,13 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
                 video.player = instance
                 instance.addListener(object : Player.Listener {
                     override fun onEvents(player: Player, events: Player.Events) { publish() }
+                    override fun onPlayerError(error: PlaybackException) {
+                        if (youtubeActive) {
+                            val http = generateSequence<Throwable>(error) { it.cause }
+                                .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+                            Log.w("IptvYouTube", "Media3 failure: ${error.errorCodeName}; HTTP status=${http ?: "none"}")
+                        }
+                    }
                 })
             }
     }
@@ -50,6 +59,8 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     private val youtubeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var youtubeResolution: java.util.concurrent.Future<*>? = null
     private var youtubeEpoch = 0L
+    private var youtubeActive = false
+    private var youtubeError: String? = null
     private var generation = 0L
     private var reply: JavaScriptReplyProxy? = null
     private var active = false
@@ -94,6 +105,8 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
 
     private fun load(media: JSONObject) {
         youtubeEpoch++
+        youtubeActive = false
+        youtubeError = null
         youtubeResolution?.cancel(true)
         youtubeResolution = null
         handler.removeCallbacks(tick)
@@ -108,6 +121,8 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
         lastState = null
         val youtubeId = media.optString("youtubeVideoId")
         if (youtubeId.isNotEmpty()) {
+            youtubeActive = true
+            resumePlayback = false
             require(YouTubeEngine.available && youtubeId.matches(Regex("[A-Za-z0-9_-]{11}")))
             val requestGeneration = generation
             val requestEpoch = youtubeEpoch
@@ -137,8 +152,21 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
                             setPlaying(true)
                             if (resumed) { handler.removeCallbacks(tick); handler.postDelayed(tick, 500) }
                             publish()
-                        } catch (_: Exception) { publish("YouTube media format is unsupported") }
-                    }, onFailure = { publish("Experimental YouTube playback unavailable. Try the official player.") })
+                        } catch (e: Exception) {
+                            Log.w("IptvYouTube", "Media3 setup failure: ${e.javaClass.simpleName}")
+                            youtubeError = "YouTube media setup failed (YT_MEDIA_SETUP)."
+                            publish()
+                        }
+                    }, onFailure = { failure ->
+                        // Never log raw exception messages or signed stream URLs.
+                        val code = failure.message?.takeIf { it in setOf(
+                            "YT_NO_RESPONSE", "YT_UNPLAYABLE", "YT_NO_ALLOWED_URL",
+                            "YT_ADAPTIVE_DASH_UNSUPPORTED", "YT_SABR_UNSUPPORTED", "YT_NO_COMPATIBLE_STREAM"
+                        ) } ?: "YT_RESOLVER_ERROR"
+                        Log.w("IptvYouTube", "Resolution failed: $code; type=${failure.javaClass.simpleName}")
+                        youtubeError = "Internal YouTube playback unavailable ($code)."
+                        publish()
+                    })
                 }
             }
             return
@@ -347,7 +375,7 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
 
     private fun publish(commandError: String? = null) {
         if (!active) return
-        val error = commandError ?: player.playerError?.let(::messageFor)
+        val error = commandError ?: youtubeError ?: player.playerError?.let(::messageFor)
         root.keepScreenOn = player.isPlaying
         val status = when {
             error != null -> "error"
@@ -388,6 +416,8 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     }
 
     private fun stop() {
+        youtubeActive = false
+        youtubeError = null
         youtubeEpoch++
         youtubeResolution?.cancel(true)
         youtubeResolution = null
