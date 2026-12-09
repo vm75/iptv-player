@@ -15,6 +15,7 @@ pub struct Grant {
     pub base_profile: i64,
     pub profile_name: String,
     digest: [u8; 32],
+    pub session_key: Option<[u8;32]>,
 }
 
 #[derive(Clone, Serialize)]
@@ -49,6 +50,7 @@ impl Events {
 
 pub struct App {
     pub youtube: crate::youtube::Youtube,
+    pub login: crate::login::Login,
     pub store: Store,
     pub reads: Store,
     pub history_reads: Store,
@@ -70,6 +72,7 @@ impl App {
             return Err("Invalid server configuration or account/client limits".into());
         }
         let youtube = crate::youtube::Youtube::new(&config.database)?;
+        let login = crate::login::Login::new(&config.clients)?;
         let mut accounts = HashMap::new();
         let mut keys = HashSet::new();
         let browser_media = config.web_ui.as_ref().map(|_| crate::browser_media::BrowserMedia::new()).transpose()?;
@@ -120,7 +123,7 @@ impl App {
             };
             grants.push(Grant {
                 client: client.id, account: client.account, profile: profile.id, base_profile: profile.id,
-                profile_name: profile.name, digest: token_digest(&client.token),
+                profile_name: profile.name, digest: token_digest(&client.token), session_key: None,
             });
         }
         let mut migrated = HashSet::new();
@@ -146,7 +149,7 @@ impl App {
             (id, Arc::new(Portal::new(key, label, config, origins, store.clone())))).collect();
         let (shutdown, _) = watch::channel(false);
         let sessions = grants.iter().map(|grant| (grant.client.clone(), tokio::sync::Mutex::new(None))).collect();
-        Ok(Arc::new(Self { youtube, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
+        Ok(Arc::new(Self { youtube, login, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
     }
 
     /// Deterministic default: the first configured grant on each account.
@@ -176,7 +179,15 @@ impl App {
                 result = Some(grant.clone());
             }
         }
-        result
+        if result.is_some() { return result; }
+        let (client,key) = self.login.client(token)?;
+        let mut grant = self.grants.iter().find(|grant| grant.client == client)?.clone();
+        grant.session_key = Some(key);
+        Some(grant)
+    }
+
+    pub fn session_current(&self, grant: &Grant) -> bool {
+        grant.session_key.as_ref().is_none_or(|key| self.login.valid(key))
     }
 
     pub fn portal(&self, grant: &Grant) -> Arc<Portal> {
