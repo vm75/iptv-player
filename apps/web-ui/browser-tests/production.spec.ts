@@ -175,3 +175,43 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   await expect(page.getByText('No videos found')).toBeVisible();
   expect(watched).toBe(true);
 });
+
+test('sets password from token-connected settings and signs in with the new password', async ({ page, request }) => {
+  const originalToken = 'b'.repeat(64);
+  const password = 'browser-fixture-password';
+  await signIn(page, originalToken);
+  await expect(page.getByText('Server connected')).toBeVisible();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: /^(Set|Reset) password$/ }).click();
+  const dialog = page.getByRole('dialog', { name: /^(Set|Reset) password$/ });
+  await dialog.getByLabel('New password', { exact: true }).fill(password);
+  await dialog.getByLabel('Confirm password', { exact: true }).fill(password);
+  await dialog.getByRole('button', { name: 'Save password', exact: true }).click();
+  await expect(page.getByText('Password saved. Existing password sessions have been signed out.')).toBeVisible();
+  await page.getByRole('button', { name: 'Choose connection', exact: true }).click();
+  await page.getByLabel('Use legacy client token').uncheck();
+  await page.getByLabel('Connection label').fill('Password grant');
+  await page.getByLabel('Client ID', { exact: true }).fill('reader');
+  await page.getByLabel('Password', { exact: true }).fill('incorrect-password');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(page.getByRole('alert')).toHaveText('Login failed. Check client ID and password.');
+  await page.getByLabel('Password', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(page.getByText('Server connected')).toBeVisible();
+  const session = await page.evaluate(() => {
+    const grants = JSON.parse(sessionStorage.getItem('stalker-browser-grants') || '[]');
+    return grants.find((grant: { label: string }) => grant.label === 'Password grant')?.token as string;
+  });
+  expect(session).toMatch(/^[0-9a-f]{64}$/);
+  expect(session).not.toBe(originalToken);
+  expect(await page.evaluate(secret => JSON.stringify(sessionStorage).includes(secret), password)).toBe(false);
+  await page.reload();
+  await expect(page.getByText('Server connected')).toBeVisible();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await expect(page.getByText('To reset the password, connect using the original client token.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reset password', exact: true })).toHaveCount(0);
+  expect((await request.put('/api/v1/password', { headers: { Authorization: 'Bearer ' + session }, data: { password: 'unauthorized-reset' } })).status()).toBe(403);
+  expect((await request.put('/api/v1/password', { headers: { Authorization: 'Bearer ' + originalToken }, data: { password: 'replacement-fixture-password' } })).status()).toBe(200);
+  expect((await request.get('/api/v1/portals', { headers: { Authorization: 'Bearer ' + session } })).status()).toBe(401);
+  expect((await request.get('/api/v1/portals', { headers: { Authorization: 'Bearer ' + originalToken } })).status()).toBe(200);
+});
