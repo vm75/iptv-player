@@ -308,7 +308,12 @@ impl Library {
                 AND i.season=CASE WHEN json_valid(k.id) THEN json_extract(k.id,'$[1]') END
                 AND i.id=CASE WHEN json_valid(k.id) THEN json_extract(k.id,'$[2]') END AND i.watch_id=k.id
             CROSS JOIN series_episodes e ON e.account=i.account AND e.series=i.series AND e.season=i.season AND e.id=i.id
-            JOIN media m ON m.account=e.account AND (m.id=e.series OR {SERIES_ID}=e.series)
+            CROSS JOIN media m ON m.rowid IN (
+                SELECT direct.rowid FROM media direct WHERE direct.account=e.account
+                    AND direct.kind IN ('movie','series') AND direct.id=e.series
+                UNION
+                SELECT m.rowid FROM media m INDEXED BY media_provider_video WHERE m.account=e.account
+                    AND m.kind IN ('movie','series') AND {SERIES_ID}=e.series)
             LEFT JOIN series_nodes n ON n.account=e.account AND n.series=e.series AND n.season=e.season AND n.id=e.id
             WHERE {SERIES_ROW} AND EXISTS(
                 SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
@@ -629,6 +634,41 @@ mod tests {
         assert!(db.personal_items(profile, PersonalView::PortalFavorites, 100).unwrap().is_empty());
         assert_eq!(db.personal_items(profile, PersonalView::AllFavorites, 100).unwrap().len(), 1);
     }
+    #[test]
+    fn collection_reads_do_not_expand_unrelated_series() {
+        let (db,a,b)=fixture();
+        // A large provider snapshot with many unrelated series and episodes.
+        db.db.execute_batch("
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+            INSERT INTO media(account,kind,id,title,raw) SELECT 'portal','series','bulk-'||i,'Unrelated show','{}' FROM n;
+            INSERT INTO membership(account,kind,id,category)
+                SELECT account,kind,id,'c' FROM media WHERE kind='series' AND id LIKE 'bulk-%';
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50000)
+            INSERT INTO series_episodes(account,series,season,id,title,season_order,episode_order)
+                SELECT 'portal','bulk-'||((i-1)%5000+1),'1',CAST(i AS TEXT),'Unrelated episode',1,i FROM n;
+            INSERT INTO episode_identity(account,series,season,id,watch_id)
+                SELECT account,series,season,id,json_array(series,season,id) FROM series_episodes;
+            INSERT INTO series_episodes VALUES('portal','s','1','2','Selected episode',1,2);
+            INSERT INTO episode_identity VALUES('portal','s','1','2',json_array('s','1','2'));
+        ").unwrap();
+        let c=db.create_collection(a,"Small list").unwrap();
+        let start=std::time::Instant::now();
+        assert!(db.personal_items(a,PersonalView::Collection(c),500).unwrap().is_empty());
+        db.set_collection_member(a,c,"movie","m",true).unwrap();
+        db.set_collection_member(a,c,"series","s",true).unwrap();
+        let episode_id=serde_json::json!(["s","1","2"]).to_string();
+        db.set_collection_member(a,c,"episode",&episode_id,true).unwrap();
+        let items=db.personal_items(a,PersonalView::Collection(c),500).unwrap();
+        assert_eq!(items.iter().map(|row|row.entry.item.id.as_str()).collect::<Vec<_>>(),vec!["m","s",episode_id.as_str()]);
+        assert_eq!(items[2].episode.as_ref().unwrap().2,"2");
+        assert_eq!(db.personal_items(a,PersonalView::Collection(c),1).unwrap().len(),1);
+        assert!(db.personal_items(b,PersonalView::Collection(c),500).unwrap().is_empty());
+        db.exclude(a,"series","c",true).unwrap();
+        assert_eq!(db.personal_items(a,PersonalView::Collection(c),500).unwrap().len(),1);
+        // Generous guard against the original catalog x hierarchy join; setup is excluded.
+        assert!(start.elapsed()<std::time::Duration::from_secs(5),"collection queries exceeded five seconds: {:?}",start.elapsed());
+    }
+
     #[test]
     fn local_and_portal_favorites_collections_preferences_and_deletion_are_isolated(){
         let (mut db,a,b)=fixture();
