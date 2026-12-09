@@ -70,6 +70,10 @@ pub type Shared = Arc<App>;
 
 impl App {
     pub fn new(config: Config) -> Result<Shared, String> {
+        Self::new_with_download_dir(config,std::env::var_os("IPTV_SERVER_DOWNLOAD_DIR").map(std::path::PathBuf::from))
+    }
+
+    pub(crate) fn new_with_download_dir(config: Config, download_dir: Option<std::path::PathBuf>) -> Result<Shared, String> {
         if config.accounts.len() > 32 || config.clients.is_empty() || config.clients.len() > 128 {
             return Err("Invalid server configuration or account/client limits".into());
         }
@@ -151,8 +155,7 @@ impl App {
             (id, Arc::new(Portal::new(key, label, config, origins, store.clone())))).collect();
         let mut transfers = HashMap::new();
         let mut transfer_root_lock = None;
-        if let Some(root) = std::env::var_os("IPTV_SERVER_DOWNLOAD_DIR") {
-            let root = std::path::PathBuf::from(root);
+        if let Some(root) = download_dir {
             if !root.is_absolute() || config.database.as_os_str() == ":memory:" {
                 return Err("Downloads require an absolute media directory and persistent database".into());
             }
