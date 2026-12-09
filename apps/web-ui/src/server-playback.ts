@@ -17,6 +17,9 @@ export class ServerPlayback {
 
   constructor(private api: ServerApi, private allowHttpMedia = false) {}
 
+  /** Wait for queued cleanup before changing the selected profile. */
+  async drain() { await this.tail; }
+
   private queue<T>(work: () => Promise<T>): Promise<T> {
     const task = this.tail.then(work, work);
     this.tail = task.catch(() => undefined);
