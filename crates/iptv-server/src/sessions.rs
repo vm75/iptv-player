@@ -66,6 +66,17 @@ pub async fn browser_stream(app: &App, client: &str, ticket: &str) -> Result<(re
     Ok((playback.url.clone(), playback.media_user_agent.clone(), active.portal.clone(), relay.closed.subscribe(), permit, relay.resources.clone()))
 }
 
+pub async fn saved_in_use(app: &App, account: &str, id: i64) -> Result<bool> {
+    for slot in app.sessions.values() {
+        let slot = slot.try_lock().map_err(|_|Error::busy())?;
+        if slot.as_ref().is_some_and(|active| active.grant.account == account
+            && active.selection.kind == "saved" && active.selection.id.parse::<i64>() == Ok(id)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub async fn saved_stream(app: &App, client: &str, ticket: &str) -> Result<(std::path::PathBuf, watch::Receiver<()>, OwnedSemaphorePermit)> {
     let mut bytes = [0u8;32];
     if ticket.len() != 64 || !ticket.bytes().all(|b|b.is_ascii_hexdigit()) { return Err(Error::missing()); }
@@ -117,6 +128,8 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
     // A task owns the lease even if the initiating HTTP client disconnects.
     let result = tokio::spawn(async move {
         let occupied = || if browser { Error::playing() } else { Error::busy() };
+        let saved_portal = app.portal(&grant);
+        let _saved_guard = if q.kind == "saved" { Some(saved_portal.saved_media.lock().await) } else { None };
         let mut slot = app.sessions[&grant.client].try_lock().map_err(|_| Error::busy())?;
         if let Some(active)=slot.as_mut() {
             if active.grant.profile == grant.profile && active.grant.session_key == grant.session_key && key.is_some() && active.request_key==key {
