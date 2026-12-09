@@ -168,15 +168,15 @@ impl Library {
         let candidates_cte = candidates.map_or_else(String::new, |sql| format!("candidates AS ({sql}),"));
         let movie_candidates = candidates.map_or("", |_| "JOIN candidates k ON k.kind='movie' AND k.kind=m.kind AND k.id=m.id");
         let episode_candidates = candidates.map_or("", |_| "JOIN candidates k ON k.kind='episode' AND k.id=i.watch_id");
-        let source=format!("WITH recent AS (
-          SELECT kind,media_id,MAX(CASE WHEN played>=30 OR finished=1 THEN started END) AS last,MAX(CASE WHEN played>0 OR finished=1 THEN started END) AS latest FROM watch_sessions WHERE profile=?1 GROUP BY kind,media_id),
-          {candidates_cte}
-          visible AS (
-          SELECT m.* FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 AND (EXISTS(
-            SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
-            AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)) {favorite_visibility})),
-          items AS (
-            SELECT m.account,m.kind,m.id,m.parent,m.title,m.raw,m.added,NULL AS series,NULL AS season,NULL AS episode,NULL AS number FROM visible m {movie_candidates}
+        // Live and Watch Next return only catalog rows. Expanding the entire
+        // episode hierarchy for these views wastes CPU and blocks the shared store.
+        let catalog_only = matches!(view, PersonalView::LiveHistory | PersonalView::ContinueSeries);
+        let visible_filter = match view {
+            PersonalView::LiveHistory => "AND m.kind='live' AND EXISTS(SELECT 1 FROM recent r WHERE r.kind='live' AND r.media_id=m.id AND r.last IS NOT NULL)".to_owned(),
+            PersonalView::ContinueSeries => format!("AND {SERIES_ROW} AND EXISTS(SELECT 1 FROM episode_identity i JOIN watch ew ON ew.profile=?1 AND ew.kind='episode' AND ew.id=i.watch_id WHERE i.account=m.account AND i.series={SERIES_ID} AND (ew.last_played IS NOT NULL OR ew.position>0 OR ew.watched=1))"),
+            _ => String::new(),
+        };
+        let episode_rows = if catalog_only { String::new() } else { format!("
             UNION ALL
             SELECT e.account,'episode',i.watch_id,e.series,MIN(m.title)||' · '||e.title,'{{}}',NULL,e.series,e.season,e.id,n.number
             FROM visible m JOIN series_episodes e ON e.account=m.account AND (e.series=m.id OR e.series={SERIES_ID})
@@ -184,7 +184,17 @@ impl Library {
             {episode_candidates}
             LEFT JOIN series_nodes n ON n.account=e.account AND n.series=e.series AND n.season=e.season AND n.id=e.id
             WHERE {SERIES_ROW}
-            GROUP BY e.account,e.series,e.season,e.id,i.watch_id,e.title,n.number)
+            GROUP BY e.account,e.series,e.season,e.id,i.watch_id,e.title,n.number") };
+        let source=format!("WITH recent AS (
+          SELECT kind,media_id,MAX(CASE WHEN played>=30 OR finished=1 THEN started END) AS last,MAX(CASE WHEN played>0 OR finished=1 THEN started END) AS latest FROM watch_sessions WHERE profile=?1 GROUP BY kind,media_id),
+          {candidates_cte}
+          visible AS NOT MATERIALIZED (
+          SELECT m.* FROM profiles p JOIN media m ON m.account=p.account WHERE p.id=?1 {visible_filter} AND (EXISTS(
+            SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
+            AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)) {favorite_visibility})),
+          items AS (
+            SELECT m.account,m.kind,m.id,m.parent,m.title,m.raw,m.added,NULL AS series,NULL AS season,NULL AS episode,NULL AS number FROM visible m {movie_candidates}
+            {episode_rows})
           SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0),m.series,m.season,m.episode,m.number,COALESCE(r.last,w.last_played,0),{portal_favorites}
           FROM items m LEFT JOIN watch w ON w.profile=?1 AND w.kind=m.kind AND w.id=m.id
           LEFT JOIN favorites f ON f.profile=?1 AND f.kind=m.kind AND f.id=m.id
