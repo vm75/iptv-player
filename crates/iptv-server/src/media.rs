@@ -170,7 +170,7 @@ pub async fn favorites(State(app): State<Shared>, headers: HeaderMap, Query(q): 
     if !(1..=200).contains(&limit) { return Err(Error::invalid()); }
     let portal = app.portal(&grant);
     iptv_core::diagnostics::log(format_args!("favorites read kind={} limit={limit} offset={}", q.kind.as_deref().unwrap_or("all"),q.offset));
-    let sort = api::browse_sort(q.sort.as_deref())?;
+    let sort = api::browse_sort(q.sort.as_deref(),q.kind.as_deref())?;
     let rows = app.reads.run(move |db| db.server_favorite_entries_sorted(grant.profile, q.kind.as_deref(), false, limit, q.offset, sort))
         .await.map_err(|_| Error::internal())?;
     iptv_core::diagnostics::log(format_args!("favorites result rows={}",rows.len()));
