@@ -168,8 +168,10 @@ pub async fn favorites(State(app): State<Shared>, headers: HeaderMap, Query(q): 
     let limit = q.limit.unwrap_or(200);
     if !(1..=200).contains(&limit) { return Err(Error::invalid()); }
     let portal = app.portal(&grant);
+    iptv_core::diagnostics::log(format_args!("favorites read kind={} limit={limit} offset={}", q.kind.as_deref().unwrap_or("all"),q.offset));
     let rows = app.reads.run(move |db| db.server_favorite_entries(grant.profile, q.kind.as_deref(), false, limit, q.offset))
         .await.map_err(|_| Error::internal())?;
+    iptv_core::diagnostics::log(format_args!("favorites result rows={}",rows.len()));
     Ok(Json(json!(rows.into_iter().map(|r| api::entry(r, portal.artwork_base())).collect::<Vec<_>>())))
 }
 
@@ -247,6 +249,8 @@ async fn fetch_portal_favorites(app: Shared, grant: Grant, kind: iptv_providers:
 }
 
 pub(crate) async fn reconcile_once(app: &Shared, grant: &Grant, kind: iptv_providers::stalker::Kind) -> Result<bool> {
+    let _trace=iptv_core::diagnostics::Span::new("favorites.reconcile");
+    iptv_core::diagnostics::log(format_args!("favorites reconcile kind={}",kind_name(kind)));
     let portal=app.portal(grant);
     let mut connection=tokio::time::timeout(std::time::Duration::from_secs(10),portal.lock())
         .await.map_err(|_|Error::busy())?;
