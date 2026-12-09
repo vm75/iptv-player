@@ -1,5 +1,6 @@
 //! Shared application services independent of the GUI.
 pub mod artwork;
+pub mod diagnostics;
 pub mod epg;
 pub mod playback;
 pub mod portal_settings;
@@ -153,11 +154,29 @@ pub fn worker_with_store(
                 _ = captures.join_next(), if !captures.is_empty() => continue,
                 _ = watchdog.tick() => {
                     if let Some(portal) = portal.as_mut() {
+                        let _trace = diagnostics::Span::new("worker.watchdog");
                         let _ = portal.poll_events().await;
                     }
                     continue;
                 }
             };
+            let _trace = diagnostics::Span::new(match &command {
+                Command::Connect { .. } => "worker.connect",
+                Command::Categories(..) => "worker.categories",
+                Command::CategoryItems { .. } => "worker.catalog",
+                Command::SeriesEntries(..) => "worker.series_entries",
+                Command::Play(..) => "worker.play",
+                Command::Capture { .. } => "worker.capture",
+                Command::Details(..) | Command::DetailsReply(..) => "worker.details",
+                Command::SyncSeries(..) => "worker.series_sync",
+                Command::SeriesDownload { .. } => "worker.series_download",
+                Command::ReconcileFavorites { .. } => "worker.reconcile_favorites",
+                Command::PortalFavorites { .. } => "worker.portal_favorites",
+                Command::Finish(..) => "worker.finish",
+                Command::Epg { .. } => "worker.epg",
+                Command::Disconnect => "worker.disconnect",
+                Command::Shutdown(..) => "worker.shutdown",
+            });
             let event = match command {
                 Command::Connect {
                     config,
