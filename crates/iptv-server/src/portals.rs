@@ -9,6 +9,7 @@ pub struct Portal {
     config: Config,
     pub commands: PortalSender,
     pub playback_slot: Arc<Semaphore>,
+    pub catalog_sync: Arc<Semaphore>,
     state: Mutex<Connection>,
 }
 
@@ -25,12 +26,21 @@ impl Portal {
         Self {
             key, label, config, commands,
             playback_slot: Arc::new(Semaphore::new(1)),
+            catalog_sync: Arc::new(Semaphore::new(1)),
             state: Mutex::new(Connection { connected: false, events: incoming }),
         }
     }
 
     pub fn try_lock(&self) -> Option<MutexGuard<'_, Connection>> {
         self.state.try_lock().ok()
+    }
+
+    pub fn artwork_base(&self) -> &str {
+        self.config.endpoint.as_str()
+    }
+
+    pub async fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.state.lock().await
     }
 
     pub async fn connect(&self, state: &mut Connection, profile: i64) -> Result<(), String> {

@@ -68,7 +68,7 @@ class TvActivity : ComponentActivity() {
         video.visibility = View.INVISIBLE
         root.addView(video, FrameLayout.LayoutParams(1, 1))
         server = TvServer(this)
-        player = TvPlayer(this, video, root, server::authorizedMedia)
+        player = TvPlayer(this, video, root, server::mediaPolicy)
         val bundled = WebViewAssetLoader.AssetsPathHandler(this)
         val assetName = Regex("assets/[a-zA-Z0-9_.-]+\\.(js|css|ttf)")
         val assets = WebViewAssetLoader.Builder()
@@ -93,7 +93,10 @@ class TvActivity : ComponentActivity() {
                     !request.isForMainFrame || request.url.buildUpon().fragment(null).build().toString() != PAGE
 
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
-                    assets.shouldInterceptRequest(request.url) ?: WebResourceResponse(
+                    assets.shouldInterceptRequest(request.url)
+                        ?: request.url.takeIf { request.method == "GET" && !request.isForMainFrame &&
+                            it.scheme == "https" && it.host == DOMAIN && it.path == "/artwork" }?.let(server::artwork)
+                        ?: WebResourceResponse(
                         "text/plain", "UTF-8", 403, "Forbidden", emptyMap(),
                         ByteArrayInputStream(ByteArray(0))
                     )

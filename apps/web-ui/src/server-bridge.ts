@@ -50,6 +50,9 @@ export class NativeServerBridge {
     return this.call<SavedGrant[]>({ type: 'save', label, url, token, allowHttpMedia });
   }
   remove(grantId: string) { return this.call<SavedGrant[]>({ type: 'remove', grantId }); }
+  setMediaPolicy(grantId: string, allowHttpMedia: boolean) {
+    return this.call<SavedGrant[]>({ type: 'mediaPolicy', grantId, allowHttpMedia });
+  }
   transport(grantId: string): Transport {
     return {
       request: (method: Method, path: string, body?: object, idempotencyKey?: string) =>

@@ -51,8 +51,8 @@ export function useNativePlayback(
   const [attempt, setAttempt] = useState(0);
   const session = useRef(0);
   const sync = useRef<() => void>(() => {});
-  const callbacks = useRef({ onState, resumeMs });
-  callbacks.current = { onState, resumeMs };
+  const callbacks = useRef({ onState, resumeMs, fullscreen });
+  callbacks.current = { onState, resumeMs, fullscreen };
 
   useEffect(() => {
     if (!adapter) return;
@@ -71,7 +71,8 @@ export function useNativePlayback(
     function update() {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
-        if (!frame.current || abort.signal.aborted || !adapter) return;
+        // The native player discards bounds until it receives this generation's load.
+        if (!frame.current || session.current !== generation || abort.signal.aborted || !adapter) return;
         const bounds = measure(frame.current);
         const signature = JSON.stringify(bounds);
         if (signature === last) return;
@@ -86,9 +87,11 @@ export function useNativePlayback(
       opened = media;
       session.current = generation;
       adapter.send(generation, { type: 'load', media: { ...media, resumeMs: media.resumeMs ?? callbacks.current.resumeMs } });
+      if (callbacks.current.fullscreen) adapter.send(generation, { type: 'setFullscreen', value: true });
       update();
-    }).catch(() => {
-      if (!abort.signal.aborted) setState({ ...initial, status: 'error', error: 'Unable to open the stream. Check the connection and retry.' });
+    }).catch(error => {
+      if (!abort.signal.aborted) setState({ ...initial, status: 'error', error: source && error instanceof Error
+        ? error.message : 'Unable to open the stream. Check the connection and retry.' });
     });
 
     const observer = new ResizeObserver(update);

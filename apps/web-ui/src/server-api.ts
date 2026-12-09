@@ -3,6 +3,8 @@ export type ServerKind = 'live' | 'movie' | 'series';
 export type ServerItem = {
   id: string; kind: ServerKind | 'episode'; parent: string | null; title: string;
   added: number | string | null; favorite: boolean; watched: boolean; position: number;
+  artwork?: string | null;
+  portal_favorite?: boolean;
 };
 export type ServerCategory = { id: string; name: string; hidden: boolean };
 export type Portal = { id: string; label: string };
@@ -53,6 +55,10 @@ export class ServerApi {
     return this.call<Connection>(connect ? 'POST' : 'GET', endpoint('portals/' + encodeURIComponent(id) + '/connection'), connect ? {} : undefined);
   }
   categories(kind: ServerKind) { return this.call<ServerCategory[]>('GET', endpoint('categories', { kind })); }
+  syncCatalog() { return this.call<{ scheduled: boolean }>('POST', endpoint('catalog/sync'), {}); }
+  categoryVisibility(kind: ServerKind, id: string, hidden: boolean) {
+    return this.call<{ updated: boolean }>('PUT', endpoint('categories'), { kind, id, hidden });
+  }
   refresh(kind: ServerKind, category?: string) {
     return this.call<{ count: number }>('POST', endpoint('catalog/refresh'), { kind, ...(category === undefined ? {} : { category }) });
   }
@@ -62,7 +68,7 @@ export class ServerApi {
   search(q: string, offset = 0, limit = 100) {
     return this.call<{ items: ServerItem[]; limit: number }>('GET', endpoint('search', { q, offset, limit }));
   }
-  details(kind: ServerKind, id: string) { return this.call<{ details: string }>('GET', endpoint('details', { kind, id })); }
+  details(kind: ServerKind, id: string) { return this.call<{ details: string; artwork?: string | null }>('GET', endpoint('details', { kind, id })); }
   epg(id: string, force = false) { return this.call<Guide>('GET', endpoint('epg', { id, force })); }
   series(id: string) { return this.call<Series>('GET', endpoint('series', { id })); }
   refreshSeries(id: string) { return this.call<{ count: number }>('POST', endpoint('series'), { id }); }
@@ -73,6 +79,9 @@ export class ServerApi {
   history(view: 'recent' | 'live' | 'resume' | 'next' = 'recent') { return this.call<HistoryRow[]>('GET', endpoint('history', { view })); }
   watch(kind: ServerKind, id: string) { return this.call<ServerItem>('GET', endpoint('watch', { kind, id })); }
   markMovie(id: string, watched: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'movie', id, watched }); }
+  markEpisode(id: string, season: string, episode: string, watched: boolean) {
+    return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'episode', id, season, episode, watched });
+  }
   start(selection: Selection, key: string) { return this.call<Lease>('POST', endpoint('playback'), selection, key); }
   checkpoint(id: number, progress: Checkpoint) { return this.call<{ updated: boolean }>('PUT', endpoint('playback/' + id), progress); }
   stop(id: number) { return this.call<{ closed: boolean }>('DELETE', endpoint('playback/' + id)); }

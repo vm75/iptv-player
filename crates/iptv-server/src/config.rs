@@ -60,9 +60,6 @@ impl Config {
         for account in &mut config.accounts {
             account.settings = base.join(&account.settings);
         }
-        if !config.listen.ip().is_loopback() {
-            return Err("Bind to loopback; use a secured reverse proxy for remote access".into());
-        }
         Ok(config)
     }
 }

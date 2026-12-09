@@ -39,9 +39,11 @@ Example server configuration (replace the placeholder with output of
 ```
 
 Optional `profile_id` must identify an existing profile in that account.
-Relative paths resolve against the server configuration directory. The server
-only binds loopback; for remote use configure an authenticated TLS reverse
-proxy. No media proxy is provided. Browser WebSocket origins are rejected;
+Relative paths resolve against the server configuration directory. Set `listen`
+to `127.0.0.1:8080` for local access, a local interface IP and port for a
+specific interface, or `0.0.0.0:8080` for all IPv4 interfaces. The server
+serves plain HTTP. Use a TLS reverse proxy when sending bearer tokens over the
+network. No media proxy is provided. Browser WebSocket origins are rejected;
 native connections use an Authorization header. Browser/TV data integration
 is deferred, not simulated.
 
@@ -62,19 +64,23 @@ IDs may be reused across restarts and migrations.
 | GET | /portals, /profiles | Authorized account and profile |
 | GET/POST | /portals/{id}/connection | Status/connect |
 | GET | /categories?kind=movie | Cached categories |
+| PUT | /categories | Set profile visibility for a cached category with JSON kind, id, hidden |
 | POST | /catalog/refresh | JSON kind and optional category |
+| POST | /catalog/sync | Queue a background refresh of the granted portal's Live TV, Movies and TV Series catalogs |
 | GET | /catalog?kind=movie&limit=50 | Scoped cached rows; category, q, offset optional |
 | GET | /search?q=title | Global visible search |
 | GET | /details?kind=movie&id=ID | Sanitized title details |
 | GET | /epg?id=ID | Channel guide; force=true optional |
 | GET/POST | /series | Cached hierarchy by id / refresh JSON id |
-| GET/PUT | /watch | Entry by kind and id / movie mark JSON kind, id, watched |
+| GET/PUT | /watch | Entry by kind and id / set watched for a movie by id or for an episode by series catalog id, season, and episode |
 | GET/PUT | /favorites | Read / set local favorite (kind, id, value) |
 | GET/POST | /portal-favorites | Read / refresh JSON kind; optional toggle explicitly changes portal account favorites |
 | GET | /history | Recent viewing history |
 | POST | /playback | JSON kind, id; series also requires season, episode |
 | GET/PUT/DELETE | /playback/{id} | Read lease / checkpoint JSON position, duration, played, finished / close |
 | GET (upgrade) | /events | Native authenticated WebSocket invalidations |
+
+Catalog entries and title details can include a resolved HTTP(S) artwork URL. Entries include the profile's `favorite` flag and the account's cached `portal_favorite` flag.
 
 Playback returns a signed URL, media user agent, numeric lease ID, resume
 position and lease duration. These responses are not cacheable. Only the

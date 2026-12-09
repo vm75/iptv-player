@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Captions, ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Settings, Volume2, VolumeX } from 'lucide-react';
 import { channels, clock, getMedia, recorded, times, type Media } from './catalog';
 import type { Aspect, PlayerState } from './contracts';
-import { useBackLayer, useViewState } from './navigation';
+import { useBackLayer, usePlaybackFocus, useViewState } from './navigation';
 import { isTv, useNativePlayback } from './platform';
 import { createSegmentSkipper, normalizeSegments } from './segments';
 import { Categories, useBrowse } from './library';
@@ -278,7 +278,8 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
   }
   const queue = [...new Set([item.id, 'light', 'discovery-video', 'calculus', 'slow'])].slice(0, 4).map(getMedia);
 
-  return <div ref={frame} className={`player ${mode} ${showQueue ? 'with-queue' : ''} ${full ? 'tv-fullscreen' : ''}`}>
+  const navigatePlayback = usePlaybackFocus();
+  return <div ref={frame} onKeyDown={navigatePlayback} className={`player ${mode} ${showQueue ? 'with-queue' : ''} ${full ? 'tv-fullscreen' : ''}`}>
     <header><div><h1><IconButton label="Back" onClick={leave}><ChevronLeft /></IconButton>{item.title}{episode && <span>{episode}</span>}</h1>
       {catchup && <small className="accent">⌁ CATCH-UP · {Number(route[3] ?? 5) === 5 ? 'Mon Dec 7' : dates[Number(route[3])]} · {times[index]}</small>}
       {youtube && <small>YouTube · {item.category}</small>}</div>

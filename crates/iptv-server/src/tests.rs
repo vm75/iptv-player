@@ -74,7 +74,16 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
         db.merge_category(&key, "movie", "category", &[Item {
             id: "same-id".into(), kind: "movie".into(), parent: None, title: "One movie".into(),
             raw: r#"{"cmd":"https://private.invalid/secret"}"#.into(), added: None,
-        }], true)
+        }], true)?;
+        db.category(&key, "series", "series-category", "Series")?;
+        db.merge_category(&key, "series", "series-category", &[Item {
+            id: "catalog-show".into(), kind: "series".into(), parent: None, title: "Show".into(),
+            raw: r#"{"movie_id":"show"}"#.into(), added: None,
+        }], true)?;
+        db.merge_series(&key, "show", &["one", "two"].map(|id| iptv_library::EpisodeRecord {
+            season: "season".into(), id: id.into(), watch_id: json!(["show","season",id]).to_string(),
+            title: id.into(), season_order: 0, episode_order: i64::from(id == "two"),
+        }), true)
     }).await.unwrap();
     let other = app.portals["two"].key.clone();
     app.store.run(move |db| {
@@ -108,6 +117,19 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
     let _ = request(&router, "PUT", "/api/v1/watch", Some(A),
         Some(json!({"kind":"movie","id":"unknown","watched":true}))).await;
     assert!(events.try_recv().is_err());
+    let episode = json!({"kind":"episode","id":"catalog-show","season":"season","episode":"two","watched":true});
+    assert_eq!(request(&router, "PUT", "/api/v1/watch", Some(C), Some(episode.clone())).await.0,
+        StatusCode::NOT_FOUND);
+    assert_eq!(request(&router, "PUT", "/api/v1/watch", Some(A), Some(episode)).await.0, StatusCode::OK);
+    let series = "/api/v1/series?id=catalog-show";
+    let marked = request(&router, "GET", series, Some(A), None).await.1;
+    assert_eq!(marked["episodes"][0]["watched"], false);
+    assert_eq!(marked["episodes"][1]["watched"], true);
+    assert_eq!(request(&router, "GET", series, Some(B), None).await.1["episodes"][1]["watched"], false);
+    let next = request(&router, "GET", "/api/v1/history?view=next", Some(A), None).await.1;
+    assert_eq!(next[0]["item"]["kind"], "episode");
+    assert_eq!(next[0]["episode"][2], "one");
+    assert_eq!(next[0]["catalog_id"], "catalog-show");
     app.stop().await;
     drop(router);
     drop(app);
@@ -133,10 +155,13 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
                 let js = match action {
                     "handshake" => json!({"token":"handshake-token","random":"fixture"}),
                     "get_profile" => json!({"token":"profile-token"}),
-                    "get_categories" => json!([{"id":"4","title":"Movies"}]),
+                    "get_categories" => json!([{"id":"4","title":"Movies"},{"id":"5","title":"Series"}]),
+                    "get_genres" => json!([{"id":"6","title":"Live"}]),
                     "get_ordered_list" if query.contains_key("movie_id") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"8","is_file":true,"cmd":"/media/file_8.mpg"}]}),
-                    "get_ordered_list" => json!({"total_items":1,"max_page_items":1,"data":[{"id":"7","name":"Movie"}]}),
-                    "get_movie_details" => json!({"name":"Movie","plot":"Fixture description","cmd":"secret"}),
+                    "get_ordered_list" if query.get("category").is_some_and(|id| id == "5") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"9","name":"Series","is_series":true}]}),
+                    "get_ordered_list" if query.get("genre").is_some_and(|id| id == "6") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"10","name":"Channel"}]}),
+                    "get_ordered_list" => json!({"total_items":1,"max_page_items":1,"data":[{"id":"7","name":"Movie","screenshot_uri":"/catalog.png"}]}),
+                    "get_movie_details" => json!({"name":"Movie","plot":"Fixture description","cmd":"secret","poster":"/poster.png"}),
                     "create_link" => json!({"cmd":"ffmpeg https://media.invalid/movie?token=fixture"}),
                     _ => panic!("unexpected fixture operation"),
                 };
@@ -155,12 +180,24 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     }
     assert_eq!(request(&router, "GET", "/api/v1/catalog?kind=movie", Some(B), None).await.1["items"][0]["title"], "Movie");
     assert_eq!(request(&router, "GET", "/api/v1/catalog?kind=movie", Some(C), None).await.1["items"], json!([]));
+    for hidden in [true, false] {
+        assert_eq!(request(&router, "PUT", "/api/v1/categories", Some(A),
+            Some(json!({"kind":"movie","id":"4","hidden":hidden}))).await.0, StatusCode::OK);
+        let a = request(&router, "GET", "/api/v1/catalog?kind=movie", Some(A), None).await.1;
+        let b = request(&router, "GET", "/api/v1/catalog?kind=movie", Some(B), None).await.1;
+        assert_eq!(a["items"].as_array().unwrap().is_empty(), hidden);
+        assert_eq!(b["items"][0]["artwork"], format!("{url}/catalog.png"));
+    }
+    assert_eq!(request(&router, "PUT", "/api/v1/categories", Some(C),
+        Some(json!({"kind":"movie","id":"4","hidden":true}))).await.0, StatusCode::NOT_FOUND);
     let (status, details) = request(&router, "GET", "/api/v1/details?kind=movie&id=7", Some(A), None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(details["details"].as_str().unwrap().contains("Fixture description"));
+    assert_eq!(details["artwork"], format!("{url}/poster.png"));
     assert!(!details.to_string().contains("secret"));
     assert_eq!(request(&router,"GET","/api/v1/search?q=Movie",Some(A),None).await.1["items"][0]["id"], "7");
     assert_eq!(request(&router,"PUT","/api/v1/favorites",Some(A),Some(json!({"kind":"movie","id":"7","value":true}))).await.0, StatusCode::OK);
+    assert_eq!(request(&router,"GET","/api/v1/catalog?kind=movie",Some(A),None).await.1["items"][0]["favorite"], true);
     assert_eq!(request(&router,"GET","/api/v1/favorites",Some(B),None).await.1,json!([]));
     let (status, session) = request(&router,"POST","/api/v1/playback",Some(A),Some(json!({"kind":"movie","id":"7"}))).await;
     assert_eq!(status,StatusCode::OK);
@@ -186,6 +223,16 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert_eq!(request(&router,"DELETE",&path,Some(A),None).await.0,StatusCode::OK);
     assert_eq!(*trace.lock().unwrap(), ["handshake", "get_profile", "get_categories", "get_ordered_list",
         "get_movie_details","get_ordered_list","create_link","get_ordered_list","create_link"]);
+    assert_eq!(request(&router, "POST", "/api/v1/catalog/sync", Some(A), Some(json!({}))).await.0,
+        StatusCode::ACCEPTED);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let live = request(&router, "GET", "/api/v1/catalog?kind=live", Some(A), None).await.1;
+            let series = request(&router, "GET", "/api/v1/catalog?kind=series", Some(A), None).await.1;
+            if live["items"][0]["id"] == "10" && series["items"][0]["id"] == "9" { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.expect("background refresh published the TV and series catalog");
     app.stop().await;
     server.abort();
 }

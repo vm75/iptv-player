@@ -3,6 +3,8 @@ package org.stalker.tv
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.net.Uri
+import android.webkit.WebResourceResponse
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -18,6 +20,7 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.ByteArrayInputStream
 import java.security.KeyStore
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -31,10 +34,13 @@ internal class TvServer(context: Context) {
     private val prefs = context.getSharedPreferences("server-grants-v1", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
+    private val cachedReads = Executors.newFixedThreadPool(3)
     private val http = OkHttpClient.Builder()
         .followRedirects(false).followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS).build()
+    private val artworkHttp = http.newBuilder().followRedirects(true)
+        .callTimeout(10, TimeUnit.SECONDS).build()
     @Volatile private var closed = false
     private data class Lease(val grant: JSONObject, val media: JSONObject)
     private val leases = java.util.concurrent.ConcurrentHashMap<String, Lease>()
@@ -112,7 +118,10 @@ internal class TvServer(context: Context) {
         if (closed) return
         val id = command.optString("requestId")
         if (id.isEmpty() || id.length > 100) return
-        executor.execute {
+        // SQLite-backed reads can finish while portal metadata or playback cleanup is pending.
+        val cachedRead = command.optString("type") == "request" && command.optString("method") == "GET" &&
+            command.optString("path").substringBefore('?') in cachedPaths
+        (if (cachedRead) cachedReads else executor).execute {
             try {
                 val value: Any = when (command.getString("type")) {
                     "list" -> publicGrants(grants())
@@ -133,6 +142,13 @@ internal class TvServer(context: Context) {
                         val target = all.optJSONObject(removing)
                         require(target == null || leases.values.none { it.grant.getString("token") == target.getString("token") })
                         all.remove(removing)
+                        save(all)
+                        publicGrants(all)
+                    }
+                    "mediaPolicy" -> {
+                        val all = grants()
+                        all.getJSONObject(command.getString("grantId"))
+                            .put("allowHttpMedia", command.getBoolean("allowHttpMedia"))
                         save(all)
                         publicGrants(all)
                     }
@@ -241,11 +257,35 @@ internal class TvServer(context: Context) {
         socket = null
     }
 
-    fun authorizedMedia(id: String, url: String, userAgent: String): Boolean {
-        val lease = leases[id] ?: return false
-        val target = url.toHttpUrlOrNull() ?: return false
-        return (target.isHttps || lease.grant.optBoolean("allowHttpMedia")) && target.username.isEmpty() && target.password.isEmpty() &&
-            lease.media.getString("url") == url && lease.media.getString("user_agent") == userAgent
+    /** Null rejects the load. A valid lease returns the grant's cleartext policy. */
+    fun mediaPolicy(id: String, url: String, userAgent: String): Boolean? {
+        val lease = leases[id] ?: return null
+        val target = url.toHttpUrlOrNull() ?: return null
+        val allowHttp = lease.grant.optBoolean("allowHttpMedia")
+        return allowHttp.takeIf {
+            (target.isHttps || allowHttp) && target.username.isEmpty() && target.password.isEmpty() &&
+                lease.media.getString("url") == url && lease.media.getString("user_agent") == userAgent
+        }
+    }
+
+    fun artwork(uri: Uri): WebResourceResponse? = try {
+        val grant = grants().getJSONObject(uri.getQueryParameter("grant") ?: "")
+        val url = uri.getQueryParameter("url")?.takeIf { it.length <= 4096 }?.toHttpUrlOrNull()
+        if (url == null || (!url.isHttps && !grant.optBoolean("allowHttpMedia")) ||
+            url.username.isNotEmpty() || url.password.isNotEmpty()) null
+        else artworkHttp.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            val body = response.body ?: return@use null
+            val mime = body.contentType()?.let { "${it.type}/${it.subtype}" }
+            if (!response.isSuccessful || mime !in setOf("image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/bmp")) {
+                return@use null
+            }
+            val source = body.source()
+            if (source.request(2 * 1024 * 1024 + 1L)) return@use null
+            WebResourceResponse(mime, null, 200, "OK", mapOf("Cache-Control" to "private, max-age=600"),
+                ByteArrayInputStream(source.readByteArray()))
+        }
+    } catch (_: Exception) {
+        null
     }
 
     // Queued behind any in-flight creation so a lost renderer cannot strand a lease.
@@ -268,6 +308,12 @@ internal class TvServer(context: Context) {
         closed = true
         disconnect()
         releaseAll()
+        cachedReads.shutdownNow()
         executor.shutdown()
+    }
+
+    private companion object {
+        val cachedPaths = setOf("/api/v1/health", "/api/v1/portals", "/api/v1/profiles", "/api/v1/categories",
+            "/api/v1/catalog", "/api/v1/search", "/api/v1/history", "/api/v1/watch", "/api/v1/series", "/api/v1/favorites")
     }
 }

@@ -1,4 +1,4 @@
-use crate::state::{Grant, Shared};
+use crate::{portals::Portal, state::{Grant, Shared}};
 use axum::{
     extract::{Path, Query, State, WebSocketUpgrade, ws::{Message, WebSocket}},
     http::{HeaderMap, StatusCode, header},
@@ -20,9 +20,10 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/portals", get(portals))
         .route("/api/v1/portals/{id}/connection", get(connection).post(connect))
         .route("/api/v1/profiles", get(profiles))
-        .route("/api/v1/categories", get(categories))
+        .route("/api/v1/categories", get(categories).put(category_visibility))
         .route("/api/v1/catalog", get(catalog))
         .route("/api/v1/catalog/refresh", post(refresh))
+        .route("/api/v1/catalog/sync", post(sync))
         .route("/api/v1/watch", get(watch).put(mark))
         .route("/api/v1/history", get(history))
         .route("/api/v1/events", get(events))
@@ -86,10 +87,17 @@ pub(crate) fn identifier(value: &str) -> bool {
 }
 
 // The raw provider JSON may contain commands, credentials or signed URLs.
-pub(crate) fn entry(row: Entry) -> Value {
+pub(crate) fn entry(row: Entry, artwork_base: &str) -> Value {
+    let artwork = entry_artwork(&row.item.raw, artwork_base);
     json!({"id": row.item.id, "kind": row.item.kind, "parent": row.item.parent,
-        "title": row.item.title, "added": row.item.added, "favorite": row.favorite,
-        "watched": row.watched, "position": row.position})
+        "title": row.item.title, "added": row.item.added, "favorite": row.favorite, "portal_favorite": row.portal_favorite,
+        "watched": row.watched, "position": row.position, "artwork": artwork})
+}
+
+pub(crate) fn entry_artwork(raw: &str, base: &str) -> Option<String> {
+    let raw = serde_json::from_str(raw).ok()?;
+    let artwork = iptv_core::artwork::artwork_url(&raw)?;
+    iptv_core::artwork::resolve_artwork_url(base, &artwork)
 }
 
 async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
@@ -130,6 +138,7 @@ async fn connect(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<S
     tokio::spawn(async move {
         let mut state = portal.try_lock().ok_or_else(Error::busy)?;
         portal.connect(&mut state, grant.profile).await.map_err(|_| Error::portal())?;
+        start_catalog_sync(app, grant);
         Ok(Json(json!({"connected": true})))
     }).await.map_err(|_| Error::internal())?
 }
@@ -144,6 +153,27 @@ async fn categories(State(app): State<Shared>, headers: HeaderMap, Query(query):
         .await.map_err(|_| Error::internal())?;
     Ok(Json(json!(rows.into_iter().map(|r| json!({"id": r.id, "name": r.name,
         "hidden": r.hidden})).collect::<Vec<_>>())))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CategoryVisibility { kind: String, id: String, hidden: bool }
+
+async fn category_visibility(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<CategoryVisibility>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers)?;
+    let kind = kind_name(kind(&input.kind)?);
+    if input.id == "*" || !identifier(&input.id) { return Err(Error::invalid()); }
+    let events = app.events.clone();
+    let updated = app.store.run(move |db| {
+        if !db.cached_categories(grant.profile, kind)?.iter().any(|row| row.id == input.id) {
+            return Ok(false);
+        }
+        db.exclude(grant.profile, kind, &input.id, input.hidden)?;
+        events.publish(grant.account, Some(grant.profile), "catalog");
+        Ok::<_, rusqlite::Error>(true)
+    }).await.map_err(|_| Error::internal())?;
+    if !updated { return Err(Error::missing()); }
+    Ok(Json(json!({"updated": true})))
 }
 
 #[derive(Deserialize)]
@@ -167,7 +197,8 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
     }
     let rows = app.store.run(move |db| db.query(grant.profile, kind, query.category.as_deref(),
         &query.q, Sort::Name, limit, query.offset)).await.map_err(|_| Error::internal())?;
-    Ok(Json(json!({"items": rows.into_iter().map(entry).collect::<Vec<_>>(), "limit": limit})))
+    let portal = app.portal(&grant);
+    Ok(Json(json!({"items": rows.into_iter().map(|row| entry(row, portal.artwork_base())).collect::<Vec<_>>(), "limit": limit})))
 }
 
 #[derive(Deserialize)]
@@ -184,32 +215,84 @@ async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Jso
     tokio::spawn(async move {
         let mut state = portal.try_lock().ok_or_else(Error::busy)?;
         portal.connect(&mut state, grant.profile).await.map_err(|_| Error::portal())?;
-        let key = portal.key.clone();
-        let events = app.events.clone();
-        let account = grant.account.clone();
         let count = if let Some(category) = input.category {
-            let (reply, result) = oneshot::channel();
-            portal.commands.send(Command::CategoryItems {
-                account: key.clone(), kind, id: category.clone(), refresh_live: kind == Kind::Live, reply,
-            }).map_err(|_| Error::portal())?;
-            let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
-            app.store.run(move |db| {
-                db.merge_category(&key, kind_name(kind), &category, &rows, true)?;
-                events.publish(account, None, "catalog");
-                Ok::<_, rusqlite::Error>(rows.len())
-            }).await.map_err(|_| Error::internal())?
+            refresh_items(&app, &portal, &grant, kind, category, kind == Kind::Live, true).await?
         } else {
-            let (reply, result) = oneshot::channel();
-            portal.commands.send(Command::Categories(key.clone(), kind, reply)).map_err(|_| Error::portal())?;
-            let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
-            app.store.run(move |db| {
-                let rows = db.register_categories(&key, grant.profile, kind_name(kind), rows)?;
-                events.publish(account, None, "catalog");
-                Ok::<_, rusqlite::Error>(rows.len())
-            }).await.map_err(|_| Error::internal())?
+            refresh_categories(&app, &portal, &grant, kind).await?.len()
         };
         Ok(Json(json!({"count": count})))
     }).await.map_err(|_| Error::internal())?
+}
+
+async fn refresh_categories(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind) -> Result<Vec<iptv_library::Category>> {
+    let (reply, result) = oneshot::channel();
+    portal.commands.send(Command::Categories(portal.key.clone(), kind, reply)).map_err(|_| Error::portal())?;
+    let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+    let (key, account, profile, events) = (portal.key.clone(), grant.account.clone(), grant.profile, app.events.clone());
+    app.store.run(move |db| {
+        let rows = db.register_categories(&key, profile, kind_name(kind), rows)?;
+        events.publish(account, None, "catalog");
+        Ok::<_, rusqlite::Error>(rows)
+    }).await.map_err(|_| Error::internal())
+}
+
+async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind, category: String,
+                       refresh_live: bool, notify: bool) -> Result<usize> {
+    let (reply, result) = oneshot::channel();
+    portal.commands.send(Command::CategoryItems {
+        account: portal.key.clone(), kind, id: category.clone(), refresh_live, reply,
+    }).map_err(|_| Error::portal())?;
+    let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+    let (key, account, events) = (portal.key.clone(), grant.account.clone(), app.events.clone());
+    app.store.run(move |db| {
+        db.merge_category(&key, kind_name(kind), &category, &rows, true)?;
+        if notify { events.publish(account, None, "catalog"); }
+        Ok::<_, rusqlite::Error>(rows.len())
+    }).await.map_err(|_| Error::internal())
+}
+
+async fn sync(State(app): State<Shared>, headers: HeaderMap) -> Result<impl IntoResponse> {
+    let grant = auth(&app, &headers)?;
+    start_catalog_sync(app, grant);
+    Ok((StatusCode::ACCEPTED, Json(json!({"scheduled":true}))))
+}
+
+fn start_catalog_sync(app: Shared, grant: Grant) {
+    let portal = app.portal(&grant);
+    let Ok(permit) = portal.catalog_sync.clone().try_acquire_owned() else { return; };
+    tokio::spawn(async move {
+        let _permit = permit;
+        let mut shutdown = app.shutdown.subscribe();
+        if *shutdown.borrow() { return; }
+        tokio::select! {
+            _ = shutdown.changed() => {},
+            _ = async {
+                {
+                    let mut state = portal.lock().await;
+                    if portal.connect(&mut state, grant.profile).await.is_err() { return; }
+                }
+                let mut categories = Vec::new();
+                for kind in [Kind::Live, Kind::Movie, Kind::Series] {
+                    if let Ok(rows) = refresh_categories(&app, &portal, &grant, kind).await {
+                        categories.push((kind, rows));
+                    }
+                }
+                // Use the account's existing worker, issuing one request at a time so
+                // a foreground playback request can enter the queue between categories.
+                for (kind, rows) in categories {
+                    for (index, category) in rows.into_iter().enumerate() {
+                        let _ = refresh_items(&app, &portal, &grant, kind, category.id,
+                                              kind == Kind::Live && index == 0, false).await;
+                    }
+                    let (events, account) = (app.events.clone(), grant.account.clone());
+                    let _ = app.store.run(move |_| {
+                        events.publish(account, None, "catalog");
+                        Ok::<_, std::convert::Infallible>(())
+                    }).await;
+                }
+            } => {},
+        }
+    });
 }
 
 #[derive(Deserialize)]
@@ -221,20 +304,39 @@ async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Quer
     if !identifier(&query.id) { return Err(Error::invalid()); }
     let row = app.store.run(move |db| db.entry(grant.profile, kind, &query.id))
         .await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
-    Ok(Json(entry(row)))
+    Ok(Json(entry(row, app.portal(&grant).artwork_base())))
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Mark { kind: String, id: String, watched: bool }
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum Mark {
+    Movie { id: String, watched: bool },
+    Episode { id: String, season: String, episode: String, watched: bool },
+}
 
 async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Mark>) -> Result<Json<Value>> {
     let grant = auth(&app, &headers)?;
-    if input.kind != "movie" || !identifier(&input.id) { return Err(Error::invalid()); }
+    let (id, episode, watched) = match input {
+        Mark::Movie { id, watched } => (id, None, watched),
+        Mark::Episode { id, season, episode, watched } if identifier(&season) && identifier(&episode) => {
+            (id, Some((season, episode)), watched)
+        }
+        _ => return Err(Error::invalid()),
+    };
+    if !identifier(&id) { return Err(Error::invalid()); }
     let events = app.events.clone();
     let changed = app.store.run(move |db| {
-        if db.entry(grant.profile, "movie", &input.id)?.is_none() { return Ok(false); }
-        db.mark(grant.profile, "movie", &input.id, input.watched)?;
+        if let Some((season, episode)) = episode {
+            let Some(series) = db.entry(grant.profile, "series", &id)? else { return Ok(false); };
+            let series = crate::media::series_id(&series);
+            let Some(episode) = db.series_status(grant.profile, &series)?.episodes.into_iter()
+                .find(|row| row.episode.season == season && row.episode.id == episode)
+                else { return Ok(false); };
+            db.mark(grant.profile, "episode", &episode.episode.watch_id, watched)?;
+        } else {
+            if db.entry(grant.profile, "movie", &id)?.is_none() { return Ok(false); }
+            db.mark(grant.profile, "movie", &id, watched)?;
+        }
         events.publish(grant.account, Some(grant.profile), "watch");
         Ok::<_, rusqlite::Error>(true)
     }).await.map_err(|_| Error::internal())?;
@@ -254,15 +356,24 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
         Some("next") => PersonalView::ContinueSeries,
         _ => return Err(Error::invalid()),
     };
+    let portal = app.portal(&grant);
     let rows = app.store.run(move |db| {
-        db.personal_items(grant.profile, view, 50)?.into_iter().map(|r| {
-            let catalog_id = match &r.episode {
+        let mut rows = Vec::new();
+        for mut row in db.personal_items(grant.profile, view, 50)? {
+            if matches!(view, PersonalView::ContinueSeries) {
+                let Some(mut next) = db.next_episode(grant.profile, &crate::media::series_id(&row.entry))? else { continue; };
+                next.entry.item.title = format!("{} · {}", row.entry.item.title, next.entry.item.title);
+                next.entry.item.raw = row.entry.item.raw;
+                row = next;
+            }
+            let catalog_id = match &row.episode {
                 Some(e) => db.series_catalog_id(grant.profile, &e.0)?,
                 None => None,
             };
-            Ok(json!({"item": entry(r.entry), "episode": r.episode,
-                "catalog_id": catalog_id, "last_played": r.last_played}))
-        }).collect::<rusqlite::Result<Vec<_>>>()
+            rows.push(json!({"item": entry(row.entry, portal.artwork_base()), "episode": row.episode,
+                "catalog_id": catalog_id, "last_played": row.last_played}));
+        }
+        Ok::<_, rusqlite::Error>(rows)
     }).await.map_err(|_| Error::internal())?;
     Ok(Json(json!(rows)))
 }

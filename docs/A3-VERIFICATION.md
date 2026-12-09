@@ -23,8 +23,8 @@ The Android TV Actions workflow produces the `android-tv-debug` artifact
 containing the APK and SHA-256 checksum. Use the artifact from the verified
 implementation commit, not a cancelled or older run.
 
-The Rust server binds loopback. Expose it to the Chromecast using a trusted
-HTTPS reverse proxy that forwards Authorization and supports WebSocket Upgrade
+For Chromecast acceptance, configure the Rust server to bind to loopback.
+Expose it through a trusted HTTPS reverse proxy that forwards Authorization and supports WebSocket Upgrade
 on /api/v1/events; use a DNS name and certificate trusted by Android. Do not
 expose the plain HTTP API to the LAN or disable certificate validation. The
 proxy must not log bearer tokens or signed media URLs. Direct media requests
@@ -53,17 +53,27 @@ display configuration, portal type and observed results. Do not record secrets.
   Invalid token, untrusted TLS and unreachable server must fail clearly.
 - [ ] Add a second scoped grant; switch via the sidebar or Settings and verify
   portal/profile, favorites and watch history do not leak between grants.
-- [ ] On an empty database open each of Live TV, Movies and TV Series.
-  Refresh categories, select an authorized category, then Refresh category.
-  Verify real titles and empty/loading/error states. Test filtering, Load more
-  and global Search against indexed real titles.
-- [ ] Select a channel: check Media3 video/audio, program guide, rapid channel
-  changes, fullscreen and Back. Test D-pad, long lists, focus and scroll.
+- [ ] Connect on an empty database. Verify the server fills Live TV, Movies
+  and TV Series in the background and the app remains usable. Verify real
+  titles, manual refresh and empty/loading/error states. Test filtering, Load more
+  and global Search against indexed real titles. Hide and restore a category
+  with Edit categories and check another profile keeps its own visibility.
+- [ ] Verify posters and logos where the portal provides them. Check the inset
+  plays without transport controls and follows channel focus. Select a channel
+  for fullscreen and press Back to return to the same preview and focused row
+  without reopening playback. Check rapid tuning and the program guide.
 - [ ] Open a movie's real details and toggle its local favorite and watched
-  state. Play, pause, seek and stop. Restart app and server; confirm resume.
-- [ ] Open a series, Refresh episodes, choose a season and episode. Play and
-  stop, then resume from history/Continue Watching. Check episode identity
+  state. Check the heart fills and changes color on the card and details.
+  Verify visible video, pause, seek and stop. From Forward 10 seconds, press
+  Right twice to reach Mute and Settings. Press Up to seek and Down to return
+  to Settings. Restart app and server and confirm resume.
+- [ ] Open a series, Refresh episodes, choose a season and episode. Verify
+  visible video, stop, then resume from history/Continue Watching. Check episode identity
   and the profile's server-side watch state.
+- [ ] Select a sidebar item with the D-pad and verify focus moves into the
+  section. On Home, hold center on a movie in Continue Watching and an episode
+  in Watch Next. Mark each watched and check that the next eligible episode
+  appears without changing another profile.
 - [ ] Play and pause for longer than the lease timeout while connected; verify
   checkpoints maintain ownership. Switch/exit and verify the lease closes
   and another authorized client can open one. Hard-kill and confirm idle expiry.
@@ -77,8 +87,9 @@ display configuration, portal type and observed results. Do not record secrets.
 - [ ] Verify that deferred YouTube, downloads and Local Library are not
   represented as successful simulated operations.
 
-For portals that only return HTTP media, the grant's explicit unencrypted
-direct-media option permits playback; server API traffic still requires HTTPS.
+For portals that return HTTP media or artwork, the grant's explicit unencrypted
+provider media and artwork option in Settings → Portal Management permits it.
+Server API traffic still requires HTTPS.
 This exposes media traffic to the network and should only be enabled where
 necessary. Provider-side URL revocation remains an A2 documented exception.
 
@@ -87,6 +98,19 @@ necessary. Provider-side URL revocation remains an A2 documented exception.
 - Browser fixture tests remain separate from server-backed TV tests.
 - The A3 Playwright tests exercise the native message contract using synthetic
   responses and player state, not real Android decoding.
+- A local check of the provisioned MAG520 portal resolved a movie lease, read a
+  partial MP4 response over HTTP with the content user agent and byte-range
+  headers, and closed the lease. A cached poster returned JPEG over HTTP.
+- On the local library, Watch History returned in 52 ms after the history
+  query update, compared with about 4.5 seconds before the update. The server
+  committed catalog snapshots in the background while cached reads continued.
+- On the connected Chromecast, a movie and an episode from Watch Next
+  produced advancing 1080p buffers on the visible video layer.
+  One live channel labeled 4K produced advancing buffers in fullscreen and
+  in the inset. Its decoded buffer was 1920×1088. The bundled 4K HEVC
+  fixture also produced advancing buffers in both layouts.
+  Injected D-pad events moved from Forward 10 seconds
+  to Mute, Settings, and the seek bar, then back to Settings.
 - [A2 server regression on intermediate A3 commit](https://github.com/vm75/iptv-player/actions/runs/48185609512): passed.
 - Final-commit CI, APK and physical Chromecast acceptance: not yet recorded.
 - A3 uses a separate server-backed React screen composition built from the

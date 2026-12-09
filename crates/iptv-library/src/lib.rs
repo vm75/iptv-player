@@ -24,6 +24,7 @@ pub struct Item {
 pub struct Entry {
     pub item: Item,
     pub favorite: bool,
+    pub portal_favorite: bool,
     pub watched: bool,
     pub position: i64,
 }
@@ -321,7 +322,7 @@ impl Library {
             String::new()
         };
         let sql = format!(
-            "SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0)
+            "SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0),{portal_favorite}
              FROM {source}
              LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
              LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
@@ -342,6 +343,7 @@ impl Library {
                         added: r.get(5)?,
                     },
                     favorite: r.get(6)?,
+                    portal_favorite: r.get(9)?,
                     watched: r.get(7)?,
                     position: r.get(8)?,
                 })
@@ -351,9 +353,10 @@ impl Library {
     }
     pub fn entry(&self, profile: i64, kind: &str, id: &str) -> Result<Option<Entry>> {
         let watched = series_watched_sql("p.id");
+        let portal_favorite = portal_favorite_sql();
         let uncategorized_favorite = uncategorized_portal_favorite_sql();
         self.db.query_row(
-            &format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0)
+            &format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0),{portal_favorite}
                 FROM profiles p JOIN media m ON m.account=p.account AND m.kind=?2
                 LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
                 LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
@@ -362,7 +365,7 @@ impl Library {
                     AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)
                 ) OR ({uncategorized_favorite})) LIMIT 1"),
             params![profile,kind,id],
-            |r|Ok(Entry{item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?}),
+            |r|Ok(Entry{item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?}),
         ).optional()
     }
 }

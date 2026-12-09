@@ -18,7 +18,8 @@ async fn run() -> Result<(), String> {
     let config = config::Config::load(std::path::Path::new(&path))?;
     let address = config.listen;
     let app = state::App::new(config)?;
-    let listener = tokio::net::TcpListener::bind(address).await.map_err(|_| "Cannot bind listener")?;
+    let listener = tokio::net::TcpListener::bind(address).await
+        .map_err(|error| format!("Cannot bind listener at {address}: {error}"))?;
     let shutdown = app.shutdown.clone();
     let reaper = tokio::spawn(sessions::reap(app.clone()));
     eprintln!("iptv-server ready");

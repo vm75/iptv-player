@@ -44,7 +44,8 @@ export class ServerPlayback {
         let pathname: string;
         try {
           const url = new URL(lease.url);
-          if (url.protocol !== 'https:' && !(url.protocol === 'http:' && this.allowHttpMedia)) throw new Error('This grant does not allow unencrypted media');
+          if (url.protocol === 'http:' && !this.allowHttpMedia) throw new Error('This stream uses HTTP. Allow unencrypted provider media in Settings → Portal Management.');
+          if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('The portal returned an unsupported stream URL.');
           pathname = url.pathname.toLowerCase();
         } catch (error) {
           await this.api.stop(lease.id);
@@ -58,7 +59,7 @@ export class ServerPlayback {
           const progress = { ...active.progress };
           void this.queue(() => this.api.checkpoint(active.lease.id, progress)).catch(() => undefined);
         }, 20_000);
-        return { id, url: lease.url, userAgent: lease.user_agent, serverLease: true,
+        return { id, url: lease.url, userAgent: lease.user_agent, serverLease: true, onDemand: selection.kind !== 'live',
           kind: pathname.endsWith('.m3u8') ? 'hls' : pathname.endsWith('.ts') ? 'mpeg-ts' : 'progressive',
           resumeMs: selection.kind === 'live' ? 0 : lease.resume * 1000 };
       }),

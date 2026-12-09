@@ -6,14 +6,28 @@ test.beforeEach(async ({ page }) => {
     const w = window as any;
     const requests: any[] = [], commands: any[] = [];
     let favorite = false;
-    const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: false, favorite });
+    let hidden = false;
+    let allowHttpMedia = false;
+    let mediaScheme = 'https';
+    let heldPlayback: (() => void) | undefined;
+    let holdPlayback = false;
+    let watchedMovie = false;
+    let watchedEpisode = false;
+    const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: false, favorite,
+      artwork: 'https://media.example.test/movie.png' });
     const series = { kind: 'series', id: 's1', title: 'Authorized test series', parent: null, position: 0, watched: false, favorite: false };
-    const channel = { kind: 'live', id: 'l1', title: 'Authorized test channel', parent: null, position: 0, watched: false, favorite: false };
-    w.a3Test = { requests, commands, emit(generation: number, patch: Partial<PlayerState>) {
+    const channel = { kind: 'live', id: 'l1', title: 'Authorized test channel', parent: null, position: 0, watched: false, favorite: false, portal_favorite: true };
+    const historyEpisode = { item: { ...series, kind: 'episode', title: 'Next test episode', id: 'episode-watch-id' },
+      episode: ['show', 'season/1', 'episode/1', null], catalog_id: 's1' };
+    w.a3Test = { requests, commands, useHttp() { mediaScheme = 'http'; }, emit(generation: number, patch: Partial<PlayerState>) {
       w.stalkerTv.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ generation, state: {
         status: 'playing', positionMs: 47000, durationMs: 100000, bufferedMs: 50000,
         playWhenReady: true, seekable: true, audio: [], subtitles: [], muted: false, rate: 1, aspect: 'fit', ...patch
       } }) }));
+    }, holdPlayback() { holdPlayback = true; }, releasePlayback() {
+      holdPlayback = false;
+      heldPlayback?.();
+      heldPlayback = undefined;
     }, event(topic: string) {
       w.stalkerServer.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ event: { topic } }) }));
     } };
@@ -24,8 +38,9 @@ test.beforeEach(async ({ page }) => {
       const reply = (value: unknown) => queueMicrotask(() => w.stalkerServer.onmessage?.(new MessageEvent('message', {
         data: JSON.stringify({ requestId: request.requestId, value })
       })));
-      if (request.type === 'list' || request.type === 'save') {
-        reply([{ id: 'grant', label: 'Test grant', url: 'https://example.test' }]); return;
+      if (request.type === 'mediaPolicy') allowHttpMedia = request.allowHttpMedia;
+      if (['list', 'save', 'mediaPolicy'].includes(request.type)) {
+        reply([{ id: 'grant', label: 'Test grant', url: 'https://example.test', allowHttpMedia }]); return;
       }
       if (request.type !== 'request') { reply({}); return; }
       const url = new URL(request.path, 'https://example.test');
@@ -36,22 +51,38 @@ test.beforeEach(async ({ page }) => {
       if (path === 'health') data = { api: 1, status: 'ready' };
       else if (path === 'portals') data = [{ id: 'test', label: 'Test portal' }];
       else if (path === 'profiles') data = [{ id: 1, account: 'test', client: 'tv', name: 'Test profile' }];
-      else if (path === 'history') data = url.searchParams.get('view') === 'resume' ? [{ item: movie(), episode: null }] : [];
-      else if (path === 'categories') data = [{ id: 'one', name: 'Test category', hidden: false }];
+      else if (path === 'history') {
+        const view = url.searchParams.get('view');
+        data = view === 'resume' && !watchedMovie ? [{ item: movie(), episode: null }]
+          : view === 'next' && !watchedEpisode ? [historyEpisode]
+          : view === 'live' && localStorage.getItem('test-recent-live') ? [{ item: channel, episode: null }] : [];
+        if (view === 'next') { setTimeout(() => reply({ status, data }), 700); return; }
+      }
+      else if (path === 'categories') {
+        if (request.method === 'PUT') { hidden = request.body.hidden; data = { updated: true }; }
+        else data = [{ id: 'one', name: 'Test category', hidden }];
+      }
       else if (path === 'catalog') data = { items: [kind === 'movie' ? movie() : kind === 'series' ? series : channel], limit: 100 };
       else if (path === 'details') data = { details: 'Real API description' };
-      else if (path === 'watch') data = kind === 'series' ? series : movie();
+      else if (path === 'watch') {
+        if (request.method === 'PUT') {
+          if (request.body.kind === 'episode') watchedEpisode = request.body.watched;
+          else watchedMovie = request.body.watched;
+          data = { updated: true };
+        } else data = kind === 'series' ? series : movie();
+      }
       else if (path === 'series') data = { complete: true, episodes: [{ season: 'season/1', id: 'episode/1', title: 'Real episode', position: 0, watched: false }] };
       else if (path === 'epg') data = { programs: [{ start: 1700000000, end: 1700003600, title: 'Real program' }], refresh_failed: false };
       else if (path === 'search') data = { items: [movie(), series, channel], limit: 100 };
       else if (path === 'favorites') {
         if (request.method === 'PUT') { favorite = request.body.value; data = { updated: true }; }
-        else data = favorite ? [movie()] : [];
+        else data = favorite ? [movie(), channel] : [channel];
       }
-      else if (path === 'playback') data = { id: 7, url: 'https://media.example.test/movie.mp4', user_agent: 'Test media agent', resume: 43, lease_seconds: 120 };
+      else if (path === 'playback') data = { id: 7, url: mediaScheme + '://media.example.test/movie.mp4', user_agent: 'Test media agent', resume: 43, lease_seconds: 120 };
       else if (path === 'playback/7') data = { updated: true, closed: true };
       else { status = 404; data = { error: { code: 'not_found' } }; }
-      reply({ status, data });
+      if (path === 'playback' && holdPlayback) heldPlayback = () => reply({ status, data });
+      else reply({ status, data });
     } };
     localStorage.setItem('stalker-active-grant', 'grant');
   });
@@ -62,18 +93,40 @@ test('native A3 uses server data, sends favorite, and resumes and closes a lease
   await expect(page.getByText('Authorized test movie', { exact: true })).toBeVisible();
   await expect(page.getByText('Oppenheimer')).toHaveCount(0);
   await page.getByRole('link', { name: 'Movies', exact: true }).click();
-  await page.getByRole('button', { name: 'Add Authorized test movie to favorites' }).click();
-  await expect(page.getByRole('button', { name: 'Remove Authorized test movie from favorites' })).toBeVisible();
+  await expect(page.locator('#content :focus')).toHaveCount(1);
+  const inactive = page.getByRole('button', { name: 'Add Authorized test movie to favorites' });
+  const inactiveColor = await inactive.evaluate(button => getComputedStyle(button).color);
+  await inactive.click();
+  const active = page.getByRole('button', { name: 'Remove Authorized test movie from favorites' });
+  await expect(active).toHaveAttribute('aria-pressed', 'true');
+  await expect(active.locator('svg')).toHaveAttribute('fill', 'currentColor');
+  expect(await active.evaluate(button => getComputedStyle(button).color)).not.toBe(inactiveColor);
   await page.getByRole('button', { name: /Authorized test movie Resume at/ }).click();
   await expect(page.getByText('Real API description')).toBeVisible();
   await page.getByRole('button', { name: 'Resume', exact: true }).click();
   const commands = () => page.evaluate(() => (window as any).a3Test.commands);
   await expect.poll(commands).toContainEqual(expect.objectContaining({ type: 'load', media: expect.objectContaining({
-    url: 'https://media.example.test/movie.mp4', resumeMs: 43000, userAgent: 'Test media agent', serverLease: true
+    url: 'https://media.example.test/movie.mp4', resumeMs: 43000, userAgent: 'Test media agent', serverLease: true, onDemand: true
   }) }));
   const loaded = (await commands()).find((command: PlayerCommand & { generation: number }) => command.type === 'load');
   await page.evaluate(generation => (window as any).a3Test.emit(generation, {}), loaded.generation);
-  await page.getByRole('button', { name: 'Forward 10 seconds' }).click();
+  const forward = page.getByRole('button', { name: 'Forward 10 seconds' });
+  await forward.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Mute', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  const settings = page.getByRole('button', { name: 'Playback settings' });
+  await expect(settings).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('slider', { name: 'Playback position' })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(commands).toContainEqual(expect.objectContaining({ type: 'seekBy', value: 5000 }));
+  await page.keyboard.press('ArrowDown');
+  await expect(settings).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await expect(forward).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect.poll(commands).toContainEqual(expect.objectContaining({ type: 'seekBy', value: 10000 }));
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   const requests = () => page.evaluate(() => (window as any).a3Test.requests);
@@ -95,10 +148,170 @@ test('server search, series and live guide are not fixture data', async ({ page 
   }));
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await page.getByRole('link', { name: 'Live TV', exact: true }).click();
-  await page.getByRole('button', { name: /Authorized test channel/ }).first().click();
+  const commands = () => page.evaluate(() => (window as any).a3Test.commands);
+  const loads = async () => (await commands()).filter((command: PlayerCommand) => command.type === 'load');
+  await expect.poll(async () => (await loads()).length).toBe(2);
+  await page.evaluate(generation => (window as any).a3Test.emit(generation, {}), (await loads())[1].generation);
   await expect(page.getByText('Real program')).toBeVisible();
+  const portalFavorite = page.getByRole('button', { name: 'Add Authorized test channel to profile favorites (portal favorite)' });
+  await expect(portalFavorite.locator('svg')).toHaveAttribute('fill', 'currentColor');
+  await expect(portalFavorite).toHaveAttribute('aria-pressed', 'false');
+  const channel = page.getByRole('button', { name: 'Authorized test channel', exact: true });
+  await expect(page.getByRole('button', { name: 'Playback settings' })).toHaveCount(0);
+  await channel.click();
+  await expect(page.locator('.live-video')).toHaveClass(/tv-fullscreen/);
+  await expect(page.getByRole('button', { name: 'Exit fullscreen' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.live-video')).not.toHaveClass(/tv-fullscreen/);
+  await expect(channel).toBeFocused();
+  expect(await loads()).toHaveLength(2);
   await page.evaluate(() => (window as any).a3Test.event('offline'));
   await expect(page.getByText('Server offline')).toBeVisible();
   await page.evaluate(() => (window as any).a3Test.event('resync'));
   await expect(page.getByText('Server connected')).toBeVisible();
+});
+
+test('server catalog renders artwork and edits profile category visibility', async ({ page }) => {
+  await page.route('**/artwork?*', async route => {
+    const requested = new URL(route.request().url());
+    expect(requested.searchParams.get('grant')).toBe('grant');
+    expect(requested.searchParams.get('url')).toBe('https://media.example.test/movie.png');
+    await route.fulfill({ contentType: 'image/png', body: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8XcAAAAASUVORK5CYII=', 'base64') });
+  });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Movies', exact: true }).click();
+  await expect.poll(() => page.locator('.poster-grid .thumbnail').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  const categories = page.locator('.categories');
+  await categories.getByRole('button', { name: 'Test category' }).click();
+  await categories.getByRole('button', { name: 'Edit categories' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit categories' });
+  await editor.getByRole('checkbox', { name: /Test category/ }).focus();
+  await page.keyboard.press('Enter');
+  await expect(editor.getByText('Excluded')).toBeVisible();
+  await editor.getByRole('button', { name: 'Done' }).click();
+  await expect(categories.getByRole('button', { name: 'Test category' })).toHaveCount(0);
+  await categories.getByRole('button', { name: 'Edit categories' }).click();
+  await editor.getByRole('checkbox', { name: /Test category/ }).check();
+  await expect(editor.getByText('Visible', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(categories.getByRole('button', { name: 'Test category' })).toBeVisible();
+});
+
+test('HTTP VOD requires an opt-in that can be saved on an existing connection', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => (window as any).a3Test.useHttp());
+  await page.getByRole('button', { name: /Authorized test movie/ }).click();
+  await expect(page.getByRole('alert')).toContainText('This stream uses HTTP');
+  const commands = () => page.evaluate(() => (window as any).a3Test.commands);
+  expect((await commands()).filter((command: PlayerCommand) => command.type === 'load')).toHaveLength(0);
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  const setting = page.getByRole('checkbox', { name: 'Allow unencrypted provider media and artwork' });
+  await setting.check();
+  await expect(setting).toBeChecked();
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('button', { name: /Authorized test movie/ }).click();
+  await expect.poll(commands).toContainEqual(expect.objectContaining({ type: 'load', media: expect.objectContaining({
+    url: 'http://media.example.test/movie.mp4', userAgent: 'Test media agent', onDemand: true
+  }) }));
+});
+
+for (const entry of ['movie', 'series', 'live'] as const) {
+  test(`delayed ${entry} playback sends initial video bounds after native load`, async ({ page }) => {
+    await page.goto('/');
+    await page.evaluate(() => (window as any).a3Test.holdPlayback());
+    if (entry === 'movie') {
+      await page.getByRole('button', { name: /Authorized test movie/ }).click();
+    } else if (entry === 'series') {
+      await page.getByRole('link', { name: 'TV Series', exact: true }).click();
+      await page.getByRole('button', { name: 'Authorized test series', exact: true }).click();
+      await page.getByRole('button', { name: 'Real episode', exact: true }).click();
+    } else {
+      await page.getByRole('link', { name: 'Live TV', exact: true }).click();
+      await page.getByRole('button', { name: 'Authorized test channel', exact: true }).click();
+    }
+    await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests)).toContainEqual(
+      expect.objectContaining({ path: '/api/v1/playback', method: 'POST', body: expect.objectContaining({ kind: entry }) }),
+    );
+    const commands = () => page.evaluate(() => (window as any).a3Test.commands as (PlayerCommand & { generation: number })[]);
+    await page.evaluate(async () => {
+      // Let the initial ResizeObserver callback and its animation frame run before the lease resolves.
+      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+    });
+    const early = await commands();
+    await page.evaluate(() => (window as any).a3Test.releasePlayback());
+    await expect.poll(commands).toContainEqual(expect.objectContaining({ type: 'setVideoBounds', bounds: expect.objectContaining({
+      width: expect.any(Number), height: expect.any(Number),
+    }) }));
+    expect(early).toEqual([]);
+    const sequence = await commands();
+    expect(sequence[0].type).toBe('load');
+    const update = sequence.find(command => command.type === 'setVideoBounds');
+    expect(update?.generation).toBe(sequence[0].generation);
+    if (update?.type !== 'setVideoBounds' || !update.bounds) throw new Error('Missing visible video bounds');
+    expect(update.bounds.clipHeight).toBeGreaterThan(0);
+    if (entry === 'live') {
+      expect(sequence[1]).toMatchObject({ type: 'setFullscreen', value: true });
+      expect(update.bounds.y).toBe(0);
+      expect(update.bounds.height).toBe(await page.evaluate(() => innerHeight));
+    }
+  });
+}
+
+test('Home shows ready shelves and long-press marks only the selected title watched', async ({ page }) => {
+  await page.goto('/');
+  const resume = page.getByRole('region', { name: 'Continue Watching' });
+  const next = page.getByRole('region', { name: 'Watch Next' });
+  await expect(resume.getByText('Authorized test movie')).toBeVisible();
+  await expect(next.getByRole('status')).toHaveText('Loading…');
+  const movie = resume.getByRole('button', { name: /Authorized test movie/ });
+  await movie.focus();
+  await page.keyboard.press('ArrowUp');
+  await expect(movie).toBeFocused();
+  await expect(next.getByRole('button', { name: /Next test episode/ })).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(next.getByRole('button', { name: /Next test episode/ })).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(movie).toBeFocused();
+  const requests = () => page.evaluate(() => (window as any).a3Test.requests);
+  for (const [shelf, title, body] of [
+    [resume, 'Authorized test movie', { kind: 'movie', id: 'm/1', watched: true }],
+    [next, 'Next test episode', { kind: 'episode', id: 's1', season: 'season/1', episode: 'episode/1', watched: true }],
+  ] as const) {
+    const card = shelf.getByRole('button', { name: new RegExp(title) });
+    await card.focus();
+    await page.keyboard.down('Enter');
+    const dialog = page.getByRole('dialog', { name: title, exact: true });
+    await expect(dialog).toBeVisible();
+    await page.keyboard.up('Enter');
+    expect((await requests()).some((request: { path?: string }) => request.path === '/api/v1/playback')).toBe(false);
+    await expect(dialog.getByRole('button', { name: 'Mark as watched' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect.poll(requests).toContainEqual(expect.objectContaining({ method: 'PUT', path: '/api/v1/watch', body }));
+    await expect(card).toHaveCount(0);
+  }
+});
+
+test('Back from Home playback returns to the exact card, including fullscreen live TV', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-recent-live', '1'));
+  await page.goto('/');
+  for (const [shelf, title, kind] of [
+    ['Recently Opened Channels', 'Authorized test channel', 'live'],
+    ['Continue Watching', 'Authorized test movie', 'movie'],
+    ['Watch Next', 'Next test episode', 'series'],
+  ]) {
+    const card = page.getByRole('region', { name: shelf }).getByRole('button', { name: new RegExp(title) });
+    await card.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { name: new RegExp(title) })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests)).toContainEqual(
+      expect.objectContaining({ method: 'POST', path: '/api/v1/playback', body: expect.objectContaining({ kind }) }),
+    );
+    if (kind !== 'live') await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    await expect(page.locator('.player.tv-fullscreen')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+    await expect(card).toBeFocused();
+  }
 });

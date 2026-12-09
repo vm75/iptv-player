@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, type Ref } from 'react';
+import { useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { ChevronLeft, ChevronRight, Heart, Play, Search, X } from 'lucide-react';
 import { clock, type Media } from './catalog';
 
@@ -34,23 +34,69 @@ export function Meter({ value }: { value: number }) {
 
 export function Artwork({ item, progress, badge }: { item: Media; progress?: number; badge?: boolean }) {
   return <div className="artwork" style={{ '--art': item.color } as CSSProperties}>
+    <Thumbnail src={item.artwork} />
     {badge && item.kind === 'YouTube' && <><span className="brand-badge"><Play size={12} fill="currentColor" /> YouTube</span><span className="duration">{clock(item.seconds ?? 0)}</span></>}
     {progress !== undefined && <Meter value={progress} />}
   </div>;
 }
 
-export function Favorite({ title, active, action }: { title: string; active: boolean; action: () => void }) {
-  return <IconButton className={`favorite ${active ? 'is-favorite' : ''}`} label={`${active ? 'Remove' : 'Add'} ${title} ${active ? 'from' : 'to'} favorites`} aria-pressed={active} onClick={action}><Heart fill={active ? 'currentColor' : 'none'} /></IconButton>;
+export function Thumbnail({ src }: { src?: string }) {
+  return src ? <img key={src} className="thumbnail" src={src} alt="" loading="lazy" decoding="async"
+    onError={event => { event.currentTarget.hidden = true; }} /> : null;
 }
 
-export function Card({ item, open, favorite, active, progress, caption }: { item: Media; open: () => void; favorite?: () => void; active?: boolean; progress?: number; caption?: string }) {
+export function Favorite({ title, active, portal, action }: { title: string; active: boolean; portal?: boolean; action: () => void }) {
+  const highlighted = active || portal;
+  const label = `${active ? 'Remove' : 'Add'} ${title} ${active ? 'from' : 'to'} ${portal ? 'profile favorites (portal favorite)' : 'favorites'}`;
+  return <IconButton className={`favorite ${highlighted ? 'is-favorite' : ''}`} label={label} aria-pressed={active} onClick={action}><Heart fill={highlighted ? 'currentColor' : 'none'} /></IconButton>;
+}
+
+export function Card({ item, open, favorite, active, portalFavorite, progress, caption, onHold }: {
+  item: Media; open: () => void; favorite?: () => void; active?: boolean; portalFavorite?: boolean;
+  progress?: number; caption?: string; onHold?: () => void;
+}) {
+  const holdTimer = useRef<number | undefined>(undefined);
+  const held = useRef(false);
+  const cancelHold = () => {
+    window.clearTimeout(holdTimer.current);
+    holdTimer.current = undefined;
+  };
+  useEffect(() => () => window.clearTimeout(holdTimer.current), []);
+  const startHold = () => {
+    if (!onHold) return;
+    cancelHold();
+    held.current = false;
+    holdTimer.current = window.setTimeout(() => {
+      holdTimer.current = undefined;
+      held.current = true;
+      onHold();
+    }, 550);
+  };
   return <article className={`card ${item.kind === 'YouTube' ? 'landscape' : ''} ${item.kind === 'Live TV' ? 'channel-card' : ''}`}>
-    <button className="card-link" data-focus-id={item.id} onClick={open}>
-      {item.kind === 'Live TV' ? <div className="channel-art">{item.meta}</div> : <Artwork item={item} progress={progress} badge />}
+    <button className="card-link" data-focus-id={item.id} onClick={() => {
+      if (!held.current) open();
+      held.current = false;
+    }}
+      onKeyDown={onHold && (event => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        if (!event.repeat) startHold();
+      })}
+      onKeyUp={onHold && (event => {
+        if (event.key !== 'Enter' || holdTimer.current === undefined) return;
+        event.preventDefault();
+        cancelHold();
+        open();
+      })}
+      onPointerDown={onHold && (event => { if (event.button === 0) startHold(); })}
+      onPointerUp={onHold && cancelHold} onPointerLeave={onHold && cancelHold}
+      onPointerCancel={onHold && cancelHold} onBlur={onHold && cancelHold}
+      onContextMenu={onHold && (event => event.preventDefault())}>
+      {item.kind === 'Live TV' ? <div className="channel-art"><Thumbnail src={item.artwork} />{item.meta}</div> : <Artwork item={item} progress={progress} badge />}
       <strong>{item.title}</strong>
       {item.kind !== 'Live TV' && <small>{caption ?? item.meta}</small>}
     </button>
-    {favorite && <Favorite title={item.title} active={!!active} action={favorite} />}
+    {favorite && <Favorite title={item.title} active={!!active} portal={portalFavorite} action={favorite} />}
   </article>;
 }
 
@@ -65,22 +111,25 @@ export function Shelf({ title, children }: { title: string; children: ReactNode 
   </div></div><div className="rail" ref={rail}>{children}</div></section>;
 }
 
-export function Row({ title, detail, open, trailing, leading }: { title: string; detail?: string; open?: () => void; trailing?: ReactNode; leading?: ReactNode }) {
+export function Row({ title, detail, open, trailing, leading, onFocus }: { title: string; detail?: string; open?: (event: MouseEvent<HTMLButtonElement>) => void; trailing?: ReactNode; leading?: ReactNode; onFocus?: () => void }) {
   const content = <>{leading && <span className="row-leading">{leading}</span>}<span><strong>{title}</strong>{detail && <small>{detail}</small>}</span></>;
-  return <div className="row">{open ? <button className="row-main" onClick={open}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
+  return <div className="row">{open ? <button className="row-main" onClick={open} onFocus={onFocus}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
 }
 
-export function Dialog({ title, children, close, className = '' }: { title: string; children: ReactNode; close: () => void; className?: string }) {
+export function Dialog({ title, children, close, className = '', initialFocus }: {
+  title: string; children: ReactNode; close: () => void; className?: string; initialFocus?: RefObject<HTMLElement | null>;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const element = dialog.current!;
     const opener = document.activeElement;
     element.showModal();
+    initialFocus?.current?.focus({ preventScroll: true });
     return () => {
       element.close();
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
-  }, []);
+  }, [initialFocus]);
   return <dialog ref={dialog} className={className} aria-label={title} onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === dialog.current) close(); }}>
     <div className="dialog-inner"><header><h2>{title}</h2><IconButton label="Close" onClick={close}><X /></IconButton></header>{children}</div>
   </dialog>;

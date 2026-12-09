@@ -28,13 +28,21 @@ pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
     let row = visible(&app, &grant, kind_name(api::kind(&q.kind)?), &q.id).await?;
     let portal = app.portal(&grant);
     tokio::spawn(async move {
+        let kind = row.item.kind.clone();
+        let id = row.item.id.clone();
+        let catalog_artwork = api::entry_artwork(&row.item.raw, portal.artwork_base());
         let mut connection = portal.try_lock().ok_or_else(Error::busy)?;
         // Existing worker can serve cached metadata even after connection failure.
         let _ = portal.connect(&mut connection, grant.profile).await;
         let (reply, done) = oneshot::channel();
         portal.commands.send(Command::DetailsReply(grant.profile, row, reply)).map_err(|_| Error::portal())?;
         let text = done.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
-        Ok(Json(json!({"details":text})))
+        drop(connection);
+        let account = portal.key.clone();
+        let cached = app.store.run(move |db| db.cached_metadata(&account, &kind, &id))
+            .await.map_err(|_| Error::internal())?;
+        let artwork = cached.and_then(|raw| api::entry_artwork(&raw, portal.artwork_base())).or(catalog_artwork);
+        Ok(Json(json!({"details":text, "artwork":artwork})))
     }).await.map_err(|_| Error::internal())?
 }
 
@@ -95,14 +103,16 @@ pub async fn search(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
     if !(1..=200).contains(&limit) || q.q.len()>512 {return Err(Error::invalid());}
     let rows = app.store.run(move |db| db.search(grant.profile, &q.q, limit, q.offset))
         .await.map_err(|_| Error::internal())?;
-    Ok(Json(json!({"items":rows.into_iter().map(api::entry).collect::<Vec<_>>(),"limit":limit})))
+    let portal = app.portal(&grant);
+    Ok(Json(json!({"items":rows.into_iter().map(|row| api::entry(row, portal.artwork_base())).collect::<Vec<_>>(),"limit":limit})))
 }
 
 pub async fn favorites(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app, &headers)?;
     let rows = app.store.run(move |db| db.personal_items(grant.profile, PersonalView::AllFavorites, 200))
         .await.map_err(|_| Error::internal())?;
-    Ok(Json(json!(rows.into_iter().map(|r| api::entry(r.entry)).collect::<Vec<_>>())))
+    let portal = app.portal(&grant);
+    Ok(Json(json!(rows.into_iter().map(|r| api::entry(r.entry, portal.artwork_base())).collect::<Vec<_>>())))
 }
 
 #[derive(Deserialize)]
@@ -128,7 +138,8 @@ pub async fn portal_favorites(State(app): State<Shared>, headers: HeaderMap) -> 
     let grant=api::auth(&app,&headers)?;
     let rows=app.store.run(move |db| db.personal_items(grant.profile,PersonalView::PortalFavorites,200))
         .await.map_err(|_|Error::internal())?;
-    Ok(Json(json!(rows.into_iter().map(|r|api::entry(r.entry)).collect::<Vec<_>>())))
+    let portal = app.portal(&grant);
+    Ok(Json(json!(rows.into_iter().map(|r| api::entry(r.entry, portal.artwork_base())).collect::<Vec<_>>())))
 }
 
 #[derive(Deserialize)]

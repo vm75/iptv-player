@@ -25,6 +25,22 @@ adb -s TV_IP:DEBUG_PORT shell am start -n org.stalker.tv/.TvActivity
 
 Omit `adb pair` when using the device's direct network debugging mode, and use the serial reported by `adb devices -l` for `-s`. The app also appears as **Stalker TV** in the TV launcher.
 
+## Server-backed browsing and playback
+
+Use the pencil beside **Categories** in Live TV, Movies or TV Series to hide or show categories for the current profile. A filled heart marks a profile or portal favorite. The heart button edits the profile's favorites. Posters and channel logos appear where the portal supplies supported artwork.
+
+Select a sidebar item to open the section and move focus into it. On Home, each shelf shows its titles as soon as it loads. Up and Down move between shelves with available items. Press Left from the first item in a shelf to return to the sidebar. Hold the D-pad center button on a movie or episode in Continue Watching or Watch Next to open **Mark as watched**. Watch Next advances to the next eligible episode.
+
+When a saved connection opens, the server refreshes Live TV, Movies and TV Series categories and their titles in the background. Cached titles stay available while the refresh runs.
+
+Live TV starts a preview and tunes to the focused channel after a short pause. Select a channel to play it fullscreen. Press Back to return to the channel list while the same stream continues in the inset. The inset has no transport controls.
+
+Opening a channel, movie or episode from Home starts playback. Press Back from the player to return to the Home card you opened.
+
+Use Left and Right to move through the player controls. For seekable movies and episodes, press Up to reach the seek bar, Left or Right to seek, and Down to return to the control you came from.
+
+If the portal provides HTTP streams or artwork, enable **Allow unencrypted provider media and artwork** for the connection in **Settings → Portal Management**. The API connection still uses HTTPS.
+
 ## Historical A1 playback fixtures
 
 | Action | Media |

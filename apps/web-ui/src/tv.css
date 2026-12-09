@@ -18,6 +18,8 @@
 .tv .player:has(.native-video) { background: transparent; }
 .tv .player:has(.native-video) > :is(header, footer) { background: var(--bg); }
 .tv :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.tv .button.favorite:not(.is-favorite) { color: var(--muted); }
+.tv .button.is-favorite { color: var(--accent); }
 .tv .rail { scroll-padding-inline: 8px; }
 .tv-status { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); padding: 10px 16px; border-radius: var(--radius); background: #101219e8; text-align: center; white-space: normal; width: max-content; max-width: 90%; }
 .tv-status button { margin-left: 12px; }
@@ -29,6 +31,7 @@
 .tv .shell:has(.live-video.tv-fullscreen) { visibility: hidden; }
 .tv .live-video.tv-fullscreen { visibility: visible; }
 .tv-fullscreen.live-video > div:not(.tv-status) { inset: auto 0 0; padding: 18px 28px; background: linear-gradient(transparent, #000d); }
+.tv-fullscreen.live-video > div.tv-player-options { inset: auto 0 66px; }
 .tv .player.tv-fullscreen .player-content { position: absolute; inset: 0; }
 .tv .player.tv-fullscreen > header { position: absolute; inset: 0 0 auto; height: 76px; z-index: 1; background: linear-gradient(#000d, transparent); }
 .tv .player.tv-fullscreen > footer { position: absolute; inset: auto 0 0; z-index: 1; background: linear-gradient(transparent, #000d); }

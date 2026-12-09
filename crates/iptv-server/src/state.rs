@@ -58,8 +58,7 @@ pub type Shared = Arc<App>;
 
 impl App {
     pub fn new(config: Config) -> Result<Shared, String> {
-        if !config.listen.ip().is_loopback() || config.accounts.len() > 32 ||
-            config.clients.is_empty() || config.clients.len() > 128 {
+        if config.accounts.len() > 32 || config.clients.is_empty() || config.clients.len() > 128 {
             return Err("Invalid server configuration or account/client limits".into());
         }
         let mut accounts = HashMap::new();

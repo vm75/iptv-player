@@ -61,7 +61,9 @@ pub async fn start(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<
         let portal = app.portal(&grant);
         // Do not assume the provider supports simultaneous streams for one device identity.
         let account_slot = portal.playback_slot.clone().try_acquire_owned().map_err(|_|Error::busy())?;
-        let mut connection = portal.try_lock().ok_or_else(Error::busy)?;
+        // Metadata and guide requests can already be running when Play is pressed.
+        let mut connection = tokio::time::timeout(Duration::from_secs(10), portal.lock())
+            .await.map_err(|_| Error::busy())?;
         portal.connect(&mut connection,grant.profile).await.map_err(|_| Error::portal())?;
         let mut title = row.item.title.clone();
         let mut watch_id = row.item.id.clone();
@@ -97,7 +99,7 @@ pub async fn start(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<
         // Accept only after the durable watch session exists. Otherwise core releases the link.
         accept.send(()).map_err(|_|Error::portal())?;
         drop(connection);
-        *slot = Some(Active{id,portal,link,grant:grant.clone(),last:Instant::now(),progress:Progress::default(),_account_slot:account_slot,request_key:key,selection,descriptor:response.clone()});
+        *slot = Some(Active{id,portal,link,grant:grant.clone(),last:Instant::now(),progress:Progress { position: resume, ..Progress::default() },_account_slot:account_slot,request_key:key,selection,descriptor:response.clone()});
         Ok::<_,Error>(response)
     }).await.map_err(|_|Error::internal())??;
     Ok(([(header::CACHE_CONTROL,"no-store")],Json(result)))

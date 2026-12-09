@@ -25,6 +25,7 @@ export interface MediaDescriptor {
   resumeMs?: number;
   userAgent?: string;
   serverLease?: boolean;
+  onDemand?: boolean;
   loop?: boolean;
 }
 

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type SetStateAction } from 'react';
 import { isTv, showTvKeyboard } from './platform';
 
 const selector = 'button:not(:disabled),a[href],summary,input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]';
@@ -21,6 +21,34 @@ function focus(element: HTMLElement, behavior: ScrollBehavior = 'instant') {
   else element.scrollIntoView({ inline: 'nearest', block: 'nearest' });
 }
 
+function moveBetweenHomeShelves(active: HTMLElement, shelf: Element, direction: number, candidates: HTMLElement[]) {
+  const shelves = [...(shelf.parentElement?.querySelectorAll(':scope > .shelf') ?? [])];
+  const origin = active.getBoundingClientRect();
+  const center = origin.left + origin.width / 2;
+  for (let index = shelves.indexOf(shelf) + direction; index >= 0 && index < shelves.length; index += direction) {
+    const rail = shelves[index].querySelector('.rail');
+    if (!rail) continue;
+    const viewport = rail.getBoundingClientRect();
+    let nearest: HTMLElement | undefined;
+    let distance = Infinity;
+    for (const candidate of candidates) {
+      if (!rail.contains(candidate)) continue;
+      const rect = candidate.getBoundingClientRect();
+      // Avoid jumping to off-screen cards in horizontally scrolled shelves.
+      if (rect.right <= viewport.left || rect.left >= viewport.right) continue;
+      const delta = Math.abs(rect.left + rect.width / 2 - center);
+      if (delta < distance) {
+        nearest = candidate;
+        distance = delta;
+      }
+    }
+    if (nearest) {
+      focus(nearest);
+      return;
+    }
+  }
+}
+
 export function useDirectionalFocus() {
   useEffect(() => {
     function navigate(event: KeyboardEvent) {
@@ -28,6 +56,11 @@ export function useDirectionalFocus() {
       if (event.repeat && event.key === 'Enter') { event.preventDefault(); return; }
       const active = document.activeElement;
       const textInput = active instanceof HTMLInputElement && textInputTypes.includes(active.type);
+      if (isTv && event.key === 'Enter' && active instanceof HTMLInputElement && active.type === 'checkbox' && !active.disabled) {
+        event.preventDefault();
+        active.click();
+        return;
+      }
       if (isTv && event.key === 'Enter' && (textInput || active instanceof HTMLTextAreaElement) &&
           !active.readOnly && !active.disabled) {
         event.preventDefault();
@@ -45,6 +78,12 @@ export function useDirectionalFocus() {
         return;
       }
       const [dx, dy] = axis;
+      const homeShelf = isTv ? active.closest('.home > .shelf') : null;
+      if (homeShelf && dy) {
+        event.preventDefault();
+        moveBetweenHomeShelves(active, homeShelf, dy, candidates);
+        return;
+      }
       const rail = isTv && dx ? active.closest('.rail') : null;
       if (rail) {
         const siblings = candidates.filter(candidate => rail.contains(candidate));
@@ -55,6 +94,12 @@ export function useDirectionalFocus() {
           return;
         }
         if (dx > 0) { event.preventDefault(); return; }
+        const homeLink = homeShelf && candidates.find(candidate => candidate.matches('nav [aria-current="page"]'));
+        if (homeLink) {
+          event.preventDefault();
+          focus(homeLink);
+          return;
+        }
       }
       const source = active.getBoundingClientRect();
       const currentZone = active.closest(zone);
@@ -93,6 +138,29 @@ export function useDirectionalFocus() {
   }, []);
 }
 
+export function usePlaybackFocus() {
+  const lastControl = useRef<HTMLButtonElement>(null);
+  return (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (!isTv || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    const { currentTarget: player, key, target } = event;
+    const seek = player.querySelector<HTMLInputElement>('.seek:not(:disabled)');
+    const controls = [...player.querySelectorAll<HTMLButtonElement>('.playback-controls > button:not(:disabled)')];
+    const index = controls.findIndex(button => button === target);
+    if (index >= 0 && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+      event.preventDefault();
+      controls[index + (key === 'ArrowLeft' ? -1 : 1)]?.focus();
+    } else if (index >= 0 && key === 'ArrowUp' && seek) {
+      event.preventDefault();
+      lastControl.current = controls[index];
+      seek.focus();
+    } else if (seek && target === seek && key === 'ArrowDown' && controls.length) {
+      event.preventDefault();
+      const previous = lastControl.current;
+      (previous && controls.includes(previous) ? previous : controls[0]).focus();
+    }
+  };
+}
+
 interface FocusSnapshot {
   id: ReturnType<typeof identity>;
   zone: string | null | undefined;
@@ -125,6 +193,15 @@ export function restoreFocus(snapshot?: FocusSnapshot) {
     node.scrollTo({ left, top, behavior: 'instant' });
   });
   return !!exact;
+}
+
+export function focusSection() {
+  const main = document.querySelector('main');
+  if (!main) return;
+  const candidates = focusables(main);
+  const first = candidates.find(element => element.matches('.card-link, .row-main, .categories .selected'))
+    ?? candidates[0];
+  if (first) focus(first);
 }
 
 export const ViewEntry = createContext(0);

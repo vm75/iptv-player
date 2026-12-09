@@ -8,6 +8,7 @@ export interface Media {
   meta: string;
   category: string;
   seconds?: number;
+  artwork?: string;
   logo?: string;
   catchup?: boolean;
 }
