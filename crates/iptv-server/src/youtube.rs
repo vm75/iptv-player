@@ -673,19 +673,40 @@ mod tests {
         let service = Youtube {
             http: Client::new(), config: None, profiles: Mutex::new(HashMap::new()),
         };
-        let one = service.profile(1).await.unwrap();
-        let two = service.profile(2).await.unwrap();
+        let one = service.profile(1).await.ok().unwrap();
+        let two = service.profile(2).await.ok().unwrap();
         one.account.lock().await.refresh = Some("first".into());
         *one.feed.lock().await = Some((Instant::now(), json!({"items":[1]})));
         one.cache.lock().await.insert("key".into(), (Instant::now(), json!(1)));
         assert!(two.account.lock().await.refresh.is_none());
         assert!(two.feed.lock().await.is_none());
         assert!(two.cache.lock().await.is_empty());
-        assert!(Arc::ptr_eq(&one, &service.profile(1).await.unwrap()));
+        assert!(Arc::ptr_eq(&one, &service.profile(1).await.ok().unwrap()));
         *one.account.lock().await = Account::default();
         two.account.lock().await.refresh = Some("second".into());
         assert!(one.account.lock().await.refresh.is_none());
         assert_eq!(two.account.lock().await.refresh.as_deref(), Some("second"));
+    }
+    #[test]
+    fn stored_credentials_are_distinct_and_legacy_token_is_not_imported() {
+        let dir = std::env::temp_dir().join(format!("iptv-youtube-test-{}", random().ok().unwrap()));
+        fs::create_dir(&dir).unwrap();
+        let config = Settings {
+            id: "client".into(), secret: "secret".into(),
+            key: key_from_hex(&"ab".repeat(32)).unwrap(),
+            path: dir.join("library.youtube-device.enc"),
+        };
+        fs::write(&config.path, b"legacy file must not be imported").unwrap();
+        assert!(read_token(&config, 1).unwrap().is_none());
+        save_token(&config, 1, "one").ok().unwrap();
+        save_token(&config, 2, "two").ok().unwrap();
+        assert_eq!(read_token(&config, 1).unwrap().as_deref(), Some("one"));
+        assert_eq!(read_token(&config, 2).unwrap().as_deref(), Some("two"));
+        fs::remove_file(credential_path(&config, 1)).unwrap();
+        assert!(read_token(&config, 1).unwrap().is_none());
+        assert_eq!(read_token(&config, 2).unwrap().as_deref(), Some("two"));
+        assert!(config.path.exists());
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn local_queue_drops_expired_and_invalid_rows() {
