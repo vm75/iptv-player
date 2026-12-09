@@ -285,12 +285,18 @@ async fn subscription_feed(app: &Shared, headers: &HeaderMap, query: &Browse) ->
         row["snippet"]["resourceId"]["channelId"].as_str().filter(|s| valid_channel(s))).collect::<Vec<_>>().join(",");
     if ids.is_empty() { return Ok(Json(json!({"items":[],"next":subs["nextPageToken"].as_str(),"partial":false}))); }
     let channels = fetch_data(http,&token,"channels",&[("part","contentDetails"),("id",&ids)]).await?;
-    let playlists: Vec<_> = channels["items"].as_array().into_iter().flatten().filter_map(|row|
-        row["contentDetails"]["relatedPlaylists"]["uploads"].as_str()).collect();
-    let token = &token;
-    let pages = stream::iter(playlists.into_iter().map(|playlist| async move {
-        fetch_data(http,token,"playlistItems",&[("part","snippet"),("maxResults","5"),("playlistId",playlist)]).await
-    })).buffer_unordered(4).collect::<Vec<_>>().await;
+    // Own each playlist ID and request context so the buffered futures are
+    // Send without a higher-ranked borrowed-argument closure in the Axum handler.
+    let playlists: Vec<String> = channels["items"].as_array().into_iter().flatten().filter_map(|row|
+        row["contentDetails"]["relatedPlaylists"]["uploads"].as_str().map(str::to_owned)).collect();
+    let http = app.youtube.http.clone();
+    let pages = stream::iter(playlists).map(move |playlist: String| {
+        let http = http.clone();
+        let token = token.clone();
+        async move {
+            fetch_data(&http,&token,"playlistItems",&[("part","snippet"),("maxResults","5"),("playlistId",&playlist)]).await
+        }
+    }).buffer_unordered(4).collect::<Vec<_>>().await;
     let mut partial = false;
     let mut rows = Vec::new();
     for result in pages {
