@@ -71,19 +71,35 @@ pub async fn start(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<
         let episode = if let (Some(season),Some(id)) = (q.season,q.episode) {
             if !api::identifier(&season) || !api::identifier(&id) {return Err(Error::invalid());}
             let movie = media::series_id(&row);
-            // Validate both levels from the provider/cache; never accept arbitrary media commands.
-            let (reply,done) = oneshot::channel();
-            portal.commands.send(Command::SeriesEntries(grant.profile,movie.clone(),None,reply)).map_err(|_|Error::portal())?;
-            let seasons = done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
-            if !seasons.iter().any(|s|s.id==season) {return Err(Error::missing());}
-            let (reply,done) = oneshot::channel();
-            portal.commands.send(Command::SeriesEntries(grant.profile,movie.clone(),Some(season.clone()),reply)).map_err(|_|Error::portal())?;
-            let entries = done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
-            let e = entries.into_iter().find(|e|e.id==id).ok_or_else(Error::missing)?;
+            // A selected episode is usually already in the indexed hierarchy.
+            // Keep the provider lookup as a fallback for missing cached nodes.
+            let (account, cached_movie, cached_season, cached_id) =
+                (portal.key.clone(), movie.clone(), season.clone(), id.clone());
+            let cached = app.store.run(move |db| {
+                if !db.cached_series_nodes(&account, &cached_movie, None)?
+                    .is_some_and(|nodes| nodes.iter().any(|node| node.id == cached_season)) {
+                    return Ok::<_, rusqlite::Error>(None);
+                }
+                Ok(db.cached_series_nodes(&account, &cached_movie, Some(&cached_season))?
+                    .and_then(|nodes| nodes.into_iter().find(|node| node.id == cached_id)))
+            }).await.map_err(|_| Error::internal())?;
+            let (episode_title, number) = if let Some(node) = cached {
+                (node.title, node.number)
+            } else {
+                let (reply,done) = oneshot::channel();
+                portal.commands.send(Command::SeriesEntries(grant.profile,movie.clone(),None,reply)).map_err(|_|Error::portal())?;
+                let seasons = done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
+                if !seasons.iter().any(|s|s.id==season) {return Err(Error::missing());}
+                let (reply,done) = oneshot::channel();
+                portal.commands.send(Command::SeriesEntries(grant.profile,movie.clone(),Some(season.clone()),reply)).map_err(|_|Error::portal())?;
+                let entries = done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
+                let e = entries.into_iter().find(|e|e.id==id).ok_or_else(Error::missing)?;
+                (e.title, e.number)
+            };
             watch_id = json!([movie,season,id]).to_string();
             watch_kind = "episode".into();
-            title = e.title;
-            Some(Episode {movie,season,id,number:e.number})
+            title = episode_title;
+            Some(Episode {movie,season,id,number})
         } else {None};
         let (reply,done) = oneshot::channel();
         portal.commands.send(Command::Play(grant.profile,Selection{entry:row,episode},reply)).map_err(|_| Error::portal())?;
