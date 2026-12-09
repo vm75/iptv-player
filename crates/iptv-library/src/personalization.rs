@@ -27,6 +27,37 @@ impl Library {
         let mut s=self.db.prepare("SELECT id,name FROM profiles WHERE account=?1 ORDER BY name COLLATE NOCASE,id")?;
         let rows=s.query_map([account],|r|Ok(Named{id:r.get(0)?,name:r.get(1)?}))?;rows.collect()
     }
+    /// The configured default profile and profiles created by this exact connection.
+    pub fn connection_profiles(&self, account: &str, client: &str, base: i64) -> Result<Vec<Named>> {
+        let mut stmt = self.db.prepare("SELECT p.id,p.name FROM profiles p WHERE p.account=?1 AND
+            (p.id=?3 OR EXISTS(SELECT 1 FROM client_profiles c WHERE c.client=?2 AND c.base_profile=?3 AND c.profile=p.id))
+            ORDER BY (p.id=?3) DESC,p.name COLLATE NOCASE,p.id")?;
+        let rows = stmt.query_map(params![account,client,base], |r| Ok(Named { id:r.get(0)?, name:r.get(1)? }))?;
+        rows.collect()
+    }
+    pub fn create_connection_profile(&mut self, account: &str, client: &str, base: i64, name: &str) -> Result<Option<Named>> {
+        let name = name.trim();
+        if name.is_empty() || name.len()>128 { return Ok(None); }
+        let tx = self.db.transaction()?;
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM profiles WHERE account=?1 AND id=?2)",params![account,base],|r|r.get::<_,bool>(0))? {
+            return Ok(None);
+        }
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM client_profiles WHERE client=?1 AND base_profile=?2",params![client,base],|r|r.get(0))?;
+        if count >= 31 || tx.execute("INSERT OR IGNORE INTO profiles(account,name) VALUES(?1,?2)",params![account,name])? != 1 {
+            return Ok(None);
+        }
+        let id = tx.last_insert_rowid();
+        tx.execute("INSERT INTO client_profiles(client,base_profile,profile) VALUES(?1,?2,?3)",params![client,base,id])?;
+        tx.commit()?;
+        Ok(Some(Named{id,name:name.to_owned()}))
+    }
+    pub fn rename_connection_profile(&self, account: &str, client: &str, base: i64, id: i64, name: &str) -> Result<bool> {
+        let name = name.trim();
+        if name.is_empty() || name.len()>128 { return Ok(false); }
+        Ok(self.db.execute("UPDATE OR IGNORE profiles SET name=?5 WHERE account=?1 AND id=?4 AND
+            EXISTS(SELECT 1 FROM client_profiles WHERE client=?2 AND base_profile=?3 AND profile=?4)",
+            params![account,client,base,id,name])? == 1)
+    }
     pub fn rename_profile(&self,account:&str,id:i64,name:&str)->Result<()> {
         if name.trim().is_empty(){return Err(rusqlite::Error::InvalidQuery);}
         if self.db.execute("UPDATE profiles SET name=?3 WHERE account=?1 AND id=?2",params![account,id,name.trim()])?!=1{return Err(rusqlite::Error::InvalidQuery);}Ok(())
@@ -150,6 +181,7 @@ impl Library {
     }
     pub fn personal_items(&self,profile:i64,view:PersonalView,limit:u32)->Result<Vec<PersonalItem>>{
         let portal_favorites = portal_favorite_sql();
+        let favorite_join = self.favorite_join("?1", "m.account", "m.kind", "m.id");
         // A visible parent series gives its episodes visibility. Match both catalog ID
         // and portal movie_id because some Stalker portals use different identifiers.
         let favorite_visibility = if matches!(view, PersonalView::PortalFavorites | PersonalView::AllFavorites) {
@@ -197,7 +229,7 @@ impl Library {
             {episode_rows})
           SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0),m.series,m.season,m.episode,m.number,COALESCE(r.last,w.last_played,0),{portal_favorites}
           FROM items m LEFT JOIN watch w ON w.profile=?1 AND w.kind=m.kind AND w.id=m.id
-          LEFT JOIN favorites f ON f.profile=?1 AND f.kind=m.kind AND f.id=m.id
+          {favorite_join}
           LEFT JOIN recent r ON r.kind=m.kind AND r.media_id=m.id").replace("COALESCE(w.watched,0)",&series_watched_sql("?1"));
         let continue_condition=format!("NOT ({})",series_watched_sql("?1"));
         let all_favorites = format!("(f.id IS NOT NULL OR {portal_favorites})");
