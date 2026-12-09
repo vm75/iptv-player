@@ -23,6 +23,14 @@ export class BrowserServer implements ServerBridge {
     for (const listener of this.listeners) listener(event);
   }
 
+  async openExternal(_grantId: string, url: string) {
+    const target = new URL(url);
+    const watch = target.origin === 'https://www.youtube.com' && target.pathname === '/watch' && /^[a-zA-Z0-9_-]{11}$/.test(target.searchParams.get('v') ?? '') && [...target.searchParams.keys()].length === 1;
+    const authorize = target.origin === location.origin && target.pathname === '/api/v1/youtube/authorize' && /^[a-zA-Z0-9_-]{43}$/.test(target.searchParams.get('state') ?? '') && [...target.searchParams.keys()].length === 1;
+    if ((!watch && !authorize) || target.username || target.password || target.hash) throw new Error('Invalid external destination');
+    // Same-tab navigation is not subject to asynchronous popup blocking.
+    window.location.assign(target.href);
+  }
   async list(): Promise<SavedGrant[]> {
     return this.grants().map(({ token: _token, ...grant }) => grant);
   }

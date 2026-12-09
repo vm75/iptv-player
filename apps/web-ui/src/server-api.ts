@@ -18,6 +18,12 @@ export type Lease = { id: number; url: string; user_agent?: string; resume: numb
 export type Checkpoint = { position: number; duration: number; played: number; finished: boolean };
 export type ServerEvent = { topic: string; account?: string; profile?: number; revision?: number };
 export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null };
+export type YouTubeStatus = { configured: boolean; connected: boolean; playback: 'official_handoff'; tv_code: false; automatic_skip: false };
+export type YouTubeChannel = { id: string; title: string; artwork?: string | null };
+export type YouTubeVideo = { id: string; title: string; channel: string; published: string; artwork?: string | null };
+export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean };
+export type YouTubePreferences = { categories: string[] };
+export type YouTubeSegment = { segment: [number, number]; category: string; actionType: 'skip' };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 export interface Transport {
   artwork?: (path: string, signal: AbortSignal) => Promise<Blob>;
@@ -85,6 +91,16 @@ export class ServerApi {
     return data as T;
   }
 
+  youtubeStatus() { return this.call<YouTubeStatus>('GET', endpoint('youtube/status')); }
+  youtubeConnect() { return this.call<{ url: string; expires_seconds: number }>('POST', endpoint('youtube/connect'), {}); }
+  youtubeDisconnect() { return this.call<{ connected: false; revoked: boolean }>('DELETE', endpoint('youtube/connect')); }
+  youtubeSubscriptions(page?: string) { return this.call<YouTubePage<YouTubeChannel>>('GET', endpoint('youtube/subscriptions', page ? { page } : undefined)); }
+  youtubeVideos(channel?: string, q?: string, page?: string) {
+    return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/videos', { ...(channel ? { channel } : {}), ...(q ? { q } : {}), ...(page ? { page } : {}) }));
+  }
+  youtubePreferences() { return this.call<YouTubePreferences>('GET', endpoint('youtube/preferences')); }
+  setYouTubePreferences(categories: string[]) { return this.call<YouTubePreferences>('PUT', endpoint('youtube/preferences'), { categories }); }
+  youtubeSegments(id: string) { return this.call<{ segments: YouTubeSegment[]; automatic_skip: false }>('GET', endpoint('youtube/segments/' + encodeURIComponent(id))); }
   health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }
   portals() { return this.call<Portal[]>('GET', endpoint('portals')); }
   profiles() { return this.call<ServerProfile[]>('GET', endpoint('profiles')); }

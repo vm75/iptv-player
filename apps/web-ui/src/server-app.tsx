@@ -9,6 +9,7 @@ import { isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
 import { Artwork, ArtworkLoader, Button, Card, Dialog, Empty, Favorite, Filter, Heading, IconButton, Row, Shelf, Tabs, Thumbnail } from './ui';
 import { clock, type Media } from './catalog';
+import { ServerYouTube, YouTubeSettings } from './server-youtube';
 
 type Page = 'Home' | 'Live TV' | 'Movies' | 'TV Series' | 'Search' | 'Favorites' | 'Watch History' | 'Settings' | 'YouTube' | 'Downloads' | 'Details' | 'Player';
 let nextEntry = 10000;
@@ -281,12 +282,13 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     <Status result={info} retry={() => { setIdentityRevision(value => value + 1); retry(); }} /><Button onClick={chooseGrant}>Choose another connection</Button>{profileId !== undefined && <Button onClick={() => chooseProfile()}>Use default profile</Button>}</>;
   else switch (route.page) {
     case 'Home': content = <ServerHome {...action} />; break;
+    case 'YouTube': content = <ServerYouTube api={api} grant={grant} bridge={bridge} settings={() => go({ page: 'Settings', settingsTab: 'YouTube' })} />; break;
     case 'Live TV': case 'Movies': case 'TV Series': content = <ServerBrowse key={route.page} {...action} kind={kinds[route.page]} selected={route.item} />; break;
     case 'Details': content = route.item && <ServerDetails key={itemKey(route.item.kind, route.item.id)} {...action} item={route.item} />; break;
     case 'Player': content = route.item && route.selection && <ServerVideo key={JSON.stringify(route.selection)} playback={playback} selection={route.selection} title={route.item.title} episode={route.episode} back={back}
       backToHome={stack.current.at(-1)?.route.page === 'Home'} />; break;
     case 'Search': case 'Favorites': case 'Watch History': content = <ServerList key={route.page} {...action} page={route.page} />; break;
-    case 'Settings': content = info.value && <ServerSettings api={api} portal={info.value.portal.label} profile={info.value.profile} profiles={info.value.profiles} portalId={info.value.portal.id}
+    case 'Settings': content = info.value && <ServerSettings api={api} bridge={bridge} grant={grant} portal={info.value.portal.label} profile={info.value.profile} profiles={info.value.profiles} portalId={info.value.portal.id}
       choose={chooseGrant} browser={browserPlayback} allowHttpMedia={!!grant.allowHttpMedia} setMediaPolicy={setMediaPolicy}
       switchProfile={switchProfile} refreshProfiles={refreshProfiles} initialTab={route.settingsTab} />; break;
     default: content = <><Heading title={route.page} /><Empty>Not available in A3.</Empty></>;
@@ -624,8 +626,8 @@ function ProfileManagement({ api, profile, profiles, switchProfile, refreshProfi
   </>;
 }
 
-function ServerSettings({ api, portal, portalId, profile, profiles, choose, allowHttpMedia, setMediaPolicy, switchProfile, refreshProfiles, initialTab, browser }: {
-  api: ServerApi; portal: string; portalId: string; profile: ServerProfile; profiles: ServerProfile[]; choose: () => void;
+function ServerSettings({ api, bridge, grant, portal, portalId, profile, profiles, choose, allowHttpMedia, setMediaPolicy, switchProfile, refreshProfiles, initialTab, browser }: {
+  api: ServerApi; bridge: ServerBridge; grant: SavedGrant; portal: string; portalId: string; profile: ServerProfile; profiles: ServerProfile[]; choose: () => void;
   switchProfile: (id: number) => void; refreshProfiles: () => void; initialTab?: string;
   allowHttpMedia: boolean; browser: boolean; setMediaPolicy: (allow: boolean) => Promise<void>;
 }) {
@@ -640,7 +642,7 @@ function ServerSettings({ api, portal, portalId, profile, profiles, choose, allo
           if (busy) return;
           setBusy(true);
           void setMediaPolicy(!allowHttpMedia).then(() => setStatus('Media setting saved'), e => setStatus(errorText(e))).finally(() => setBusy(false));
-        }} /> Allow unencrypted provider media and artwork</label></p>}</>}<p role="status">{status}</p></> : <Empty>Not available in A3.</Empty>}</section>
+        }} /> Allow unencrypted provider media and artwork</label></p>}</>}<p role="status">{status}</p></> : tab === 'YouTube' ? <YouTubeSettings api={api} bridge={bridge} grant={grant} /> : <Empty>Not available in A3.</Empty>}</section>
   </div></>;
 }
 

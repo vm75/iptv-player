@@ -35,7 +35,7 @@ export function Meter({ value }: { value: number }) {
 export function Artwork({ item, progress, badge }: { item: Media; progress?: number; badge?: boolean }) {
   return <div className="artwork" style={{ '--art': item.color } as CSSProperties}>
     <Thumbnail src={item.artwork} />
-    {badge && item.kind === 'YouTube' && <><span className="brand-badge"><Play size={12} fill="currentColor" /> YouTube</span><span className="duration">{clock(item.seconds ?? 0)}</span></>}
+    {badge && item.kind === 'YouTube' && <><span className="brand-badge"><Play size={12} fill="currentColor" /> YouTube</span>{item.seconds !== undefined && <span className="duration">{clock(item.seconds)}</span>}</>}
     {progress !== undefined && <Meter value={progress} />}
   </div>;
 }

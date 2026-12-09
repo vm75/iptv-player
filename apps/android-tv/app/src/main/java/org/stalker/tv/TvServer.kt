@@ -1,6 +1,8 @@
 package org.stalker.tv
 
 import android.content.Context
+import android.content.Intent
+import android.content.ActivityNotFoundException
 import android.os.Handler
 import android.os.Looper
 import android.net.Uri
@@ -30,7 +32,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** Authenticated API transport for the bundled, origin-checked UI only. */
-internal class TvServer(context: Context) {
+internal class TvServer(private val context: Context) {
     private val prefs = context.getSharedPreferences("server-grants-v1", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
@@ -140,6 +142,28 @@ internal class TvServer(context: Context) {
         (if (cachedRead) cachedReads else if (metadataRead) metadataReads else executor).execute {
             try {
                 val value: Any = when (command.getString("type")) {
+                    "openExternal" -> {
+                        val grant = scopedGrant(command)
+                        val target = requireNotNull(command.getString("url").toHttpUrlOrNull())
+                        val base = requireNotNull(grant.getString("url").toHttpUrlOrNull())
+                        require(target.isHttps && target.username.isEmpty() && target.password.isEmpty() && target.fragment == null)
+                        val watch = target.host == "www.youtube.com" && target.port == 443 &&
+                            target.encodedPath == "/watch" && target.querySize == 1 &&
+                            target.queryParameter("v")?.matches(Regex("[a-zA-Z0-9_-]{11}")) == true
+                        val authorize = target.host == base.host && target.port == base.port &&
+                            target.encodedPath == "/api/v1/youtube/authorize" && target.querySize == 1 &&
+                            target.queryParameter("state")?.matches(Regex("[a-zA-Z0-9_-]{43}")) == true
+                        require(watch || authorize)
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target.toString())).addCategory(Intent.CATEGORY_BROWSABLE)
+                        if (watch) {
+                            try {
+                                context.startActivity(Intent(intent).setPackage("com.google.android.youtube.tv"))
+                            } catch (_: ActivityNotFoundException) {
+                                context.startActivity(intent)
+                            }
+                        } else context.startActivity(intent)
+                        JSONObject()
+                    }
                     "list" -> publicGrants(grants())
                     "save" -> {
                         val label = command.getString("label").trim()
