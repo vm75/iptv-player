@@ -271,11 +271,13 @@ struct CatalogQuery {
     offset: u32,
 }
 
-pub(crate) fn browse_sort(value: Option<&str>) -> Result<BrowseSort> {
+pub(crate) fn browse_sort(value: Option<&str>, kind: Option<&str>) -> Result<BrowseSort> {
     match value {
         None | Some("name") => Ok(BrowseSort::Name),
         Some("name_desc") => Ok(BrowseSort::NameDescending),
-        Some("updated") => Ok(BrowseSort::Updated),
+        Some("updated") if kind != Some("live") => Ok(BrowseSort::Updated),
+        Some("channel_number") if kind == Some("live") => Ok(BrowseSort::ChannelNumber),
+        Some("channel_number_desc") if kind == Some("live") => Ok(BrowseSort::ChannelNumberDescending),
         _ => Err(Error::invalid()),
     }
 }
@@ -289,7 +291,7 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
         return Err(Error::invalid());
     }
     diagnostics::log(format_args!("catalog read kind={kind} category_selected={} filtered={} limit={limit} offset={}", query.category.is_some(), !query.q.is_empty(), query.offset));
-    let sort = browse_sort(query.sort.as_deref())?;
+    let sort = browse_sort(query.sort.as_deref(),Some(kind))?;
     let pin = query.pin_favorites.unwrap_or(true);
     diagnostics::log(format_args!("catalog order sort={sort:?} pin_favorites={pin}"));
     let rows = app.reads.run(move |db| db.server_catalog(grant.profile, kind, query.category.as_deref(),
