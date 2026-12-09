@@ -4,7 +4,7 @@ use axum::{
     middleware::{self, Next},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use iptv_core::{kind_name, Command};
@@ -20,7 +20,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/capabilities", get(capabilities))
         .route("/api/v1/portals", get(portals))
         .route("/api/v1/portals/{id}/connection", get(connection).post(connect))
-        .route("/api/v1/profiles", get(profiles))
+        .route("/api/v1/profiles", get(profiles).post(create_profile))
+        .route("/api/v1/profiles/{id}", put(rename_profile))
         .route("/api/v1/categories", get(categories).put(category_visibility))
         .route("/api/v1/catalog", get(catalog))
         .route("/api/v1/catalog/refresh", post(refresh))
@@ -73,17 +74,33 @@ impl Error {
     pub(crate) fn missing() -> Self { Self(StatusCode::NOT_FOUND, "not_found", "Item not found in this profile", false) }
 }
 
-pub(crate) fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
+pub(crate) async fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
     let all_values = headers.get_all(header::AUTHORIZATION);
     let mut values = all_values.iter();
     let token = values.next().and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer ")).ok_or_else(Error::unauthorized)?;
     if values.next().is_some() { return Err(Error::unauthorized()); }
-    app.authenticate(token).ok_or_else(Error::unauthorized)
+    let mut grant = app.authenticate(token).ok_or_else(Error::unauthorized)?;
+    let all = headers.get_all("x-profile-id");
+    let mut selected = all.iter();
+    if let Some(value) = selected.next() {
+        let id = value.to_str().ok().and_then(|v| v.parse::<i64>().ok())
+            .filter(|id| *id > 0).ok_or_else(Error::invalid)?;
+        if selected.next().is_some() { return Err(Error::invalid()); }
+        if id != grant.base_profile {
+            let (account, client, base) = (app.portal(&grant).key.clone(), grant.client.clone(), grant.base_profile);
+            let profile = app.store.run(move |db| db.connection_profiles(&account, &client, base))
+                .await.map_err(|_| Error::internal())?.into_iter().find(|p| p.id == id)
+                .ok_or_else(Error::forbidden)?;
+            grant.profile = profile.id;
+            grant.profile_name = profile.name;
+        }
+    }
+    Ok(grant)
 }
 
-fn scoped(app: &Shared, headers: &HeaderMap, id: &str) -> Result<Grant> {
-    let grant = auth(app, headers)?;
+async fn scoped(app: &Shared, headers: &HeaderMap, id: &str) -> Result<Grant> {
+    let grant = auth(app, headers).await?;
     if grant.account != id { return Err(Error::forbidden()); }
     Ok(grant)
 }
@@ -121,32 +138,67 @@ async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
 }
 
 async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
-    auth(&app, &headers)?;
+    auth(&app, &headers).await?;
     Ok(Json(json!({"api": 1, "cached_catalog": true, "catalog_refresh": true,
         "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true})))
 }
 
 async fn portals(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     let portal = app.portal(&grant);
     Ok(Json(json!([{"id": grant.account, "label": portal.label}])))
 }
 
+fn profile_json(grant: &Grant, profile: iptv_library::Named) -> Value {
+    json!({"id":profile.id,"name":profile.name,"account":grant.account,"client":grant.client,
+        "default":profile.id==grant.base_profile})
+}
+
 async fn profiles(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
-    Ok(Json(json!([{"id": grant.profile, "name": grant.profile_name,
-        "account": grant.account, "client": grant.client}])))
+    let grant = auth(&app, &headers).await?;
+    let (account, client, base) = (app.portal(&grant).key.clone(), grant.client.clone(), grant.base_profile);
+    let rows = app.store.run(move |db| db.connection_profiles(&account, &client, base))
+        .await.map_err(|_| Error::internal())?;
+    Ok(Json(json!(rows.into_iter().map(|p| profile_json(&grant, p)).collect::<Vec<_>>())))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileName { name: String }
+
+async fn create_profile(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<ProfileName>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    if input.name.trim().is_empty() || input.name.len()>128 || input.name.chars().any(char::is_control) {
+        return Err(Error::invalid());
+    }
+    let (account, client, base) = (app.portal(&grant).key.clone(), grant.client.clone(), grant.base_profile);
+    let profile = app.store.run(move |db| db.create_connection_profile(&account, &client, base, &input.name))
+        .await.map_err(|_| Error::internal())?
+        .ok_or_else(|| Error(StatusCode::CONFLICT, "profile_unavailable", "Profile name unavailable or limit reached", false))?;
+    Ok(Json(profile_json(&grant, profile)))
+}
+
+async fn rename_profile(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<ProfileName>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    if id <= 0 || input.name.trim().is_empty() || input.name.len()>128 || input.name.chars().any(char::is_control) {
+        return Err(Error::invalid());
+    }
+    let (account, client, base) = (app.portal(&grant).key.clone(), grant.client.clone(), grant.base_profile);
+    let updated = app.store.run(move |db| db.rename_connection_profile(&account, &client, base, id, &input.name))
+        .await.map_err(|_| Error::internal())?;
+    if !updated { return Err(Error(StatusCode::CONFLICT, "profile_unavailable", "Profile cannot be renamed or name unavailable", false)); }
+    Ok(Json(json!({"updated":true})))
 }
 
 async fn connection(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
-    let grant = scoped(&app, &headers, &id)?;
+    let grant = scoped(&app, &headers, &id).await?;
     let portal = app.portal(&grant);
     let connected = portal.try_lock().map(|state| state.connected);
     Ok(Json(json!({"connected": connected, "busy": connected.is_none()})))
 }
 
 async fn connect(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
-    let grant = scoped(&app, &headers, &id)?;
+    let grant = scoped(&app, &headers, &id).await?;
     let portal = app.portal(&grant);
     // Own the operation independently of the HTTP response; a disconnect
     // cannot leave an unconsumed Connect event for the next request.
@@ -163,7 +215,7 @@ async fn connect(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<S
 struct CategoryQuery { kind: String }
 
 async fn categories(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<CategoryQuery>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
     let rows = app.store.run(move |db| db.cached_categories(grant.profile, kind))
         .await.map_err(|_| Error::internal())?;
@@ -176,7 +228,7 @@ async fn categories(State(app): State<Shared>, headers: HeaderMap, Query(query):
 struct CategoryVisibility { kind: String, id: String, hidden: bool }
 
 async fn category_visibility(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<CategoryVisibility>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&input.kind)?);
     if input.id == "*" || !identifier(&input.id) { return Err(Error::invalid()); }
     let events = app.events.clone();
@@ -204,7 +256,7 @@ struct CatalogQuery {
 }
 
 async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<CatalogQuery>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
     let limit = query.limit.unwrap_or(50);
     if !(1..=200).contains(&limit) || query.q.len() > 512 ||
@@ -222,7 +274,7 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
 struct Refresh { kind: String, category: Option<String> }
 
 async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Refresh>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     let kind = kind(&input.kind)?;
     if input.category.as_ref().is_some_and(|c| c == "*" || !identifier(c)) {
         return Err(Error::invalid());
@@ -268,7 +320,7 @@ async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind,
 }
 
 async fn sync(State(app): State<Shared>, headers: HeaderMap) -> Result<impl IntoResponse> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     start_catalog_sync(app, grant);
     Ok((StatusCode::ACCEPTED, Json(json!({"scheduled":true}))))
 }
@@ -331,7 +383,7 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
 struct WatchQuery { kind: String, id: String }
 
 async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<WatchQuery>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
     if !identifier(&query.id) { return Err(Error::invalid()); }
     let row = app.store.run(move |db| db.entry(grant.profile, kind, &query.id))
@@ -347,7 +399,7 @@ enum Mark {
 }
 
 async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Mark>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     let (id, episode, watched) = match input {
         Mark::Movie { id, watched } => (id, None, watched),
         Mark::Episode { id, season, episode, watched } if identifier(&season) && identifier(&episode) => {
@@ -380,7 +432,7 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
 struct HistoryQuery { view: Option<String> }
 
 async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<HistoryQuery>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     let view = match query.view.as_deref() {
         None | Some("recent") => PersonalView::Recent,
         Some("live") => PersonalView::LiveHistory,
@@ -414,7 +466,7 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
 }
 
 async fn events(State(app): State<Shared>, headers: HeaderMap, ws: WebSocketUpgrade) -> Result<Response> {
-    let grant = auth(&app, &headers)?;
+    let grant = auth(&app, &headers).await?;
     // Only authenticated native connections for this milestone. Browser
     // origin/session integration is an A3 concern; no token in a query string.
     if headers.contains_key(header::ORIGIN) { return Err(Error::forbidden()); }
