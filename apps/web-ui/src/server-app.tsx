@@ -115,7 +115,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy }: {
   const [identityRevision, setIdentityRevision] = useState(0);
   const [online, setOnline] = useState<boolean | null>(null);
   const [notice, setNotice] = useState('');
-  const retry = useCallback(() => setRevision(value => value + 1), []);
+  const retry = useCallback(() => { api.invalidate(); setRevision(value => value + 1); }, [api]);
   const stack = useRef<{ route: Route; entry: number; focus: ReturnType<typeof captureFocus> }[]>([]);
   const restore = useRef<ReturnType<typeof captureFocus> | undefined>(undefined);
   const enteringSection = useRef(false);
@@ -147,7 +147,8 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy }: {
       }
       setOnline(true);
       if (timer !== undefined) window.clearTimeout(timer);
-      timer = window.setTimeout(retry, 250);
+      api.invalidate(event.topic);
+      timer = window.setTimeout(() => setRevision(value => value + 1), 250);
     };
     const unsubscribe = bridge.subscribe(listener);
     void bridge.connectEvents(grant.id).catch(() => setOnline(false));
