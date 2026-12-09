@@ -273,6 +273,7 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
                 }
                 let mut categories = Vec::new();
                 for kind in [Kind::Live, Kind::Movie, Kind::Series] {
+                    let _guard = portal.lock().await;
                     if let Ok(rows) = refresh_categories(&app, &portal, &grant, kind).await {
                         categories.push((kind, rows));
                     }
@@ -280,9 +281,17 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
                 // Use the account's existing worker, issuing one request at a time so
                 // a foreground playback request can enter the queue between categories.
                 for (kind, rows) in categories {
-                    for (index, category) in rows.into_iter().enumerate() {
-                        let _ = refresh_items(&app, &portal, &grant, kind, category.id,
-                                              kind == Kind::Live && index == 0, false).await;
+                    let mut refresh_live = kind == Kind::Live;
+                    for category in rows {
+                        let (account, id) = (portal.key.clone(), category.id.clone());
+                        if app.store.run(move |db| db.category_fresh(&account, kind_name(kind), &id))
+                            .await.unwrap_or(false) { continue; }
+                        // Yield the account lock between categories so playback and
+                        // foreground requests can acquire it before more background work.
+                        let _guard = portal.lock().await;
+                        if refresh_items(&app, &portal, &grant, kind, category.id, refresh_live, false).await.is_ok() {
+                            refresh_live = false;
+                        }
                     }
                     let (events, account) = (app.events.clone(), grant.account.clone());
                     let _ = app.store.run(move |_| {
