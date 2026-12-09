@@ -43,3 +43,7 @@ The `portal_favorites` cache tracks live channel IDs and VOD title IDs in separa
 ## Saved desktop portal settings
 
 GTK stores the active portal in `portal.json` beside `library.sqlite`. See [GTK setup](DESKTOP.md#build-and-run) for credential storage and the desktop data directory.
+
+## Schema v8 — server connection profiles
+
+`client_profiles` associates additional profiles with a configured client and its default profile. Watch rows, history, exclusions and preferences retain their profile keys. `server_favorites` is keyed by portal account, media kind and ID. The migration copies the union of existing local favorites into this server list without deleting legacy rows; legacy clients retain profile-local favorites. Server writes update the shared list only.
