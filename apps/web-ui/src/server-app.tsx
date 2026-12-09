@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, Captions, ChevronDown, ChevronLeft, Film, Heart, House, Clock, Maximize, Minimize, Pause, Pencil, Play, RotateCcw, RotateCw, Search, Settings, Tv, Volume2, VolumeX, Users } from 'lucide-react';
 import { NativeServerBridge, type SavedGrant } from './server-bridge';
-import { ServerApi, itemKey, type ServerCategory, type ServerItem, type ServerKind, type Selection, type HistoryRow, type ServerEvent } from './server-api';
+import { ServerApi, itemKey, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type HistoryRow, type ServerEvent } from './server-api';
 import { ServerPlayback } from './server-playback';
 import { captureFocus, focusSection, restoreFocus, useBackLayer, useDirectionalFocus, usePlaybackFocus, useViewState, ViewEntry } from './navigation';
 import { useNativePlayback } from './platform';
@@ -10,7 +10,7 @@ import { clock, type Media } from './catalog';
 
 type Page = 'Home' | 'Live TV' | 'Movies' | 'TV Series' | 'Search' | 'Favorites' | 'Watch History' | 'Settings' | 'YouTube' | 'Downloads' | 'Details' | 'Player';
 let nextEntry = 10000;
-type Route = { page: Page; item?: ServerItem; selection?: Selection; episode?: string };
+type Route = { page: Page; item?: ServerItem; selection?: Selection; episode?: string; settingsTab?: string };
 const kinds: Record<string, ServerKind> = { 'Live TV': 'live', Movies: 'movie', 'TV Series': 'series' };
 const names: Record<ServerItem['kind'], Media['kind']> = { live: 'Live TV', movie: 'Movies', series: 'TV Series', episode: 'TV Series' };
 const artwork = (grantId: string, url?: string | null) =>
@@ -83,10 +83,10 @@ export function ServerApp({ bridge }: { bridge: NativeServerBridge }) {
     finally { setLoading(false); }
   }
   useEffect(() => { if (!selected && !loading) restoreFocus(); }, [selected, loading]);
-  if (selected) return <Connected key={selected.id} bridge={bridge} grant={selected} chooseGrant={() => choose('')}
+  if (selected) return <ProfileConnection key={selected.id} bridge={bridge} grant={selected} chooseGrant={() => choose('')}
     setMediaPolicy={async value => setGrants(await bridge.setMediaPolicy(selected.id, value))} />;
   return <div className="list-page" style={{ padding: '40px', maxWidth: '960px', margin: 'auto' }}>
-    <Heading title="Connect to IPTV server" subtitle="Select an administrator-provisioned portal/profile grant." />
+    <Heading title="Connect to IPTV server" subtitle="Select an administrator-provisioned portal connection." />
     {loading && <p role="status">Loading…</p>}{error && <p role="alert">{error}</p>}
     {grants.map(grant => <Row key={grant.id} title={grant.label} detail={grant.url} open={() => choose(grant.id)}
       trailing={<Button disabled={loading} onClick={() => {
@@ -104,10 +104,29 @@ export function ServerApp({ bridge }: { bridge: NativeServerBridge }) {
   </div>;
 }
 
-function Connected({ bridge, grant, chooseGrant, setMediaPolicy }: {
+type ConnectionProps = {
   bridge: NativeServerBridge; grant: SavedGrant; chooseGrant: () => void; setMediaPolicy: (allow: boolean) => Promise<void>;
+};
+
+function ProfileConnection(props: ConnectionProps) {
+  const storageKey = 'stalker-profile:' + props.grant.id;
+  const [profileId, setProfileId] = useState<number | undefined>(() => {
+    const id = Number(localStorage.getItem(storageKey));
+    return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+  });
+  const chooseProfile = (id?: number) => {
+    if (id === undefined) localStorage.removeItem(storageKey);
+    else localStorage.setItem(storageKey, String(id));
+    setProfileId(id);
+  };
+  // No route state, cached data or pending UI updates are reused across profiles.
+  return <Connected key={profileId ?? 'default'} {...props} profileId={profileId} chooseProfile={chooseProfile} />;
+}
+
+function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, chooseProfile }: ConnectionProps & {
+  profileId?: number; chooseProfile: (id?: number) => void;
 }) {
-  const api = useMemo(() => new ServerApi(bridge.transport(grant.id)), [bridge, grant.id]);
+  const api = useMemo(() => new ServerApi(bridge.transport(grant.id, profileId)), [bridge, grant.id, profileId]);
   const playback = useMemo(() => new ServerPlayback(api, grant.allowHttpMedia), [api, grant.allowHttpMedia]);
   const [route, setRoute] = useState<Route>({ page: 'Home' });
   const [entry, setEntry] = useState(() => ++nextEntry);
@@ -120,14 +139,30 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy }: {
   const restore = useRef<ReturnType<typeof captureFocus> | undefined>(undefined);
   const enteringSection = useRef(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [pendingProfile, setPendingProfile] = useState<number>();
   const profileButton = useRef<HTMLButtonElement>(null);
   const info = useLoad('identity', identityRevision, async () => {
     const health = await api.health();
     if (health.api !== 1 || health.status !== 'ready') throw new Error('Unsupported or unavailable server');
     const [portals, profiles] = await Promise.all([api.portals(), api.profiles()]);
-    if (portals.length !== 1 || profiles.length !== 1 || portals[0].id !== profiles[0].account) throw new Error('Invalid server grant scope');
-    return { portal: portals[0], profile: profiles[0] };
+    const profile = profileId === undefined ? profiles.find(p => p.default) ?? profiles[0] : profiles.find(p => p.id === profileId);
+    if (portals.length !== 1 || !profile || profiles.some(p => p.account !== portals[0].id)) throw new Error('Invalid server grant scope');
+    return { portal: portals[0], profile, profiles };
   });
+  const refreshProfiles = () => setIdentityRevision(value => value + 1);
+  function switchProfile(id: number) {
+    if (pendingProfile !== undefined || id === info.value?.profile.id) return;
+    setProfileOpen(false);
+    setPendingProfile(id);
+    setRoute({ page: 'Home' }); // Unmount an active live preview before changing scope.
+    setEntry(++nextEntry);
+  }
+  useEffect(() => {
+    if (pendingProfile === undefined || route.page !== 'Home') return;
+    let active = true;
+    void playback.drain().then(() => { if (active) chooseProfile(pendingProfile); });
+    return () => { active = false; };
+  }, [pendingProfile, route.page, playback]);
   const identityFailed = useRef(false);
   identityFailed.current = !!info.error;
   useEffect(() => { void api.syncCatalog().catch(() => {}); }, [api]);
@@ -146,18 +181,19 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy }: {
         disconnected = false;
       }
       setOnline(true);
+      if (event.topic === 'profiles') setIdentityRevision(value => value + 1);
       if (timer !== undefined) window.clearTimeout(timer);
       api.invalidate(event.topic);
       timer = window.setTimeout(() => setRevision(value => value + 1), 250);
     };
     const unsubscribe = bridge.subscribe(listener);
-    void bridge.connectEvents(grant.id).catch(() => setOnline(false));
+    void bridge.connectEvents(grant.id, profileId).catch(() => setOnline(false));
     return () => {
       unsubscribe();
       if (timer !== undefined) window.clearTimeout(timer);
       void bridge.disconnectEvents().catch(() => {});
     };
-  }, [api, bridge, grant.id, retry]);
+  }, [api, bridge, grant.id, profileId, retry]);
   const go = useCallback((next: Route, fromSidebar = false) => {
     stack.current.push({ route, entry, focus: captureFocus() });
     setEntry(++nextEntry);
@@ -220,7 +256,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy }: {
     ['Search', Search], ['Favorites', Heart], ['Watch History', Clock], ['Downloads', ArrowDown], ['Settings', Settings]] as const;
   let content;
   if (!info.value && (route.page !== 'Home' || info.error)) content = <><Heading title="Server connection" />
-    <Status result={info} retry={() => { setIdentityRevision(value => value + 1); retry(); }} /><Button onClick={chooseGrant}>Choose another connection</Button></>;
+    <Status result={info} retry={() => { setIdentityRevision(value => value + 1); retry(); }} /><Button onClick={chooseGrant}>Choose another connection</Button>{profileId !== undefined && <Button onClick={() => chooseProfile()}>Use default profile</Button>}</>;
   else switch (route.page) {
     case 'Home': content = <ServerHome {...action} />; break;
     case 'Live TV': case 'Movies': case 'TV Series': content = <ServerBrowse key={route.page} {...action} kind={kinds[route.page]} selected={route.item} />; break;
@@ -228,8 +264,9 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy }: {
     case 'Player': content = route.item && route.selection && <ServerVideo key={JSON.stringify(route.selection)} playback={playback} selection={route.selection} title={route.item.title} episode={route.episode} back={back}
       backToHome={stack.current.at(-1)?.route.page === 'Home'} />; break;
     case 'Search': case 'Favorites': case 'Watch History': content = <ServerList key={route.page} {...action} page={route.page} />; break;
-    case 'Settings': content = info.value && <ServerSettings api={api} portal={info.value.portal.label} profile={info.value.profile.name} portalId={info.value.portal.id}
-      choose={chooseGrant} allowHttpMedia={!!grant.allowHttpMedia} setMediaPolicy={setMediaPolicy} />; break;
+    case 'Settings': content = info.value && <ServerSettings api={api} portal={info.value.portal.label} profile={info.value.profile} profiles={info.value.profiles} portalId={info.value.portal.id}
+      choose={chooseGrant} allowHttpMedia={!!grant.allowHttpMedia} setMediaPolicy={setMediaPolicy}
+      switchProfile={switchProfile} refreshProfiles={refreshProfiles} initialTab={route.settingsTab} />; break;
     default: content = <><Heading title={route.page} /><Empty>Not available in A3.</Empty></>;
   }
   if (route.page === 'Player' && info.value) return <ViewEntry.Provider value={entry}>{content}</ViewEntry.Provider>;
@@ -237,7 +274,14 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy }: {
     <aside className="sidebar"><div className="sidebar-brand"><span><Play fill="currentColor" /></span><strong>IPTV Desktop</strong></div>
       <div className="sidebar-body"><div className="profile-control">
         <Button ref={profileButton} aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}><span className="avatar">●</span><strong>{info.value?.profile.name ?? grant.label}</strong><ChevronDown /></Button>
-        {profileOpen && <div className="profile-popover panel"><Button onClick={chooseGrant}><Users />Choose portal/profile</Button></div>}
+        {profileOpen && <div className="profile-popover panel">
+          {info.value?.profiles.map(profile => <Button key={profile.id} primary={profile.id === info.value?.profile.id} onClick={() => {
+            if (profile.id === info.value?.profile.id) { setProfileOpen(false); profileButton.current?.focus(); }
+            else switchProfile(profile.id);
+          }}>{profile.name}</Button>)}
+          <Button onClick={() => { setProfileOpen(false); go({ page: 'Settings', settingsTab: 'Profile Management' }, true); }}><Users />Manage profiles</Button>
+          <Button onClick={chooseGrant}>Choose connection</Button>
+        </div>}
       </div><nav aria-label="Main navigation">{links.map(([page, Icon]) => <a key={page} href={'#' + page} aria-current={route.page === page ? 'page' : undefined} onClick={event => {
         event.preventDefault(); setProfileOpen(false); go({ page }, true);
       }}><Icon /><span>{page}</span></a>)}</nav>
@@ -495,16 +539,61 @@ function ServerList({ api, grantId, revision, retry, open, play, favorite, page 
     {!rows.length && !result.loading && <Empty>{page === 'Search' && !query ? 'Enter a title to search' : 'No matches found'}</Empty>}</div>;
 }
 
-function ServerSettings({ api, portal, portalId, profile, choose, allowHttpMedia, setMediaPolicy }: {
-  api: ServerApi; portal: string; portalId: string; profile: string; choose: () => void;
+function ProfileManagement({ api, profile, profiles, switchProfile, refreshProfiles }: {
+  api: ServerApi; profile: ServerProfile; profiles: ServerProfile[];
+  switchProfile: (id: number) => void; refreshProfiles: () => void;
+}) {
+  const [editing, setEditing] = useState<ServerProfile | 'new'>();
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  const close = () => { if (!busy) setEditing(undefined); };
+  useBackLayer(!!editing, close);
+  const edit = (target: ServerProfile | 'new') => {
+    setName(target === 'new' ? '' : target.name);
+    setError('');
+    setEditing(target);
+  };
+  async function save() {
+    if (!editing || !name.trim() || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      if (editing === 'new') await api.createProfile(name.trim());
+      else await api.renameProfile(editing.id, name.trim());
+      setEditing(undefined);
+      refreshProfiles();
+    } catch (e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+  return <><Heading title="Profile Management" subtitle="Separate Home, watch history and resume. Favorites are shared for this portal.">
+    <Button primary onClick={() => edit('new')}>+ Add Profile</Button></Heading>
+    <div className="rows">{profiles.map(row => <Row key={row.id} title={row.name}
+      detail={row.id === profile.id ? 'Active' : 'Switch profile'} open={() => switchProfile(row.id)}
+      trailing={!row.default && <IconButton label={'Edit ' + row.name} onClick={() => edit(row)}><Pencil /></IconButton>} />)}</div>
+    {editing && <Dialog title={editing === 'new' ? 'Add profile' : 'Edit profile'} close={close} initialFocus={input}>
+      <form className="editor" onSubmit={event => { event.preventDefault(); void save(); }}>
+        <label>Profile name<input ref={input} value={name} maxLength={128} required onChange={event => setName(event.target.value)} /></label>
+        {error && <p role="alert">{error}</p>}
+        <footer><Button disabled={busy} onClick={close}>Cancel</Button>
+          <Button primary type="submit" disabled={busy || !name.trim()}>{busy ? 'Saving…' : 'Save'}</Button></footer>
+      </form>
+    </Dialog>}
+  </>;
+}
+
+function ServerSettings({ api, portal, portalId, profile, profiles, choose, allowHttpMedia, setMediaPolicy, switchProfile, refreshProfiles, initialTab }: {
+  api: ServerApi; portal: string; portalId: string; profile: ServerProfile; profiles: ServerProfile[]; choose: () => void;
+  switchProfile: (id: number) => void; refreshProfiles: () => void; initialTab?: string;
   allowHttpMedia: boolean; setMediaPolicy: (allow: boolean) => Promise<void>;
 }) {
-  const [tab, setTab] = useViewState('server-settings-tab', 'Portal Management');
+  const [tab, setTab] = useViewState('server-settings-tab', initialTab ?? 'Portal Management');
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   return <><Heading title="Settings" /><div className="settings-layout"><aside className="panel settings-nav">{['Portal Management', 'Profile Management', 'Local Library', 'YouTube'].map(name => <Button key={name} primary={name === tab} onClick={() => setTab(name)}>{name}</Button>)}</aside>
-    <section className="panel settings-main"><h2>{tab}</h2>{tab === 'Portal Management' || tab === 'Profile Management' ? <><p>{tab === 'Portal Management' ? portal : profile}</p>
-      <p className="muted">Accounts and profiles are provisioned on the server. Choose a saved client grant to switch.</p><Button onClick={choose}>Choose connection</Button>
+    <section className="panel settings-main">{tab !== 'Profile Management' && <h2>{tab}</h2>}{tab === 'Profile Management' ? <ProfileManagement api={api} profile={profile} profiles={profiles} switchProfile={switchProfile} refreshProfiles={refreshProfiles} /> : tab === 'Portal Management' ? <><p>{portal}</p>
+      <p className="muted">Portal connections are provisioned on the server.</p><Button onClick={choose}>Choose connection</Button>
       {tab === 'Portal Management' && <><Button disabled={busy} onClick={() => { setBusy(true); void api.connection(portalId, true).then(() => setStatus('Portal connected'), e => setStatus(errorText(e))).finally(() => setBusy(false)); }}>Connect portal</Button>
         <p><label><input type="checkbox" checked={allowHttpMedia} onChange={() => {
           if (busy) return;
