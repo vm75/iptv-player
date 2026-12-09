@@ -66,7 +66,7 @@ function PlayOptions({ native }: { native: NativePlayback }) {
 
 export function Live() {
   const { route, go, open, profile, favorite } = useSession();
-  const { tools, category, setCategory, includes, list } = useBrowse('Live TV');
+  const { tools, category, setCategory, items: available, list } = useBrowse('Live TV');
   const selected = getMedia(route[1] ?? 'sky');
   const channel = selected.kind === 'Live TV' ? selected : getMedia('sky');
   const [playing, setPlaying] = useState(true);
@@ -88,7 +88,6 @@ export function Live() {
   }
   const activePlayback = native ? native.state.playWhenReady && !['ended', 'error'].includes(native.state.status) : playing;
   const isMuted = native?.state.muted ?? muted;
-  const available = channels.filter(includes);
   return <div className="live-page"><Heading title="Live TV">{tools}</Heading>
     <div className="live-layout">
       <Categories section="Live TV" value={category} change={setCategory} />
