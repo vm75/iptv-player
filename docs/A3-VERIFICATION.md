@@ -129,3 +129,7 @@ Use the release server and latest APK. Record cold versus warm Home and page-loa
   existing UI components and CSS. Exact visual/remote parity requires device
   confirmation.
 - No A4 implementation or desktop migration is included.
+
+### Catalog ordering
+
+- [ ] In Live TV, Movies and TV Series, test All, a regular category and Favorites using A–Z, Z–A and Last update. With favorites pinned, verify both groups follow the selected sort; uncheck Pin favorites and verify favorite badges remain while all titles sort together. Load additional pages and check for duplicates or ordering jumps. Check remote navigation and Back focus. Confirm no catalog latency or CPU regression. Last update tracks changes observed by the server, with added/first-seen fallback.
