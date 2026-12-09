@@ -1,7 +1,9 @@
 plugins {
-    id 'com.android.application' version '8.13.2'
-    id 'org.jetbrains.kotlin.android' version '2.2.21'
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
 }
+
+def smartTube = providers.gradleProperty('smartTubeEngineDir').isPresent()
 
 android {
     namespace 'org.stalker.tv'
@@ -13,7 +15,9 @@ android {
         targetSdk 36
         versionCode 1
         versionName '0.1.0'
+        if (smartTube) missingDimensionStrategy 'default', 'ststable'
     }
+    sourceSets.main.java.srcDir(smartTube ? 'src/smarttube/java' : 'src/noSmarttube/java')
     sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/tv-assets')
 }
 
@@ -26,6 +30,13 @@ dependencies {
     implementation 'androidx.media3:media3-exoplayer:1.8.0'
     implementation 'androidx.media3:media3-exoplayer-hls:1.8.0'
     implementation 'androidx.media3:media3-ui:1.8.0'
+    implementation 'androidx.media3:media3-exoplayer-dash:1.8.0'
+    if (smartTube) {
+        implementation project(':youtubeapi')
+        implementation project(':mediaserviceinterfaces')
+        implementation project(':sharedutils')
+        implementation 'io.reactivex.rxjava2:rxjava:2.2.21'
+    }
 }
 
 def web = layout.projectDirectory.dir('../../web-ui')

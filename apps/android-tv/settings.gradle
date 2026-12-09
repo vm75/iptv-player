@@ -10,7 +10,27 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        if (providers.gradleProperty('smartTubeEngineDir').isPresent()) {
+            maven { url 'https://jitpack.io'; content { includeGroup 'com.github.florianingerl.util' } }
+        }
     }
 }
 rootProject.name = 'StalkerTV'
 include ':app'
+
+// Opt-in experiment only. Never fetch or execute upstream code during a normal APK build.
+def engineDir = providers.gradleProperty('smartTubeEngineDir').orNull
+if (engineDir != null) {
+    def engine = file(engineDir)
+    if (!new File(engine, 'prepared.txt').isFile()) {
+        throw new GradleException('Run prepare-smarttube-engine.sh before enabling the SmartTube engine.')
+    }
+    ['youtubeapi', 'mediaserviceinterfaces'].each { name ->
+        include ":$name"
+        project(":$name").projectDir = new File(engine, "MediaServiceCore/$name")
+    }
+    ['sharedutils', 'sharedtests', 'commons-io-2.8.0', 'j2v8'].each { name ->
+        include ":$name"
+        project(":$name").projectDir = new File(engine, "SharedModules/$name")
+    }
+}

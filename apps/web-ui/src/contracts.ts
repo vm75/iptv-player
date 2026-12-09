@@ -25,6 +25,7 @@ export interface MediaDescriptor {
   resumeMs?: number;
   userAgent?: string;
   serverLease?: boolean;
+  youtubeVideoId?: string;
   onDemand?: boolean;
   loop?: boolean;
 }

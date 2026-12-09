@@ -142,6 +142,7 @@ internal class TvServer(private val context: Context) {
         (if (cachedRead) cachedReads else if (metadataRead) metadataReads else executor).execute {
             try {
                 val value: Any = when (command.getString("type")) {
+                    "youtubeNativeAvailable" -> YouTubeEngine.available
                     "openExternal" -> {
                         val grant = scopedGrant(command)
                         val target = requireNotNull(command.getString("url").toHttpUrlOrNull())

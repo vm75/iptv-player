@@ -5,6 +5,7 @@ declare global { interface Window { stalkerServer?: Bridge } }
 export type SavedGrant = { id: string; label: string; url: string; allowHttpMedia?: boolean };
 export interface ServerBridge {
   readonly platform: 'android' | 'browser';
+  youtubeNativeAvailable?(): Promise<boolean>;
   openExternal(grantId: string, url: string): Promise<void>;
   list(): Promise<SavedGrant[]>;
   save(label: string, url: string, token: string, allowHttpMedia?: boolean): Promise<SavedGrant[]>;
@@ -58,6 +59,7 @@ export class NativeServerBridge implements ServerBridge {
     });
   }
 
+  youtubeNativeAvailable() { return this.call<boolean>({ type: 'youtubeNativeAvailable' }); }
   openExternal(grantId: string, url: string) { return this.call<void>({ type: 'openExternal', grantId, url }); }
   list() { return this.call<SavedGrant[]>({ type: 'list' }); }
   save(label: string, url: string, token: string, allowHttpMedia = false) {

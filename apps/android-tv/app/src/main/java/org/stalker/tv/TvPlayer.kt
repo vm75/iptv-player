@@ -47,6 +47,8 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     }
     private val player by engine
     private val handler = Handler(Looper.getMainLooper())
+    private val youtubeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var youtubeResolution: java.util.concurrent.Future<*>? = null
     private var generation = 0L
     private var reply: JavaScriptReplyProxy? = null
     private var active = false
@@ -90,6 +92,8 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     }
 
     private fun load(media: JSONObject) {
+        youtubeResolution?.cancel(true)
+        youtubeResolution = null
         active = false
         if (engine.isInitialized()) {
             player.stop()
@@ -99,6 +103,42 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
         applyBounds()
         active = true
         lastState = null
+        val youtubeId = media.optString("youtubeVideoId")
+        if (youtubeId.isNotEmpty()) {
+            require(YouTubeEngine.available && youtubeId.matches(Regex("[A-Za-z0-9_-]{11}")))
+            val requestGeneration = generation
+            val start = media.optLong("resumeMs").coerceAtLeast(0)
+            publish()
+            youtubeResolution = youtubeExecutor.submit {
+                val result = runCatching { YouTubeEngine.resolve(activity.applicationContext, youtubeId) }
+                handler.post {
+                    if (!active || generation != requestGeneration) return@post
+                    youtubeResolution = null
+                    result.fold(onSuccess = { resolved ->
+                        try {
+                            val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(false)
+                            resolved.userAgent?.let { http.setUserAgent(it) }
+                            val item = MediaItem.Builder().setUri(Uri.parse(resolved.url)).setMediaId(generation.toString())
+                            resolved.mimeType?.let { item.setMimeType(it) }
+                            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                .clearOverrides().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                            player.repeatMode = Player.REPEAT_MODE_OFF
+                            player.setPlaybackSpeed(1f)
+                            aspect = "fit"
+                            video.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            val source = DefaultMediaSourceFactory(DefaultDataSource.Factory(activity, http))
+                                .createMediaSource(item.build())
+                            player.setMediaSource(source, start)
+                            player.prepare()
+                            setPlaying(true)
+                            if (resumed) { handler.removeCallbacks(tick); handler.postDelayed(tick, 500) }
+                            publish()
+                        } catch (_: Exception) { publish("YouTube media format is unsupported") }
+                    }, onFailure = { publish("Experimental YouTube playback unavailable. Try the official player.") })
+                }
+            }
+            return
+        }
         val serverLease = media.optBoolean("serverLease")
         val url = media.getString("url")
         val userAgent = media.optString("userAgent")
@@ -344,6 +384,8 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     }
 
     private fun stop() {
+        youtubeResolution?.cancel(true)
+        youtubeResolution = null
         active = false
         resumePlayback = false
         bounds = null
@@ -365,6 +407,8 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     }
 
     fun close() {
+        youtubeResolution?.cancel(true)
+        youtubeExecutor.shutdownNow()
         reply = null
         handler.removeCallbacksAndMessages(null)
         if (engine.isInitialized()) {
