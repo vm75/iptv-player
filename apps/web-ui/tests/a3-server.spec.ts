@@ -444,3 +444,26 @@ test('Live TV sorting and pinning sit in the header with channel-number options'
   await dialog.getByRole('button', { name: 'Channel number (descending)' }).click();
   await expect.poll(() => requested('channel_number_desc')).toBe(true);
 });
+
+test('server browse toolbar stays on one action row at TV widths', async ({ page }) => {
+  await page.goto('/');
+  for (const width of [1920,1280,960]) {
+    await page.setViewportSize({ width, height: Math.round(width * 9 / 16) });
+    for (const section of ['Movies','TV Series','Live TV']) {
+      await page.getByRole('link', { name: section, exact: true }).click();
+      const group = page.locator('.heading .tools').getByRole('group', { name: 'Browse actions' });
+      await expect(group.getByRole('button', { name: /Sort:/ })).toBeVisible();
+      await expect(group.getByRole('checkbox', { name: 'Pin favorites' })).toBeVisible();
+      const geometry = await group.evaluate(node => {
+        const controls = [...node.querySelectorAll(':scope > button, :scope > label')].map(el => el.getBoundingClientRect());
+        const header = node.closest('.heading')!.getBoundingClientRect();
+        const centers = controls.map(r => r.top + r.height / 2);
+        return { count: controls.length, rowSpread: Math.max(...centers) - Math.min(...centers),
+          contained: controls.every(r => r.left >= header.left - 1 && r.right <= header.right + 1 && r.bottom <= header.bottom + 1) };
+      });
+      expect(geometry.count).toBe(4);
+      expect(geometry.rowSpread).toBeLessThanOrEqual(2);
+      expect(geometry.contained).toBe(true);
+    }
+  }
+});
