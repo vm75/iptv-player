@@ -70,7 +70,6 @@ impl App {
             return Err("Invalid server configuration or account/client limits".into());
         }
         let youtube = crate::youtube::Youtube::new(&config.database)?;
-        youtube.validate_owner(&config.clients)?;
         let mut accounts = HashMap::new();
         let mut keys = HashSet::new();
         let browser_media = config.web_ui.as_ref().map(|_| crate::browser_media::BrowserMedia::new()).transpose()?;
@@ -154,6 +153,18 @@ impl App {
     pub fn default_grants(&self) -> Vec<Grant> {
         let mut seen = HashSet::new();
         self.grants.iter().filter(|g| seen.insert(g.account.clone())).cloned().collect()
+    }
+
+    pub async fn youtube_profile_ids(&self) -> Vec<i64> {
+        let scopes: Vec<_> = self.grants.iter().map(|grant|
+            (self.portal(grant).key.clone(), grant.client.clone(), grant.base_profile)).collect();
+        self.reads.run(move |db| {
+            let mut ids = HashSet::new();
+            for (account, client, base) in scopes {
+                ids.extend(db.connection_profiles(&account, &client, base)?.into_iter().map(|profile| profile.id));
+            }
+            Ok::<_, rusqlite::Error>(ids.into_iter().collect())
+        }).await.unwrap_or_default()
     }
 
     pub fn authenticate(&self, token: &str) -> Option<Grant> {
