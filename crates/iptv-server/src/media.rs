@@ -89,31 +89,57 @@ fn guide_json(g: iptv_library::Guide) -> Value {
 #[derive(Deserialize)]
 pub struct SeriesQuery { id: String }
 
+async fn series_status(app: &Shared, profile: i64, id: &str) -> Result<iptv_library::SeriesStatus> {
+    let id = id.to_owned();
+    app.store.run(move |db| db.series_status(profile, &id)).await.map_err(|_| Error::internal())
+}
+
 pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<SeriesQuery>) -> Result<Json<Value>> {
     let grant = api::auth(&app, &headers)?;
     let row = visible(&app, &grant, "series", &q.id).await?;
     let id = series_id(&row);
-    let status = app.store.run(move |db| db.series_status(grant.profile, &id)).await.map_err(|_| Error::internal())?;
+    let mut status = series_status(&app, grant.profile, &id).await?;
+    if status.episodes.is_empty() {
+        // A cold catalog entry is not an empty show. Fetch on demand using
+        // the same server-side worker and persistence as explicit refresh.
+        refresh_series(app.clone(), grant.clone(), id.clone(), true).await?;
+        status = series_status(&app, grant.profile, &id).await?;
+    }
     Ok(Json(json!({"complete":status.complete, "caught_up":status.caught_up(),
         "episodes":status.episodes.into_iter().map(|e| json!({"season":e.episode.season,"id":e.episode.id,
         "watch_id":e.episode.watch_id,"title":e.episode.title,"watched":e.watched,"position":e.position,
         "favorite":e.favorite})).collect::<Vec<_>>() })))
 }
 
-pub async fn sync_series(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<SeriesQuery>) -> Result<Json<Value>> {
-    let grant = api::auth(&app, &headers)?;
-    let row = visible(&app, &grant, "series", &q.id).await?;
-    let id = series_id(&row);
+async fn refresh_series(app: Shared, grant: Grant, id: String, only_if_empty: bool) -> Result<usize> {
     let portal = app.portal(&grant);
     tokio::spawn(async move {
-        let mut connection = portal.try_lock().ok_or_else(Error::busy)?;
+        // Wait for a current catalog or metadata operation, but bound queueing.
+        let mut connection = tokio::time::timeout(std::time::Duration::from_secs(10), portal.lock())
+            .await.map_err(|_| Error::busy())?;
+        if only_if_empty {
+            // Another client may have populated the hierarchy while we waited.
+            let status = series_status(&app, grant.profile, &id).await?;
+            if !status.episodes.is_empty() { return Ok(status.episodes.len()); }
+        }
         portal.connect(&mut connection, grant.profile).await.map_err(|_| Error::portal())?;
         let (reply, done) = oneshot::channel();
         portal.commands.send(Command::SyncSeries(grant.profile, id, reply)).map_err(|_| Error::portal())?;
         let count = done.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
-        app.events.publish(grant.account, None, "series");
-        Ok(Json(json!({"count":count})))
+        // A legitimately empty provider result must not trigger an endless
+        // GET /series -> invalidation -> GET /series cycle.
+        if !only_if_empty || count > 0 {
+            app.events.publish(grant.account, None, "series");
+        }
+        Ok(count)
     }).await.map_err(|_| Error::internal())?
+}
+
+pub async fn sync_series(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<SeriesQuery>) -> Result<Json<Value>> {
+    let grant = api::auth(&app, &headers)?;
+    let row = visible(&app, &grant, "series", &q.id).await?;
+    let count = refresh_series(app, grant, series_id(&row), false).await?;
+    Ok(Json(json!({"count":count})))
 }
 
 #[derive(Deserialize)]
