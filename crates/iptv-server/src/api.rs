@@ -8,7 +8,7 @@ use axum::{
     Json, Router,
 };
 use iptv_core::{kind_name, Command};
-use iptv_library::{Entry, PersonalView, Sort};
+use iptv_library::{Entry, PersonalView};
 use iptv_providers::stalker::Kind;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -89,7 +89,7 @@ pub(crate) async fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
         if selected.next().is_some() { return Err(Error::invalid()); }
         if id != grant.base_profile {
             let (account, client, base) = (app.portal(&grant).key.clone(), grant.client.clone(), grant.base_profile);
-            let profile = app.store.run(move |db| db.connection_profiles(&account, &client, base))
+            let profile = app.reads.run(move |db| db.connection_profiles(&account, &client, base))
                 .await.map_err(|_| Error::internal())?.into_iter().find(|p| p.id == id)
                 .ok_or_else(Error::forbidden)?;
             grant.profile = profile.id;
@@ -133,7 +133,7 @@ pub(crate) fn entry_artwork(raw: &str, base: &str) -> Option<String> {
 }
 
 async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
-    app.store.run(|_| Ok::<_, std::convert::Infallible>(())).await.map_err(|_| Error::internal())?;
+    app.reads.run(|_| Ok::<_, std::convert::Infallible>(())).await.map_err(|_| Error::internal())?;
     Ok(Json(json!({"status": "ready", "api": 1})))
 }
 
@@ -217,7 +217,7 @@ struct CategoryQuery { kind: String }
 async fn categories(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<CategoryQuery>) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
-    let rows = app.store.run(move |db| db.cached_categories(grant.profile, kind))
+    let rows = app.reads.run(move |db| db.cached_categories(grant.profile, kind))
         .await.map_err(|_| Error::internal())?;
     Ok(Json(json!(rows.into_iter().map(|r| json!({"id": r.id, "name": r.name,
         "hidden": r.hidden})).collect::<Vec<_>>())))
@@ -263,8 +263,8 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
         query.category.as_ref().is_some_and(|c| c == "*" || !identifier(c)) {
         return Err(Error::invalid());
     }
-    let rows = app.store.run(move |db| db.query(grant.profile, kind, query.category.as_deref(),
-        &query.q, Sort::Name, limit, query.offset)).await.map_err(|_| Error::internal())?;
+    let rows = app.reads.run(move |db| db.server_catalog(grant.profile, kind, query.category.as_deref(),
+        &query.q, limit, query.offset)).await.map_err(|_| Error::internal())?;
     let portal = app.portal(&grant);
     Ok(Json(json!({"items": rows.into_iter().map(|row| entry(row, portal.artwork_base())).collect::<Vec<_>>(), "limit": limit})))
 }
@@ -325,6 +325,18 @@ async fn sync(State(app): State<Shared>, headers: HeaderMap) -> Result<impl Into
     Ok((StatusCode::ACCEPTED, Json(json!({"scheduled":true}))))
 }
 
+pub async fn maintain_catalog(app: Shared, grant: Grant) {
+    let mut shutdown = app.shutdown.subscribe();
+    loop {
+        if *shutdown.borrow() { break; }
+        start_catalog_sync(app.clone(), grant.clone());
+        tokio::select! {
+            _ = shutdown.changed() => break,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(3600)) => {}
+        }
+    }
+}
+
 fn start_catalog_sync(app: Shared, grant: Grant) {
     let portal = app.portal(&grant);
     let Ok(permit) = portal.catalog_sync.clone().try_acquire_owned() else { return; };
@@ -338,7 +350,7 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
                 let mut categories = Vec::new();
                 for kind in [Kind::Live, Kind::Movie, Kind::Series] {
                     let (profile, account) = (grant.profile, portal.key.clone());
-                    let warm = app.store.run(move |db| {
+                    let warm = app.reads.run(move |db| {
                         let rows = db.cached_categories(profile, kind_name(kind))?;
                         if rows.is_empty() { return Ok::<_, rusqlite::Error>(false); }
                         for row in rows {
@@ -357,15 +369,17 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
                 // a foreground playback request can enter the queue between categories.
                 for (kind, rows) in categories {
                     let mut refresh_live = kind == Kind::Live;
+                    let mut last_event = std::time::Instant::now() - std::time::Duration::from_secs(5);
                     for category in rows {
                         let (account, id) = (portal.key.clone(), category.id.clone());
-                        if app.store.run(move |db| db.category_fresh(&account, kind_name(kind), &id))
+                        if app.reads.run(move |db| db.category_fresh(&account, kind_name(kind), &id))
                             .await.unwrap_or(false) { continue; }
                         // Yield the account lock between categories so playback and
                         // foreground requests can acquire it before more background work.
                         let _guard = portal.lock().await;
-                        if refresh_items(&app, &portal, &grant, kind, category.id, refresh_live, false).await.is_ok() {
+                        if refresh_items(&app, &portal, &grant, kind, category.id, refresh_live, last_event.elapsed().as_secs() >= 5).await.is_ok() {
                             refresh_live = false;
+                            if last_event.elapsed().as_secs() >= 5 { last_event = std::time::Instant::now(); }
                         }
                     }
                     let (events, account) = (app.events.clone(), grant.account.clone());
@@ -386,7 +400,7 @@ async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Quer
     let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
     if !identifier(&query.id) { return Err(Error::invalid()); }
-    let row = app.store.run(move |db| db.entry(grant.profile, kind, &query.id))
+    let row = app.reads.run(move |db| db.entry(grant.profile, kind, &query.id))
         .await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
     Ok(Json(entry(row, app.portal(&grant).artwork_base())))
 }
@@ -441,7 +455,7 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
         _ => return Err(Error::invalid()),
     };
     let portal = app.portal(&grant);
-    let rows = app.store.run(move |db| {
+    let rows = app.history_reads.run(move |db| {
         let mut rows = Vec::new();
         for mut row in db.personal_items(grant.profile, view, 50)? {
             let mut known_catalog_id = None;
