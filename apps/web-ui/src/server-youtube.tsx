@@ -59,15 +59,14 @@ export function YouTubeSettings({ api }: Props) {
   async function disconnect() {
     setBusy(true); setError('');
     try {
-      const result = await api.youtubeDisconnect();
+      await api.youtubeDisconnect();
       setAuthorization(undefined);
-      if (!result.revoked) setError('Local credentials removed. Revoke access in Google account settings too.');
       await status.refresh();
     } catch (e) { setError(message(e)); }
     finally { setBusy(false); }
   }
   return <>
-    <p className="muted">One Google account shared by all server clients. Read-only access to subscriptions and video metadata.</p>
+    <p className="muted">Connect a Google account for the active IPTV profile. Read-only access to subscriptions and video metadata.</p>
     <div className="account-box"><span className="avatar">G</span><div><strong>Google account</strong>
       <small>{status.value?.connected ? 'Connected' : status.value?.configured ? 'Not connected' : 'Not configured'}</small></div>
       <Button disabled={busy || !status.value?.can_manage} onClick={() => status.value?.connected ? void disconnect() : void connect()}>{status.value?.connected ? 'Disconnect' : 'Connect Google'}</Button>
@@ -82,7 +81,7 @@ export function YouTubeSettings({ api }: Props) {
     {status.error && <p role="alert">{status.error} <Button onClick={() => void status.refresh()}>Retry</Button></p>}
     {error && <p role="alert">{error}</p>}
     <p className="muted">Playback and resume are handled by the external YouTube app. Media Player marks a video watched when launched, not when playback finishes.</p>
-    <p className="footnote">Google credentials are encrypted on the server. No YouTube playback history is retrieved. Disconnect removes the local authorization. Manage access at security.google.com/settings/security/permissions. YouTube Terms: youtube.com/t/terms. Google Privacy Policy: policies.google.com/privacy.</p>
+    <p className="footnote">Google credentials are encrypted on the server. No YouTube playback history is retrieved. Disconnect removes authorization for this profile only. To revoke Google access for the application across profiles, manage access at security.google.com/settings/security/permissions. YouTube Terms: youtube.com/t/terms. Google Privacy Policy: policies.google.com/privacy.</p>
   </>;
 }
 
@@ -143,7 +142,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision }: Props 
     {status.error && <p role="alert">{status.error} <Button onClick={() => void status.refresh()}>Retry</Button></p>}
     {!status.value ? (!status.error && <p role="status">Checking YouTube account…</p>) : !connected ?
       <section className="panel connection-empty"><h2>Connect YouTube</h2>
-        <p>{status.value.configured ? 'Sign in with one Google account to load your subscriptions.' : 'YouTube must be configured on the server.'}</p>
+        <p>{status.value.configured ? 'Connect a Google account to load subscriptions for this profile.' : 'YouTube must be configured on the server.'}</p>
         <Button primary onClick={settings}>YouTube Settings</Button></section> :
       <div className="youtube-layout"><aside className="panel subscriptions"><h3>Subscriptions ({subs.items.length}{subs.next ? '+' : ''})</h3>
         <Button primary={!channel} onClick={() => setChannel(undefined)}><span className="monogram"><ListVideo /></span><strong>All subscriptions</strong></Button>
