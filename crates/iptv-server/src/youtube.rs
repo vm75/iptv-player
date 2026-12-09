@@ -1,0 +1,375 @@
+//! Official Google OAuth and YouTube Data API. No stream extraction.
+use crate::{api::{self, Error, Result}, state::Shared};
+use axum::{extract::{Path, Query, State}, http::{HeaderMap, StatusCode}, response::{IntoResponse, Response, Redirect}, Json};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use reqwest::{Client, Url};
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, fs, io::Write, path::{Path as FsPath, PathBuf}, time::{Duration, Instant}};
+use tokio::sync::Mutex;
+use subtle::ConstantTimeEq;
+
+const SCOPE: &str = "https://www.googleapis.com/auth/youtube.readonly";
+pub const CATEGORIES: [&str; 8] = ["sponsor","selfpromo","interaction","intro","outro","preview","music_offtopic","filler"];
+const MAX_RESPONSE: usize = 2 * 1024 * 1024;
+
+struct Settings { id: String, secret: String, redirect: Url, owner: String, key: LessSafeKey, path: PathBuf }
+struct Pending { state: String, verifier: String, until: Instant }
+struct Access { token: String, until: Instant }
+#[derive(Default)]
+struct Account { refresh: Option<String>, access: Option<Access>, pending: Option<Pending> }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Segment { segment: [f64; 2], category: String, #[serde(rename = "actionType")] action: String }
+type CachedSegments = HashMap<String, (Instant, Vec<Segment>)>;
+
+pub struct Youtube {
+    http: Client,
+    config: Option<Settings>,
+    account: Mutex<Account>,
+    segments: Mutex<CachedSegments>,
+}
+
+fn random() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| Error::internal())?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+fn key_from_hex(value: &str) -> std::result::Result<LessSafeKey, String> {
+    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("Invalid YouTube encryption key".into()); }
+    let mut bytes = [0; 32];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[i*2..i*2+2], 16).map_err(|_| "Invalid YouTube encryption key")?;
+    }
+    Ok(LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &bytes).map_err(|_| "Invalid YouTube encryption key")?))
+}
+fn seal(key: &LessSafeKey, token: &str) -> std::result::Result<Vec<u8>, String> {
+    let mut nonce = [0; 12];
+    getrandom::fill(&mut nonce).map_err(|_| "Cannot generate nonce")?;
+    let mut data = token.as_bytes().to_vec();
+    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(b"iptv-youtube-v1"), &mut data)
+        .map_err(|_| "Cannot encrypt YouTube credentials")?;
+    let mut out = nonce.to_vec(); out.extend(data); Ok(out)
+}
+fn unseal(key: &LessSafeKey, mut data: Vec<u8>) -> std::result::Result<String, String> {
+    if data.len() < 28 || data.len() > 16384 { return Err("Invalid encrypted credentials".into()); }
+    let nonce: [u8; 12] = data[..12].try_into().map_err(|_| "Invalid nonce")?;
+    let token = key.open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(b"iptv-youtube-v1"), &mut data[12..])
+        .map_err(|_| "Cannot decrypt YouTube credentials")?;
+    String::from_utf8(token.to_vec()).map_err(|_| "Invalid YouTube credentials".into())
+}
+fn read_token(config: &Settings) -> std::result::Result<Option<String>, String> {
+    let file = match fs::symlink_metadata(&config.path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Cannot inspect YouTube credentials".into()),
+    };
+    if !file.is_file() || file.len() > 16384 { return Err("Invalid YouTube credential file".into()); }
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        if file.permissions().mode() & 0o077 != 0 { return Err("YouTube credentials must be owner-only".into()); }
+    }
+    Ok(Some(unseal(&config.key, fs::read(&config.path).map_err(|_| "Cannot read credentials")?)?))
+}
+fn save_token(config: &Settings, token: &str) -> Result<()> {
+    let bytes = seal(&config.key, token).map_err(|_| Error::internal())?;
+    let temp = config.path.with_extension(format!("tmp-{}", random()?));
+    let result = (|| -> std::io::Result<()> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+        let mut file = options.open(&temp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, &config.path)
+    })();
+    if result.is_err() { let _ = fs::remove_file(&temp); return Err(Error::internal()); }
+    Ok(())
+}
+fn valid_video(id: &str) -> bool { id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
+fn valid_channel(id: &str) -> bool { id.len() == 24 && id.starts_with("UC") && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
+fn same(a: &str, b: &str) -> bool { bool::from(a.as_bytes().ct_eq(b.as_bytes())) }
+
+impl Youtube {
+    pub fn new(database: &FsPath) -> std::result::Result<Self, String> {
+        let config = match std::env::var("IPTV_YOUTUBE_CLIENT_ID") {
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => return Err("Invalid YouTube configuration".into()),
+            Ok(id) => {
+                let env = |name: &str| std::env::var(name).map_err(|_| format!("Missing {name}"));
+                let redirect = Url::parse(&env("IPTV_YOUTUBE_REDIRECT_URI")?).map_err(|_| "Invalid YouTube redirect")?;
+                if redirect.scheme() != "https" || redirect.path() != "/api/v1/youtube/callback" ||
+                    redirect.query().is_some() || redirect.fragment().is_some() || !redirect.username().is_empty() ||
+                    redirect.password().is_some() || redirect.host_str().is_none() || database.as_os_str() == ":memory:" {
+                    return Err("YouTube requires an HTTPS callback and persistent database".into());
+                }
+                let secret = env("IPTV_YOUTUBE_CLIENT_SECRET")?;
+                let owner = env("IPTV_YOUTUBE_OWNER_CLIENT")?;
+                if id.is_empty() || secret.is_empty() || !crate::config::valid_id(&owner) { return Err("Invalid YouTube configuration".into()); }
+                Some(Settings { id, secret, redirect, owner, key: key_from_hex(&env("IPTV_YOUTUBE_TOKEN_KEY")?)?,
+                    path: database.with_extension("youtube.enc") })
+            }
+        };
+        let refresh = config.as_ref().map(read_token).transpose()?.flatten();
+        let http = Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15))
+            .build().map_err(|_| "Cannot initialize YouTube HTTP client")?;
+        Ok(Self { http, config, account: Mutex::new(Account { refresh, ..Default::default() }), segments: Mutex::new(HashMap::new()) })
+    }
+    pub fn validate_owner(&self, clients: &[crate::config::Client]) -> std::result::Result<(), String> {
+        if let Some(c) = &self.config {
+            if !clients.iter().any(|client| client.id == c.owner) { return Err("Unknown YouTube owner client".into()); }
+        }
+        Ok(())
+    }
+    fn owner(&self, client: &str) -> Result<&Settings> {
+        self.config.as_ref().filter(|c| c.owner == client).ok_or_else(Error::forbidden)
+    }
+    async fn access(&self, account: &mut Account, config: &Settings) -> Result<String> {
+        if let Some(access) = &account.access {
+            if access.until > Instant::now() { return Ok(access.token.clone()); }
+        }
+        let refresh = account.refresh.as_deref().ok_or_else(Error::forbidden)?;
+        let response = self.http.post("https://oauth2.googleapis.com/token").form(&[
+            ("client_id", config.id.as_str()), ("client_secret", config.secret.as_str()),
+            ("refresh_token", refresh), ("grant_type", "refresh_token"),
+        ]).send().await.map_err(|_| Error::portal())?;
+        let value = response_json(response).await?;
+        let token = access_from(&value)?;
+        let result = token.token.clone();
+        account.access = Some(token);
+        Ok(result)
+    }
+}
+async fn response_json(mut response: reqwest::Response) -> Result<Value> {
+    if !response.status().is_success() { return Err(Error::portal()); }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| Error::portal())? {
+        if bytes.len() + chunk.len() > MAX_RESPONSE { return Err(Error::portal()); }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| Error::portal())
+}
+fn access_from(value: &Value) -> Result<Access> {
+    let token = value["access_token"].as_str().filter(|s| !s.is_empty() && s.len() <= 8192).ok_or_else(Error::portal)?;
+    let seconds = value["expires_in"].as_u64().unwrap_or(0).min(3600);
+    if seconds < 60 { return Err(Error::portal()); }
+    Ok(Access { token: token.into(), until: Instant::now() + Duration::from_secs(seconds - 30) })
+}
+pub async fn status(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    let grant = api::auth(&app, &headers).await?;
+    let configured = app.youtube.owner(&grant.client).is_ok();
+    let connected = configured && app.youtube.account.lock().await.refresh.is_some();
+    Ok(Json(json!({"configured":configured,"connected":connected,"playback":"official_handoff","tv_code":false,"automatic_skip":false})))
+}
+pub async fn connect(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    let grant = api::auth(&app, &headers).await?;
+    let config = app.youtube.owner(&grant.client)?;
+    let mut account = app.youtube.account.lock().await;
+    if account.refresh.is_some() { return Err(Error::conflict()); }
+    let state = random()?; let verifier = random()?;
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let mut url = config.redirect.clone();
+    url.set_path("/api/v1/youtube/authorize");
+    url.query_pairs_mut().append_pair("state", &state);
+    account.pending = Some(Pending { state, verifier, until: Instant::now() + Duration::from_secs(600) });
+    Ok(Json(json!({"url":url.as_str(),"expires_seconds":600,"challenge_method":"S256"})))
+}
+#[derive(Deserialize)]
+pub struct OAuthQuery { state: String, code: Option<String>, error: Option<String> }
+pub async fn authorize(State(app): State<Shared>, Query(query): Query<OAuthQuery>) -> Response {
+    let Some(config) = &app.youtube.config else { return oauth_message(false); };
+    let account = app.youtube.account.lock().await;
+    let Some(p) = account.pending.as_ref().filter(|p| p.until > Instant::now() && same(&p.state, &query.state)) else { return oauth_message(false); };
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(p.verifier.as_bytes()));
+    let mut url = Url::parse("https://accounts.google.com/o/oauth2/v2/auth").expect("constant URL");
+    url.query_pairs_mut().extend_pairs([
+        ("client_id", config.id.as_str()), ("redirect_uri", config.redirect.as_str()), ("response_type","code"),
+        ("scope", SCOPE), ("access_type","offline"), ("prompt","consent"), ("state",p.state.as_str()),
+        ("code_challenge",challenge.as_str()), ("code_challenge_method","S256"),
+    ]);
+    ([("cache-control","no-store"),("referrer-policy","no-referrer")], Redirect::to(url.as_str())).into_response()
+}
+fn oauth_message(success: bool) -> Response {
+    let (status, message) = if success { (StatusCode::OK, "YouTube connected. Return to Media Player and refresh account status.") }
+        else { (StatusCode::BAD_REQUEST, "YouTube authorization failed or expired. Return to Media Player and retry.") };
+    (status, [("cache-control","no-store"),("referrer-policy","no-referrer")], message).into_response()
+}
+pub async fn callback(State(app): State<Shared>, Query(query): Query<OAuthQuery>) -> Response {
+    oauth_message(finish(&app, query).await.is_ok())
+}
+async fn finish(app: &Shared, query: OAuthQuery) -> Result<()> {
+    let config = app.youtube.config.as_ref().ok_or_else(Error::forbidden)?;
+    let mut account = app.youtube.account.lock().await;
+    if !account.pending.as_ref().is_some_and(|p| p.until > Instant::now() && same(&p.state,&query.state)) { return Err(Error::forbidden()); }
+    let pending = account.pending.take().ok_or_else(Error::forbidden)?;
+    if query.error.is_some() { return Err(Error::forbidden()); }
+    let code = query.code.filter(|s| !s.is_empty() && s.len() <= 4096).ok_or_else(Error::invalid)?;
+    let response = app.youtube.http.post("https://oauth2.googleapis.com/token").form(&[
+        ("client_id",config.id.as_str()),("client_secret",config.secret.as_str()),("code",code.as_str()),
+        ("redirect_uri",config.redirect.as_str()),("grant_type","authorization_code"),("code_verifier",pending.verifier.as_str()),
+    ]).send().await.map_err(|_| Error::portal())?;
+    let value = response_json(response).await?;
+    if !value["scope"].as_str().unwrap_or("").split_whitespace().any(|s| s == SCOPE) { return Err(Error::forbidden()); }
+    let refresh = value["refresh_token"].as_str().filter(|s| !s.is_empty() && s.len() <= 8192).ok_or_else(Error::portal)?;
+    let access = access_from(&value)?;
+    save_token(config, refresh)?;
+    account.refresh = Some(refresh.into()); account.access = Some(access);
+    Ok(())
+}
+pub async fn disconnect(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    let grant = api::auth(&app,&headers).await?;
+    let config = app.youtube.owner(&grant.client)?;
+    let mut account = app.youtube.account.lock().await;
+    let mut revoked = true;
+    if let Some(token) = account.refresh.as_deref() {
+        revoked = app.youtube.http.post("https://oauth2.googleapis.com/revoke").form(&[("token",token)])
+            .send().await.is_ok_and(|r| r.status().is_success());
+    }
+    match fs::remove_file(&config.path) {
+        Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(_) => return Err(Error::internal()),
+    }
+    *account = Account::default();
+    Ok(Json(json!({"connected":false,"revoked":revoked})))
+}
+#[derive(Deserialize)]
+pub struct Browse { channel: Option<String>, q: Option<String>, page: Option<String> }
+fn page_params(query: &Browse) -> Result<Vec<(&str, &str)>> {
+    let mut pairs = vec![("part","snippet"),("maxResults","25")];
+    if let Some(page) = query.page.as_deref() {
+        if page.is_empty() || page.len()>512 || page.chars().any(char::is_control) { return Err(Error::invalid()); }
+        pairs.push(("pageToken",page));
+    }
+    Ok(pairs)
+}
+async fn data(app: &Shared, headers: &HeaderMap, resource: &str, params: &[(&str,&str)]) -> Result<Value> {
+    let grant = api::auth(app,headers).await?;
+    let config = app.youtube.owner(&grant.client)?;
+    // Serialize token refresh and keep disconnect from racing in-flight authorized data.
+    let mut account = app.youtube.account.lock().await;
+    let token = app.youtube.access(&mut account,config).await?;
+    let response = app.youtube.http.get(format!("https://www.googleapis.com/youtube/v3/{resource}"))
+        .bearer_auth(token).query(params).send().await.map_err(|_| Error::portal())?;
+    if response.status() == StatusCode::UNAUTHORIZED { account.access = None; }
+    response_json(response).await
+}
+fn thumbnail(s: &Value) -> Option<&str> {
+    ["medium","high","default"].iter().find_map(|k| s["thumbnails"][*k]["url"].as_str()
+        .filter(|u| Url::parse(u).is_ok_and(|url| url.scheme()=="https" && url.host_str().is_some_and(|h| h=="i.ytimg.com" || h.ends_with(".googleusercontent.com")))))
+}
+fn text(s: &Value, key: &str) -> String { s[key].as_str().unwrap_or("").chars().take(512).collect() }
+fn page(value: &Value, convert: impl Fn(&Value)->Option<Value>) -> Json<Value> {
+    let items: Vec<_> = value["items"].as_array().into_iter().flatten().filter_map(convert).collect();
+    Json(json!({"items":items,"next":value["nextPageToken"].as_str()}))
+}
+pub async fn subscriptions(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<Browse>) -> Result<Json<Value>> {
+    let mut params = page_params(&query)?;
+    params.extend([("mine","true"),("order","alphabetical")]);
+    let value = data(&app,&headers,"subscriptions",&params).await?;
+    Ok(page(&value, |row| {
+        let s = &row["snippet"]; let id = s["resourceId"]["channelId"].as_str().filter(|s| valid_channel(s))?;
+        Some(json!({"id":id,"title":text(s,"title"),"artwork":thumbnail(s)}))
+    }))
+}
+pub async fn videos(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<Browse>) -> Result<Json<Value>> {
+    let mut params = page_params(&query)?;
+    let value;
+    if let Some(q) = query.q.as_deref().filter(|q| !q.trim().is_empty()) {
+        if q.len()>200 || q.chars().any(char::is_control) { return Err(Error::invalid()); }
+        params.extend([("type","video"),("q",q)]);
+        if let Some(channel) = query.channel.as_deref() {
+            if !valid_channel(channel) { return Err(Error::invalid()); } params.push(("channelId",channel));
+        }
+        value = data(&app,&headers,"search",&params).await?;
+    } else {
+        let channel = query.channel.as_deref().filter(|s| valid_channel(s)).ok_or_else(Error::invalid)?;
+        // Obtain uploads playlist from channels.list rather than assuming a private ID convention.
+        let detail = data(&app,&headers,"channels",&[("part","contentDetails"),("id",channel)]).await?;
+        let playlist = detail["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"].as_str().ok_or_else(Error::missing)?;
+        params.push(("playlistId",playlist));
+        value = data(&app,&headers,"playlistItems",&params).await?;
+    }
+    Ok(page(&value, |row| {
+        let s = &row["snippet"];
+        let id = row["id"]["videoId"].as_str().or_else(|| s["resourceId"]["videoId"].as_str()).filter(|s| valid_video(s))?;
+        if s["title"] == "Private video" || s["title"] == "Deleted video" { return None; }
+        Some(json!({"id":id,"title":text(s,"title"),"channel":s["videoOwnerChannelTitle"].as_str().unwrap_or_else(||s["channelTitle"].as_str().unwrap_or("")),"published":text(s,"publishedAt"),"artwork":thumbnail(s)}))
+    }))
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preferences { categories: Vec<String> }
+impl Default for Preferences { fn default()->Self { Self { categories: vec![] } } }
+fn valid_preferences(p: &Preferences) -> bool {
+    p.categories.len() <= CATEGORIES.len() && p.categories.iter().all(|s| CATEGORIES.contains(&s.as_str())) &&
+        p.categories.iter().enumerate().all(|(i,s)| !p.categories[..i].contains(s))
+}
+pub async fn preferences(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    let grant = api::auth(&app,&headers).await?;
+    let profile = grant.profile;
+    let raw = app.store.run(move |db| db.preference(profile,"youtube_sponsorblock")).await.map_err(|_| Error::internal())?;
+    let p = raw.and_then(|s| serde_json::from_str::<Preferences>(&s).ok()).filter(valid_preferences).unwrap_or_default();
+    Ok(Json(json!(p)))
+}
+pub async fn set_preferences(State(app): State<Shared>, headers: HeaderMap, Json(p): Json<Preferences>) -> Result<Json<Value>> {
+    let grant = api::auth(&app,&headers).await?;
+    if !valid_preferences(&p) { return Err(Error::invalid()); }
+    let profile = grant.profile; let raw = serde_json::to_string(&p).map_err(|_| Error::internal())?;
+    app.store.run(move |db| db.set_preference(profile,"youtube_sponsorblock",&raw)).await.map_err(|_| Error::internal())?;
+    Ok(Json(json!(p)))
+}
+fn extract_segments(value: &Value, id: &str) -> Vec<Segment> {
+    let mut out: Vec<_> = value.as_array().into_iter().flatten().filter(|v| v["videoID"].as_str()==Some(id))
+        .flat_map(|v| v["segments"].as_array().into_iter().flatten())
+        .filter_map(|v| serde_json::from_value::<Segment>(v.clone()).ok())
+        .filter(|s| s.action=="skip" && CATEGORIES.contains(&s.category.as_str()) &&
+            s.segment[0].is_finite() && s.segment[1].is_finite() && s.segment[0]>=0.0 && s.segment[1]>s.segment[0])
+        .take(512).collect();
+    out.sort_by(|a,b| a.segment[0].total_cmp(&b.segment[0])); out
+}
+pub async fn segments(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
+    api::auth(&app,&headers).await?;
+    if !valid_video(&id) { return Err(Error::invalid()); }
+    let mut cache = app.youtube.segments.lock().await;
+    let now = Instant::now();
+    cache.retain(|_,(until,_)| *until > now);
+    if let Some((_,segments)) = cache.get(&id) { return Ok(Json(json!({"segments":segments,"automatic_skip":false}))); }
+    let hash = format!("{:x}", Sha256::digest(id.as_bytes()));
+    let categories = serde_json::to_string(&CATEGORIES).map_err(|_| Error::internal())?;
+    let response = app.youtube.http.get(format!("https://sponsor.ajay.app/api/skipSegments/{}", &hash[..4]))
+        .query(&[("categories",categories.as_str()),("actionTypes","[\"skip\"]")]).send().await.map_err(|_| Error::portal())?;
+    let segments = if response.status()==StatusCode::NOT_FOUND { vec![] } else { extract_segments(&response_json(response).await?,&id) };
+    if cache.len() >= 512 {
+        if let Some(key) = cache.iter().min_by_key(|(_, (until,_))| *until).map(|(k,_)| k.clone()) { cache.remove(&key); }
+    }
+    cache.insert(id,(now+Duration::from_secs(900),segments.clone()));
+    Ok(Json(json!({"segments":segments,"automatic_skip":false})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn encrypted_token_roundtrip_and_tamper() {
+        let key = key_from_hex(&"ab".repeat(32)).unwrap();
+        let mut encrypted = seal(&key,"test refresh token").unwrap();
+        assert!(!encrypted.windows(18).any(|s| s==b"test refresh token"));
+        assert_eq!(unseal(&key,encrypted.clone()).unwrap(),"test refresh token");
+        encrypted[15]^=1; assert!(unseal(&key,encrypted).is_err());
+        assert!(key_from_hex(&"x".repeat(64)).is_err());
+    }
+    #[test]
+    fn exact_video_match_and_valid_segments() {
+        let v = json!([{"videoID":"abcdefghijk","segments":[
+            {"segment":[9,12],"category":"intro","actionType":"skip"},
+            {"segment":[2,3],"category":"sponsor","actionType":"skip"},
+            {"segment":[-1,2],"category":"sponsor","actionType":"skip"},
+            {"segment":[4,5],"category":"sponsor","actionType":"mute"}]},
+            {"videoID":"zzzzzzzzzzz","segments":[{"segment":[1,2],"category":"sponsor","actionType":"skip"}]}]);
+        let result=extract_segments(&v,"abcdefghijk");
+        assert_eq!(result.len(),2); assert_eq!(result[0].segment,[2.,3.]);
+        assert!(!valid_video("../abcdefgh")); assert!(valid_video("abcdefghijk"));
+        assert!(!valid_preferences(&Preferences { categories: vec!["sponsor".into(),"sponsor".into()] }));
+    }
+}
