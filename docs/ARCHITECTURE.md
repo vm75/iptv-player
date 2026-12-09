@@ -37,4 +37,8 @@ The Android host exposes a second origin-scoped message bridge for REST and WebS
 
 The standalone Rust server can serve the production browser build. Both clients use the shared React screens, typed API and server-owned profile, catalog and lease state. The browser uses same-origin Fetch and an origin-checked WebSocket, keeping bearer credentials in the tab session. Its HTML video adapter uses the same lease checkpoints as Android TV. The server can relay configured provider artwork and media to the browser over the application’s HTTPS origin. Android TV uses the native REST/Events bridge and Media3. Setup and platform limits are in [A4 verification](A4-VERIFICATION.md).
 
-See [known issues](KNOWN-ISSUES.md) for current gaps. Password login is planned; current server authentication still uses provisioned grants. YouTube/SponsorBlock is the next milestone. Local Library is the last planned feature.
+## A5.1 YouTube external playback (accepted)
+
+The server manages Google TV-device authorization, caches YouTube subscription uploads, and stores profile-scoped watched flags and favorites. Both production clients open YouTube playback externally (SmartTube or official YouTube on Android TV, new tab in browsers) rather than embedding a player. See [A5.1 verification](A5.1-VERIFICATION.md).
+
+See [known issues](KNOWN-ISSUES.md) for current gaps. Password login is planned in A5.2; current server authentication still uses provisioned grants. Local Library is the last planned feature.
