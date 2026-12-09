@@ -421,3 +421,26 @@ test('catalog sort and pinning are remote-friendly and scoped to server queries'
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Last update (newest first)' }).click();
   await expect.poll(() => requested('favorites','updated')).toBe(true);
 });
+
+test('Live TV sorting and pinning sit in the header with channel-number options', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Live TV', exact: true }).click();
+  const toolbar = page.locator('.heading .tools');
+  await expect(toolbar.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
+  await expect(toolbar.getByRole('button', { name: 'Refresh categories' })).toBeVisible();
+  await expect(toolbar.getByRole('button', { name: 'List view' })).toBeVisible();
+  await toolbar.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Sort titles' });
+  await expect(dialog.getByRole('button', { name: 'Last update (newest first)' })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Channel number (ascending)' }).click();
+  const requested = (sort: string) => page.evaluate(sort =>
+    (window as any).a3Test.requests.some((r: any) => {
+      if (!r.path?.startsWith('/api/v1/catalog?')) return false;
+      const q = new URLSearchParams(r.path.split('?')[1]);
+      return q.get('kind') === 'live' && q.get('sort') === sort;
+    }), sort);
+  await expect.poll(() => requested('channel_number')).toBe(true);
+  await toolbar.getByRole('button', { name: 'Sort: Channel number (ascending)' }).click();
+  await dialog.getByRole('button', { name: 'Channel number (descending)' }).click();
+  await expect.poll(() => requested('channel_number_desc')).toBe(true);
+});
