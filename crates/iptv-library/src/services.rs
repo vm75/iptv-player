@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 8 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 9 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -102,6 +102,14 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             PRIMARY KEY(account,kind,id));
             INSERT OR IGNORE INTO server_favorites SELECT p.account,f.kind,f.id FROM favorites f JOIN profiles p ON p.id=f.profile;
             PRAGMA user_version=8;")?;
+        tx.commit()?;
+    }
+    if version < 9 {
+        let tx = db.unchecked_transaction()?;
+        // Match the canonical provider video identity, even when catalog IDs differ.
+        tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS media_provider_video ON media(account,kind,{});
+            CREATE TABLE IF NOT EXISTS portal_favorite_refresh(account TEXT NOT NULL,scope TEXT NOT NULL,fetched INTEGER NOT NULL,PRIMARY KEY(account,scope));
+            PRAGMA user_version=9;", SERIES_ID.replace("m.", "")))?;
         tx.commit()?;
     }
     Ok(())
@@ -321,7 +329,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db, server_favorites: false };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),8);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),9);
     }
     #[test]
     fn v2_episode_cache_and_legacy_watch_upgrade_without_losing_state() {
