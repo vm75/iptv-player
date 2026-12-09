@@ -524,8 +524,8 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
           : <div className="poster-grid">{items.map(item => <ItemCard key={itemKey(item.kind, item.id)} item={item} grantId={grantId} open={() => open(item)} favorite={() => favorite(item)} />)}</div>}
         {more && <Button onClick={() => setLimit(value => value + 100)}>Load more</Button>}
       </section>
-      {live && <section className="live-preview">{channel ? <ServerVideo key={channel.id} playback={playback} selection={{ kind: 'live', id: channel.id }} title={channel.title}
-        live={{ full, exitFullscreen, guide: <GuideView api={api} id={channel.id} revision={revision} retry={retry} /> }} /> : <Empty>Select a channel to play.</Empty>}</section>}
+      {live && <section className="live-preview">{channel ? <><ServerVideo key={channel.id} playback={playback} selection={{ kind: 'live', id: channel.id }} title={channel.title}
+        live={{ full, exitFullscreen, guide: <GuideView api={api} id={channel.id} revision={revision} retry={retry} /> }} />{!full && <CollectionPicker key={channel.id} api={api} item={channel} revision={revision} retry={retry} />}</> : <Empty>Select a channel to play.</Empty>}</section>}
     </div>{editing && <CategoryEditor api={api} kind={kind} categories={categories} close={() => setEditing(false)} retry={retry}
       onHidden={id => { if (category === id) change(''); }} />}</>;
 }
@@ -623,6 +623,7 @@ function ServerDetails({ api, grantId, revision, retry, play, favorite, back, it
         title={current.portal_favorite ? (current.favorite ? 'Remove from profile favorites (portal favorite)' : 'Add to profile favorites (portal favorite)') : undefined}>
         <Heart fill={highlighted ? 'currentColor' : 'none'} />{current.favorite ? 'Favorited' : current.portal_favorite ? 'Portal favorite' : 'Favorite'}
       </Button>
+      <CollectionPicker api={api} item={item} revision={revision} retry={retry} />
       {kind === 'series' && <Button disabled={busy || series.loading || !series.value?.complete || !series.value.episodes.length}
         onClick={() => void mark(() => api.markSeries(item.id, !allWatched))}>{allWatched ? 'Mark series unwatched' : 'Mark series watched'}</Button>}
       {kind === 'series' && <Button disabled={busy || series.loading} onClick={() => void refresh()}>{busy || series.loading ? 'Loading episodes…' : 'Refresh episodes'}</Button>}
@@ -641,7 +642,93 @@ function ServerDetails({ api, grantId, revision, retry, play, favorite, back, it
     </div></>}</>;
 }
 
-function ServerList({ api, grantId, revision, retry, open, play, favorite, page }: Actions & { page: 'Search' | 'Favorites' | 'Watch History' }) {
+// Collections live under Favorites, without a new top-level navigation destination.
+function CollectionPicker({ api, item, revision, retry }: { api: ServerApi; item: ServerItem; revision: number; retry: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const collections = useLoad('collection-picker', revision, () => api.collections(), open);
+  const close = () => { setOpen(false); setError(''); };
+  useBackLayer(open, close);
+  if (item.kind === 'episode') return null;
+  const kind = item.kind;
+  async function add(id: number) {
+    setBusy(true); setError('');
+    try { await api.collectionAction(id, kind, item.id, 'add'); close(); retry(); }
+    catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  }
+  return <><Button onClick={() => setOpen(true)}>Add to collection</Button>
+    {open && <Dialog title="Add to collection" close={close}>
+      <Status result={collections} retry={retry} />
+      {error && <p role="alert">{error}</p>}
+      <div className="rows">{collections.value?.map(row =>
+        <Button key={row.id} disabled={busy} onClick={() => void add(row.id)}>{row.name}</Button>)}</div>
+      {!collections.loading && !collections.error && !collections.value?.length && <Empty>Create a collection in Favorites first.</Empty>}
+      <footer><Button onClick={close}>Back</Button></footer>
+    </Dialog>}
+  </>;
+}
+
+function CollectionPanel({ api, grantId, revision, retry, open, notice }: Actions) {
+  const list = useLoad('collections', revision, () => api.collections());
+  const [selected, setSelected] = useState<number>();
+  const [editing, setEditing] = useState<'new' | 'rename' | 'delete'>();
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const current = list.value?.find(row => row.id === selected);
+  const items = useLoad('collection:' + selected, revision, () => api.collectionItems(selected!), !!current);
+  const close = () => { setEditing(undefined); setError(''); };
+  useBackLayer(!!editing, close);
+  function edit(mode: 'new' | 'rename' | 'delete') {
+    setName(mode === 'rename' ? current?.name ?? '' : ''); setError(''); setEditing(mode);
+  }
+  async function save() {
+    setBusy(true); setError('');
+    try {
+      if (editing === 'new') {
+        const result = await api.createCollection(name.trim()); setSelected(result.id);
+      } else if (editing === 'rename' && current) await api.renameCollection(current.id, name.trim());
+      else if (editing === 'delete' && current) { await api.deleteCollection(current.id); setSelected(undefined); }
+      close(); retry();
+    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  }
+  async function change(item: ServerItem, action: 'remove' | 'up' | 'down') {
+    if (!current || item.kind === 'episode' || busy) return;
+    setBusy(true);
+    try { await api.collectionAction(current.id, item.kind, item.id, action); retry(); notice(''); }
+    catch (e) { notice(errorText(e)); } finally { setBusy(false); }
+  }
+  return <section className="panel">
+    <Heading title="Collections"><Button primary onClick={() => edit('new')}>+ New collection</Button></Heading>
+    <Status result={list} retry={retry} />
+    <div className="actions">{list.value?.map(row => <Button key={row.id} primary={row.id === selected} onClick={() => setSelected(row.id)}>{row.name}</Button>)}</div>
+    {current && <><Heading title={current.name}>
+      <Button disabled={busy} onClick={() => edit('rename')}>Rename</Button>
+      <Button disabled={busy} onClick={() => edit('delete')}>Delete</Button>
+    </Heading><Status result={items} retry={retry} />
+      <div className="rows">{items.value?.map((item, index) => <Row key={itemKey(item.kind,item.id)}
+        title={item.title} detail={names[item.kind]} open={() => open(item)}
+        leading={item.artwork ? <Thumbnail src={artwork(grantId,item)} /> : undefined}
+        trailing={<div className="actions">
+          <Button disabled={busy || index === 0} aria-label={'Move up ' + item.title} onClick={() => void change(item,'up')}>↑</Button>
+          <Button disabled={busy || index === (items.value?.length ?? 0)-1} aria-label={'Move down ' + item.title} onClick={() => void change(item,'down')}>↓</Button>
+          <Button disabled={busy} onClick={() => void change(item,'remove')}>Remove</Button>
+        </div>} />)}</div>
+      {!items.loading && !items.error && !items.value?.length && <Empty>Add titles from their details or browse screen.</Empty>}
+    </>}
+    {editing && <Dialog title={editing === 'delete' ? 'Delete collection' : editing === 'new' ? 'New collection' : 'Rename collection'} close={close}>
+      {editing === 'delete' ? <p>Delete {current?.name}? This does not remove media or favorites.</p>
+        : <label>Collection name<input value={name} maxLength={128} onChange={event => setName(event.target.value)} /></label>}
+      {error && <p role="alert">{error}</p>}
+      <footer><Button onClick={close}>Cancel</Button><Button primary disabled={busy || (editing !== 'delete' && !name.trim())} onClick={() => void save()}>{editing === 'delete' ? 'Delete' : 'Save'}</Button></footer>
+    </Dialog>}
+  </section>;
+}
+
+function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch History' }) {
+  const { api, grantId, revision, retry, open, play, favorite, page } = props;
+  const [showCollections, setShowCollections] = useState(false);
   const [text, setText] = useState('');
   const [query, setQuery] = useState('');
   const [type, setType] = useViewState('server-result-kind', 'All');
@@ -653,7 +740,8 @@ function ServerList({ api, grantId, revision, retry, open, play, favorite, page 
   });
   const kinds = ['All', 'Live TV', 'Movies', 'TV Series'];
   const rows = result.value?.filter(row => type === 'All' || names[row.item.kind] === type) ?? [];
-  return <div className="list-page"><Heading title={page} />{page === 'Search' && <Filter label="Search all media..." value={text} change={setText} />}
+  if (page === 'Favorites' && showCollections) return <div className="list-page"><Heading title="Favorites"><Button onClick={() => setShowCollections(false)}>All favorites</Button></Heading><CollectionPanel {...props} /></div>;
+  return <div className="list-page"><Heading title={page}>{page === 'Favorites' && <Button onClick={() => setShowCollections(true)}>Collections</Button>}</Heading>{page === 'Search' && <Filter label="Search all media..." value={text} change={setText} />}
     <Tabs options={kinds} value={type} change={setType} /><Status result={result} retry={retry} />
     <div className="rows">{rows.map(({ item, episode, catalog_id }) => {
       const image = artwork(grantId, item, { catalogId: catalog_id });
