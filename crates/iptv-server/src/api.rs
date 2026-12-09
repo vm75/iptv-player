@@ -36,6 +36,9 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/catalog/sync", post(sync))
         .route("/api/v1/watch", get(watch).put(mark))
         .route("/api/v1/history", get(history))
+        .route("/api/v1/collections", get(collections).post(create_collection))
+        .route("/api/v1/collections/{id}", get(collection_items).put(rename_collection).delete(delete_collection))
+        .route("/api/v1/collections/{id}/items", put(change_collection_item))
         .route("/api/v1/events", get(events))
         .route("/api/v1/browser/events", get(browser_events))
         .route("/api/v1/browser/artwork", get(crate::artwork::get))
@@ -523,6 +526,110 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
     }).await.map_err(|_| Error::internal())?;
     if !changed { return Err(Error::missing()); }
     Ok(Json(json!({"updated": true})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CollectionName { name: String }
+
+fn collection_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+        return Err(Error::invalid());
+    }
+    Ok(name.to_owned())
+}
+
+async fn collections(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    let rows = app.reads.run(move |db| db.collections(grant.profile)).await.map_err(|_| Error::internal())?;
+    Ok(Json(json!(rows.into_iter().map(|row| json!({"id":row.id,"name":row.name})).collect::<Vec<_>>())))
+}
+
+async fn create_collection(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<CollectionName>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    let name = collection_name(&input.name)?;
+    let events = app.events.clone();
+    let row = app.store.run(move |db| {
+        if db.collections(grant.profile)?.iter().any(|row| row.name == name) { return Ok(None); }
+        let id = db.create_collection(grant.profile, &name)?;
+        events.publish(grant.account, Some(grant.profile), "collections");
+        Ok::<_,rusqlite::Error>(Some(json!({"id":id,"name":name})))
+    }).await.map_err(|_| Error::internal())?.ok_or_else(Error::conflict)?;
+    Ok(Json(row))
+}
+
+async fn collection_items(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    let portal = app.portal(&grant);
+    let rows = app.reads.clone().run(move |db| {
+        if !db.collections(grant.profile)?.iter().any(|row| row.id == id) { return Ok(None); }
+        let rows = db.personal_items(grant.profile, PersonalView::Collection(id), 500)?;
+        Ok::<_,rusqlite::Error>(Some(rows.into_iter().map(|row| entry(&app, row.entry, portal.artwork_base())).collect::<Vec<_>>()))
+    }).await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
+    Ok(Json(json!(rows)))
+}
+
+async fn rename_collection(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<CollectionName>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    let name = collection_name(&input.name)?;
+    let events = app.events.clone();
+    let changed = app.store.run(move |db| {
+        let rows = db.collections(grant.profile)?;
+        if !rows.iter().any(|row| row.id == id) { return Ok(0); }
+        if rows.iter().any(|row| row.id != id && row.name == name) { return Ok(1); }
+        db.rename_collection(grant.profile,id,&name)?;
+        events.publish(grant.account,Some(grant.profile),"collections");
+        Ok::<_,rusqlite::Error>(2)
+    }).await.map_err(|_| Error::internal())?;
+    match changed { 0 => Err(Error::missing()), 1 => Err(Error::conflict()), _ => Ok(Json(json!({"updated":true}))) }
+}
+
+async fn delete_collection(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    let events = app.events.clone();
+    let deleted = app.store.run(move |db| {
+        if !db.collections(grant.profile)?.iter().any(|row| row.id == id) { return Ok(false); }
+        db.delete_collection(grant.profile,id)?;
+        events.publish(grant.account,Some(grant.profile),"collections");
+        Ok::<_,rusqlite::Error>(true)
+    }).await.map_err(|_| Error::internal())?;
+    if !deleted { return Err(Error::missing()); }
+    Ok(Json(json!({"updated":true})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all="snake_case")]
+#[derive(Clone, Copy)]
+enum CollectionAction { Add, Remove, Up, Down }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CollectionChange { kind: String, id: String, action: CollectionAction }
+
+async fn change_collection_item(State(app): State<Shared>, headers: HeaderMap, Path(collection): Path<i64>, Json(input): Json<CollectionChange>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    kind(&input.kind)?;
+    if !identifier(&input.id) { return Err(Error::invalid()); }
+    let events = app.events.clone();
+    let updated = app.store.run(move |db| {
+        if !db.collections(grant.profile)?.iter().any(|row| row.id == collection) { return Ok(false); }
+        match input.action {
+            CollectionAction::Add => {
+                if db.entry(grant.profile,&input.kind,&input.id)?.is_none() { return Ok(false); }
+                db.set_collection_member(grant.profile,collection,&input.kind,&input.id,true)?;
+            }
+            CollectionAction::Remove => db.set_collection_member(grant.profile,collection,&input.kind,&input.id,false)?,
+            CollectionAction::Up | CollectionAction::Down => {
+                if !db.collection_member(grant.profile,collection,&input.kind,&input.id)? { return Ok(false); }
+                db.move_collection_item(grant.profile,collection,&input.kind,&input.id,matches!(input.action, CollectionAction::Up))?;
+            }
+        }
+        events.publish(grant.account,Some(grant.profile),"collections");
+        Ok::<_,rusqlite::Error>(true)
+    }).await.map_err(|_| Error::internal())?;
+    if !updated { return Err(Error::missing()); }
+    Ok(Json(json!({"updated":true})))
 }
 
 #[derive(Deserialize)]
