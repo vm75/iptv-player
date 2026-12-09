@@ -55,7 +55,7 @@ export class ServerApi {
 
   private call<T>(method: Method, path: string, body?: object, key?: string): Promise<T> {
     const name = endpointName(path);
-    if (method !== 'GET' || !cacheable.has(name) || (name === 'epg' && path.includes('force=true'))) {
+    if (method !== 'GET' || !cacheable.has(name) || (path.includes('force=true'))) {
       return this.request<T>(method, path, body, key);
     }
     const existing = this.reads.get(path);
@@ -110,7 +110,9 @@ export class ServerApi {
   epg(id: string, force = false) { return this.call<Guide>('GET', endpoint('epg', { id, force })); }
   series(id: string) { return this.call<Series>('GET', endpoint('series', { id })); }
   refreshSeries(id: string) { return this.call<{ count: number }>('POST', endpoint('series'), { id }); }
-  favorites() { return this.call<ServerItem[]>('GET', endpoint('favorites')); }
+  favorites(kind?: ServerKind, offset = 0, force = false) {
+    return this.call<ServerItem[]>('GET', endpoint('favorites', { sync: true, offset, limit: 100, ...(kind ? { kind } : {}), ...(force ? { force: true } : {}) }));
+  }
   favorite(kind: ServerKind, id: string, value: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value });
   }
