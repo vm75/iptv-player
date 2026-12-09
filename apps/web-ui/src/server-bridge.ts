@@ -53,13 +53,13 @@ export class NativeServerBridge {
   setMediaPolicy(grantId: string, allowHttpMedia: boolean) {
     return this.call<SavedGrant[]>({ type: 'mediaPolicy', grantId, allowHttpMedia });
   }
-  transport(grantId: string): Transport {
+  transport(grantId: string, profileId?: number): Transport {
     return {
       request: (method: Method, path: string, body?: object, idempotencyKey?: string) =>
-        this.call({ type: 'request', grantId, method, path, body, idempotencyKey }),
+        this.call({ type: 'request', grantId, profileId, method, path, body, idempotencyKey }),
     };
   }
-  connectEvents(grantId: string) { return this.call<object>({ type: 'events', grantId }); }
+  connectEvents(grantId: string, profileId?: number) { return this.call<object>({ type: 'events', grantId, profileId }); }
   disconnectEvents() { return this.call<object>({ type: 'disconnect' }); }
   subscribe(listener: (event: ServerEvent) => void) {
     this.listeners.add(listener);
