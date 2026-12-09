@@ -935,6 +935,51 @@ function ProfileManagement({ api, profile, profiles, switchProfile, refreshProfi
   </>;
 }
 
+function ClientPasswordSettings({ api }: { api: ServerApi }) {
+  const [revision, setRevision] = useState(0);
+  const status = useLoad('client-password', revision, () => api.passwordStatus());
+  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
+  const length = new TextEncoder().encode(password).length;
+  const valid = length >= 12 && length <= 256 && password === confirm;
+  const close = () => {
+    if (busy) return;
+    setOpen(false); setPassword(''); setConfirm(''); setError('');
+  };
+  useBackLayer(open, close);
+  async function save() {
+    if (!valid || busy) return;
+    setBusy(true); setError('');
+    try {
+      await api.setPassword(password);
+      setPassword(''); setConfirm(''); setOpen(false); setSaved(true);
+      setRevision(value => value + 1);
+    } catch (e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+  return <div className="setting-block vertical">
+    <h3>Client password</h3>
+    <p className="muted">One password per connection, shared across its profiles. Use the original client token to set or reset it.</p>
+    <Status result={status} retry={() => setRevision(value => value + 1)} />
+    {status.value && <><p>{status.value.configured ? 'Password configured' : 'No password configured'}</p>
+      {status.value.can_reset ? <Button onClick={() => { setSaved(false); setOpen(true); }}>{status.value.configured ? 'Reset password' : 'Set password'}</Button>
+        : <p className="muted">To reset the password, connect using the original client token.</p>}</>}
+    {saved && <p role="status">Password saved. Existing password sessions have been signed out.</p>}
+    {open && <Dialog title={status.value?.configured ? 'Reset password' : 'Set password'} close={close}>
+      <p>Use 12–256 UTF-8 bytes. Saving signs out all password sessions for this connection; the original token stays valid.</p>
+      <label>New password<input type="password" autoComplete="new-password" maxLength={256} value={password} disabled={busy} onChange={event => setPassword(event.target.value)} /></label>
+      <label>Confirm password<input type="password" autoComplete="new-password" maxLength={256} value={confirm} disabled={busy} onChange={event => setConfirm(event.target.value)} /></label>
+      {confirm && password !== confirm && <p role="alert">Passwords do not match.</p>}
+      {error && <p role="alert">{error}</p>}
+      <footer><Button disabled={busy} onClick={close}>Cancel</Button><Button primary disabled={!valid || busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save password'}</Button></footer>
+    </Dialog>}
+  </div>;
+}
+
 function ServerSettings({ api, bridge, grant, portal, portalId, profile, profiles, choose, allowHttpMedia, setMediaPolicy, switchProfile, refreshProfiles, initialTab, browser }: {
   api: ServerApi; bridge: ServerBridge; grant: SavedGrant; portal: string; portalId: string; profile: ServerProfile; profiles: ServerProfile[]; choose: () => void;
   switchProfile: (id: number) => void; refreshProfiles: () => void; initialTab?: string;
@@ -951,7 +996,7 @@ function ServerSettings({ api, bridge, grant, portal, portalId, profile, profile
           if (busy) return;
           setBusy(true);
           void setMediaPolicy(!allowHttpMedia).then(() => setStatus('Media setting saved'), e => setStatus(errorText(e))).finally(() => setBusy(false));
-        }} /> Allow unencrypted provider media and artwork</label></p>}</>}<p role="status">{status}</p></> : tab === 'YouTube' ? <YouTubeSettings api={api} bridge={bridge} grant={grant} /> : <Empty>Not available in A3.</Empty>}</section>
+        }} /> Allow unencrypted provider media and artwork</label></p>}</>}<p role="status">{status}</p><ClientPasswordSettings api={api} /></> : tab === 'YouTube' ? <YouTubeSettings api={api} bridge={bridge} grant={grant} /> : <Empty>Not available in A3.</Empty>}</section>
   </div></>;
 }
 
