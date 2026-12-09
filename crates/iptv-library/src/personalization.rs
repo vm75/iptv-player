@@ -246,7 +246,13 @@ impl Library {
     /// is available only through the separate diagnostic endpoint.
     pub fn server_favorite_entries(&self, profile: i64, kind: Option<&str>, portal_only: bool,
                                    limit: u32, offset: u32) -> Result<Vec<Entry>> {
+        self.server_favorite_entries_sorted(profile,kind,portal_only,limit,offset,BrowseSort::Name)
+    }
+
+    pub fn server_favorite_entries_sorted(&self, profile: i64, kind: Option<&str>, portal_only: bool,
+                                   limit: u32, offset: u32, sort: BrowseSort) -> Result<Vec<Entry>> {
         let account = self.profile_account(profile)?;
+        let order = sort.order("m.",BROWSE_UPDATED);
         let candidates = if portal_only { format!("SELECT m.kind,m.id FROM portal_favorites pf
               CROSS JOIN media m ON m.account=pf.account AND m.kind='live' AND m.id=pf.id
               WHERE pf.account=?1 AND pf.scope='live' AND (?2 IS NULL OR ?2='live')
@@ -267,7 +273,7 @@ impl Library {
             AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=mc.kind AND x.category=mc.category)) OR
             (NOT EXISTS(SELECT 1 FROM membership mc WHERE mc.account=m.account AND mc.kind=m.kind AND mc.id=m.id AND mc.category!='*')
             AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=m.kind)))
-          ORDER BY m.title COLLATE NOCASE,m.kind,m.id LIMIT ?4 OFFSET ?5",series_watched_sql("p.id"));
+          ORDER BY {order},m.kind LIMIT ?4 OFFSET ?5",series_watched_sql("p.id"));
         let mut stmt=self.db.prepare_cached(&sql)?;
         let rows=stmt.query_map(params![account,kind,profile,limit,offset],|r|Ok(Entry {
             item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},
