@@ -253,6 +253,51 @@ async fn data(app: &Shared, headers: &HeaderMap, resource: &str, params: &[(&str
     if response.status() == StatusCode::UNAUTHORIZED { account.access = None; }
     response_json(response).await
 }
+async fn fetch_data(http: &Client, token: &str, resource: &str, params: &[(&str,&str)]) -> Result<Value> {
+    response_json(http.get(format!("https://www.googleapis.com/youtube/v3/{resource}"))
+        .bearer_auth(token).query(params).send().await.map_err(|_| Error::portal())?).await
+}
+fn video_row(row: &Value) -> Option<Value> {
+    let s = &row["snippet"];
+    let id = row["id"]["videoId"].as_str().or_else(|| s["resourceId"]["videoId"].as_str()).filter(|s| valid_video(s))?;
+    if s["title"] == "Private video" || s["title"] == "Deleted video" { return None; }
+    Some(json!({"id":id,"title":text(s,"title"),"channel":s["videoOwnerChannelTitle"].as_str().unwrap_or_else(||s["channelTitle"].as_str().unwrap_or("")),"published":text(s,"publishedAt"),"artwork":thumbnail(s)}))
+}
+async fn subscription_feed(app: &Shared, headers: &HeaderMap, query: &Browse) -> Result<Json<Value>> {
+    use futures_util::{stream, StreamExt};
+    let grant = api::auth(app,headers).await?;
+    let config = app.youtube.owner(&grant.client)?;
+    let mut params = page_params(query)?;
+    params[1].1 = "10";
+    params.extend([("mine","true"),("order","alphabetical")]);
+    let mut account = app.youtube.account.lock().await;
+    let token = app.youtube.access(&mut account,config).await?;
+    let http = &app.youtube.http;
+    let subs = fetch_data(http,&token,"subscriptions",&params).await?;
+    let ids = subs["items"].as_array().into_iter().flatten().filter_map(|row|
+        row["snippet"]["resourceId"]["channelId"].as_str().filter(|s| valid_channel(s))).collect::<Vec<_>>().join(",");
+    if ids.is_empty() { return Ok(Json(json!({"items":[],"next":subs["nextPageToken"].as_str(),"partial":false}))); }
+    let channels = fetch_data(http,&token,"channels",&[("part","contentDetails"),("id",&ids)]).await?;
+    let playlists: Vec<_> = channels["items"].as_array().into_iter().flatten().filter_map(|row|
+        row["contentDetails"]["relatedPlaylists"]["uploads"].as_str()).collect();
+    let token = &token;
+    let pages = stream::iter(playlists.into_iter().map(|playlist| async move {
+        fetch_data(http,token,"playlistItems",&[("part","snippet"),("maxResults","5"),("playlistId",playlist)]).await
+    })).buffer_unordered(4).collect::<Vec<_>>().await;
+    let mut partial = false;
+    let mut rows = Vec::new();
+    for result in pages {
+        match result {
+            Ok(value) => rows.extend(value["items"].as_array().into_iter().flatten().filter_map(video_row)),
+            Err(_) => partial = true,
+        }
+    }
+    if partial && rows.is_empty() { return Err(Error::portal()); }
+    rows.sort_by(|a,b| b["published"].as_str().cmp(&a["published"].as_str()));
+    let mut seen = std::collections::HashSet::new();
+    rows.retain(|row| seen.insert(row["id"].as_str().unwrap_or("").to_owned()));
+    Ok(Json(json!({"items":rows,"next":subs["nextPageToken"].as_str(),"partial":partial})))
+}
 fn thumbnail(s: &Value) -> Option<&str> {
     ["medium","high","default"].iter().find_map(|k| s["thumbnails"][*k]["url"].as_str()
         .filter(|u| Url::parse(u).is_ok_and(|url| url.scheme()=="https" && url.host_str().is_some_and(|h| h=="i.ytimg.com" || h.ends_with(".googleusercontent.com")))))
@@ -272,6 +317,9 @@ pub async fn subscriptions(State(app): State<Shared>, headers: HeaderMap, Query(
     }))
 }
 pub async fn videos(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<Browse>) -> Result<Json<Value>> {
+    if query.channel.is_none() && query.q.as_deref().is_none_or(|q| q.trim().is_empty()) {
+        return subscription_feed(&app,&headers,&query).await;
+    }
     let mut params = page_params(&query)?;
     let value;
     if let Some(q) = query.q.as_deref().filter(|q| !q.trim().is_empty()) {
@@ -289,12 +337,7 @@ pub async fn videos(State(app): State<Shared>, headers: HeaderMap, Query(query):
         params.push(("playlistId",playlist));
         value = data(&app,&headers,"playlistItems",&params).await?;
     }
-    Ok(page(&value, |row| {
-        let s = &row["snippet"];
-        let id = row["id"]["videoId"].as_str().or_else(|| s["resourceId"]["videoId"].as_str()).filter(|s| valid_video(s))?;
-        if s["title"] == "Private video" || s["title"] == "Deleted video" { return None; }
-        Some(json!({"id":id,"title":text(s,"title"),"channel":s["videoOwnerChannelTitle"].as_str().unwrap_or_else(||s["channelTitle"].as_str().unwrap_or("")),"published":text(s,"publishedAt"),"artwork":thumbnail(s)}))
-    }))
+    Ok(page(&value, video_row))
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
