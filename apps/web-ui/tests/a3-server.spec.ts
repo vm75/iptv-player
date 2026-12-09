@@ -16,6 +16,7 @@ test.beforeEach(async ({ page }) => {
     let heldWatched: (() => void) | undefined;
     let holdWatched = false;
     let watchedMovie = false;
+    let passwordConfigured = false;
     let ytWatched = false, ytConnected = false, ytFail = false, ytQueued = false;
     const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', published: '2026-01-01', watched: ytWatched });
     let watchedEpisode = false;
@@ -66,6 +67,10 @@ test.beforeEach(async ({ page }) => {
       if (path === 'health') data = { api: 1, status: 'ready' };
       else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true };
       else if (path === 'collections') data = [];
+      else if (path === 'password') {
+        if (request.method === 'PUT') passwordConfigured = true;
+        data = { configured: passwordConfigured, can_reset: true };
+      }
       else if (path === 'portals') data = [{ id: 'test', label: 'Test portal' }];
       else if (path === 'profiles') {
         if (request.method === 'POST') {
@@ -672,4 +677,26 @@ test('new collection dialog navigates from close to name before footer', async (
   await expect(name).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(close).toBeFocused();
+});
+
+test('token connection can set and reset its password in Settings', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  const set = page.getByRole('button', { name: 'Set password', exact: true });
+  await set.click();
+  const dialog = page.getByRole('dialog', { name: 'Set password', exact: true });
+  await dialog.getByLabel('New password', { exact: true }).fill('initial-test-password');
+  await dialog.getByLabel('Confirm password', { exact: true }).fill('different-password');
+  await expect(dialog.getByRole('button', { name: 'Save password' })).toBeDisabled();
+  await dialog.getByLabel('Confirm password', { exact: true }).fill('initial-test-password');
+  await dialog.getByRole('button', { name: 'Save password' }).click();
+  await expect(page.getByText('Password saved. Existing password sessions have been signed out.')).toBeVisible();
+  await page.getByRole('button', { name: 'Reset password', exact: true }).click();
+  const reset = page.getByRole('dialog', { name: 'Reset password', exact: true });
+  await reset.getByLabel('New password', { exact: true }).fill('replacement-test-password');
+  await reset.getByLabel('Confirm password', { exact: true }).fill('replacement-test-password');
+  await reset.getByRole('button', { name: 'Save password' }).click();
+  await expect(reset).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.filter(
+    (r: any) => r.path === '/api/v1/password' && r.method === 'PUT').length)).toBe(2);
 });
