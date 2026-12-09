@@ -58,41 +58,21 @@ struct Inner {
     clients: HashMap<String, Vec<Instant>>,
 }
 pub struct Login {
-    passwords: HashMap<String, Password>,
     inner: Mutex<Inner>,
     capacity: Arc<tokio::sync::Semaphore>,
 }
 impl Login {
-    pub fn new(clients: &[config::Client]) -> std::result::Result<Self, String> {
-        let passwords = match std::env::var_os("IPTV_SERVER_PASSWORD_FILE") {
-            Some(path) => {
-                let raw: HashMap<String, String> = config::private_json(std::path::Path::new(&path))?;
-                let mut passwords = HashMap::new();
-                for (client, hash) in raw {
-                    if !clients.iter().any(|c| c.id == client) { return Err("Unknown password client identity".into()); }
-                    passwords.insert(client, Password::parse(&hash).ok_or("Invalid password hash")?);
-                }
-                passwords
-            }
-            None => HashMap::new(),
-        };
-        Ok(Self::from_passwords(passwords))
+    pub fn new() -> Self {
+        Self { inner: Mutex::new(Inner::default()), capacity: Arc::new(tokio::sync::Semaphore::new(2)) }
     }
-
-    #[cfg(test)]
-    pub(crate) fn disabled() -> Self { Self::from_passwords(HashMap::new()) }
-
-    fn from_passwords(passwords: HashMap<String, Password>) -> Self {
-        Self { passwords, inner: Mutex::new(Inner::default()), capacity: Arc::new(tokio::sync::Semaphore::new(2)) }
-    }
-    fn attempt(&self, client: &str) -> Result<()> {
+    fn attempt(&self, client: &str, known: bool) -> Result<()> {
         let now = Instant::now();
         let mut inner = self.inner.lock().map_err(|_| Error::internal())?;
         inner.attempts.retain(|when| now.duration_since(*when) < WINDOW);
         if inner.attempts.len() >= 30 { return Err(Error::busy()); }
         inner.attempts.push(now);
         // Unknown names use the global limit; never grow a map from untrusted names.
-        if self.passwords.contains_key(client) {
+        if known {
             let attempts = inner.clients.entry(client.to_owned()).or_default();
             attempts.retain(|when| now.duration_since(*when) < WINDOW);
             if attempts.len() >= 5 { return Err(Error::busy()); }
@@ -100,18 +80,35 @@ impl Login {
         }
         Ok(())
     }
-    async fn exchange(&self, client: String, password: String) -> Result<String> {
-        self.attempt(&client)?;
-        let permit = self.capacity.clone().try_acquire_owned().map_err(|_| Error::busy())?;
-        let known = self.passwords.get(&client).cloned();
-        let exists = known.is_some();
-        // Verify a dummy hash for an unknown account to avoid a cheap timing oracle.
-        let hash = known.unwrap_or(Password { salt: [0;16], hash:[0;32] });
+    async fn exchange(app: &Shared, client: String, password: String) -> Result<String> {
+        let binding = app.password_binding(&client);
+        app.login.attempt(&client, binding.is_some())?;
+        let permit = app.login.capacity.clone().try_acquire_owned().map_err(|_| Error::busy())?;
+        let known = if let Some(binding) = binding {
+            let name = client.clone();
+            app.store.run(move |db| db.client_password(&name, &binding))
+                .await.map_err(|_| Error::internal())?
+        } else { None };
+        // Verify a dummy hash for an unknown or unconfigured client.
+        let hash = known.as_deref().and_then(Password::parse);
+        let exists = hash.is_some();
+        let hash = hash.unwrap_or(Password { salt: [0;16], hash:[0;32] });
         let valid = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             hash.verify(&password)
         }).await.map_err(|_| Error::internal())?;
         if !exists || !valid { return Err(Error::unauthorized()); }
+        let binding = binding.ok_or_else(Error::unauthorized)?;
+        // Check the exact salted hash again on the serialized writer before
+        // issuing a session. A concurrent reset must not admit an old password.
+        let state = app.clone();
+        app.store.run(move |db| {
+            let current = db.client_password(&client, &binding)?;
+            Ok::<_, rusqlite::Error>(if current == known { state.login.issue(client) } else { Err(Error::unauthorized()) })
+        }).await.map_err(|_| Error::internal())?
+    }
+
+    fn issue(&self, client: String) -> Result<String> {
         let mut bytes = [0;32];
         getrandom::fill(&mut bytes).map_err(|_| Error::internal())?;
         let token = hex(&bytes);
@@ -123,6 +120,12 @@ impl Login {
         }
         inner.sessions.insert(digest(&token), Session { client, until: now + SESSION_TTL });
         Ok(token)
+    }
+    fn revoke_client(&self, client: &str) {
+        // A successful password reset invalidates all password sessions for
+        // this client, even if the initiating HTTP request is disconnected.
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.sessions.retain(|_, session| session.client != client);
     }
     pub fn client(&self, token: &str) -> Option<(String, Digest32)> {
         let key = digest(token);
@@ -142,7 +145,7 @@ impl Login {
 #[serde(deny_unknown_fields)]
 pub struct LoginRequest { client: String, password: String }
 
-pub async fn login(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<LoginRequest>) -> Result<Json<Value>> {
+fn check_origin(headers: &HeaderMap) -> Result<()> {
     // A browser login is same-origin; native clients send no Origin and enforce HTTPS.
     if let Some(origin) = headers.get(header::ORIGIN) {
         let host = headers.get(header::HOST).and_then(|h| h.to_str().ok())
@@ -152,10 +155,51 @@ pub async fn login(State(app): State<Shared>, headers: HeaderMap, Json(input): J
         if !origin.eq_ignore_ascii_case(&format!("https://{host}")) &&
             !(local && origin.eq_ignore_ascii_case(&format!("http://{host}"))) { return Err(Error::forbidden()); }
     }
+    Ok(())
+}
+
+pub async fn login(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<LoginRequest>) -> Result<Json<Value>> {
+    check_origin(&headers)?;
     if !config::valid_id(&input.client) || !valid_password(&input.password) { return Err(Error::unauthorized()); }
-    let token = app.login.exchange(input.client, input.password).await?;
+    let token = Login::exchange(&app, input.client, input.password).await?;
     Ok(Json(json!({"token":token,"expires_seconds":SESSION_TTL.as_secs()})))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordRequest { password: String }
+
+pub async fn password_status(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    let grant = api::auth(&app, &headers).await?;
+    let binding = app.password_binding(&grant.client).ok_or_else(Error::unauthorized)?;
+    let client = grant.client;
+    let configured = app.store.run(move |db| db.client_password(&client, &binding))
+        .await.map_err(|_| Error::internal())?.is_some();
+    Ok(Json(json!({"configured": configured, "can_reset": grant.session_key.is_none()})))
+}
+
+pub async fn set_password(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<PasswordRequest>) -> Result<Json<Value>> {
+    check_origin(&headers)?;
+    let grant = api::auth(&app, &headers).await?;
+    // Only the original server-provisioned bearer token can set/reset a
+    // password. A password-derived bearer session is deliberately insufficient.
+    if grant.session_key.is_some() { return Err(Error::forbidden()); }
+    if !valid_password(&input.password) { return Err(Error::invalid()); }
+    let binding = app.password_binding(&grant.client).ok_or_else(Error::unauthorized)?;
+    let permit = app.login.capacity.clone().try_acquire_owned().map_err(|_| Error::busy())?;
+    let hash = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        hash_password(&input.password)
+    }).await.map_err(|_| Error::internal())?.map_err(|_| Error::internal())?;
+    let state = app.clone();
+    let client = grant.client;
+    app.store.run(move |db| {
+        db.set_client_password(&client, &binding, &hash)?;
+        state.login.revoke_client(&client);
+        Ok::<_, rusqlite::Error>(())
+    }).await.map_err(|_| Error::internal())?;
+    Ok(Json(json!({"configured":true,"can_reset":true})))
+}
+
 pub async fn logout(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant: Grant = api::auth(&app,&headers).await?;
     let revoked = grant.session_key.as_ref().is_some_and(|key| app.login.revoke(key));
@@ -176,13 +220,8 @@ mod tests {
     }
     #[tokio::test]
     async fn sessions_are_random_expiring_and_revocable() {
-        let password = Password::parse(&hash_password("example-password").unwrap()).unwrap();
-        let login = Login {
-            passwords: HashMap::from([("client".to_owned(),password)]),
-            inner: Mutex::new(Inner::default()),
-            capacity: Arc::new(tokio::sync::Semaphore::new(2)),
-        };
-        let token = login.exchange("client".into(),"example-password".into()).await.ok().unwrap();
+        let login = Login::new();
+        let token = login.issue("client".into()).ok().unwrap();
         let (client,key) = login.client(&token).unwrap();
         assert_eq!(client,"client");
         assert!(login.valid(&key));
