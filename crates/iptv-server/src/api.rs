@@ -22,6 +22,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/youtube/subscriptions", get(crate::youtube::subscriptions))
         .route("/api/v1/youtube/videos", get(crate::youtube::videos))
         .route("/api/v1/youtube/queue", get(crate::youtube::queue).put(crate::youtube::set_queue))
+        .route("/api/v1/youtube/watched", put(crate::youtube::watched))
+        .route("/api/v1/youtube/favorite", put(crate::youtube::favorite))
         .route("/api/v1/capabilities", get(capabilities))
         .route("/api/v1/portals", get(portals))
         .route("/api/v1/portals/{id}/connection", get(connection).post(connect))
