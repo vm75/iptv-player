@@ -6,6 +6,8 @@ test.beforeEach(async ({ page }) => {
     const w = window as any;
     const requests: any[] = [], commands: any[] = [];
     let favorite = false;
+    const profiles: any[] = JSON.parse(localStorage.getItem('test-profiles') ?? 'null') ??
+      [{ id: 1, account: 'test', client: 'tv', name: 'Test profile', default: true }];
     let hidden = false;
     let allowHttpMedia = false;
     let mediaScheme = 'https';
@@ -50,12 +52,24 @@ test.beforeEach(async ({ page }) => {
       let status = 200;
       if (path === 'health') data = { api: 1, status: 'ready' };
       else if (path === 'portals') data = [{ id: 'test', label: 'Test portal' }];
-      else if (path === 'profiles') data = [{ id: 1, account: 'test', client: 'tv', name: 'Test profile' }];
+      else if (path === 'profiles') {
+        if (request.method === 'POST') {
+          data = { id: profiles.length + 1, account: 'test', client: 'tv', name: request.body.name, default: false };
+          profiles.push(data);
+          localStorage.setItem('test-profiles', JSON.stringify(profiles));
+        } else data = profiles;
+      }
+      else if (path.startsWith('profiles/') && request.method === 'PUT') {
+        profiles.find(p => p.id === Number(path.split('/')[1])).name = request.body.name;
+        localStorage.setItem('test-profiles', JSON.stringify(profiles));
+        data = { updated: true };
+      }
       else if (path === 'history') {
         const view = url.searchParams.get('view');
         data = view === 'resume' && !watchedMovie ? [{ item: movie(), episode: null }]
           : view === 'next' && !watchedEpisode ? [historyEpisode]
           : view === 'live' && localStorage.getItem('test-recent-live') ? [{ item: channel, episode: null }] : [];
+        if (request.profileId === 2) data = [];
         if (view === 'next') { setTimeout(() => reply({ status, data }), 700); return; }
       }
       else if (path === 'categories') {
@@ -342,4 +356,25 @@ test('revisiting a cached page avoids duplicate catalog and history reads', asyn
   expect(await count('/api/v1/catalog?')).toBe(catalog);
   await page.evaluate(() => (window as any).a3Test.event('catalog'));
   await expect.poll(() => count('/api/v1/catalog?')).toBeGreaterThan(catalog);
+});
+
+test('profile management creates and switches profiles without another connection', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('region', { name: 'Continue Watching' }).getByText('Authorized test movie')).toBeVisible();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Profile Management', exact: true }).click();
+  await page.getByRole('button', { name: '+ Add Profile', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add profile' });
+  await dialog.getByRole('textbox', { name: 'Profile name' }).fill('Family');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await page.locator('.row-main').filter({ hasText: 'Family' }).click();
+  await expect(page.locator('.profile-control').getByRole('button', { name: /Family/ })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.some(
+    (r: any) => r.profileId === 2 && r.path?.startsWith('/api/v1/history?')))).toBe(true);
+  await expect(page.getByRole('region', { name: 'Continue Watching' }).getByText('Authorized test movie')).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('.profile-control').getByRole('button', { name: /Family/ })).toBeVisible();
+  await page.locator('.profile-control').getByRole('button', { name: /Family/ }).click();
+  await page.locator('.profile-popover').getByRole('button', { name: 'Test profile', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Continue Watching' }).getByText('Authorized test movie')).toBeVisible();
 });
