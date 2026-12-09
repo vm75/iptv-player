@@ -52,8 +52,13 @@ fn client(id: &str, token: &str, account: &str, profile: &str) -> Client {
 }
 
 async fn request(router: &Router, method: &str, path: &str, token: Option<&str>, payload: Option<Value>) -> (StatusCode, Value) {
+    profile_request(router, method, path, token, None, payload).await
+}
+
+async fn profile_request(router: &Router, method: &str, path: &str, token: Option<&str>, profile: Option<i64>, payload: Option<Value>) -> (StatusCode, Value) {
     let mut req = Request::builder().method(method).uri(path);
     if let Some(token) = token { req = req.header("authorization", format!("Bearer {token}")); }
+    if let Some(profile) = profile { req = req.header("x-profile-id", profile.to_string()); }
     let body = if let Some(payload) = payload {
         req = req.header("content-type", "application/json");
         Body::from(payload.to_string())
@@ -130,6 +135,27 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
     assert_eq!(next[0]["item"]["kind"], "episode");
     assert_eq!(next[0]["episode"][2], "one");
     assert_eq!(next[0]["catalog_id"], "catalog-show");
+    // A single connection may create additional profiles, without acquiring another
+    // administrator-provisioned profile or any profile on another portal.
+    let (status, child) = request(&router,"POST","/api/v1/profiles",Some(A),Some(json!({"name":"Guest"}))).await;
+    assert_eq!(status,StatusCode::OK);
+    let child_id=child["id"].as_i64().unwrap();
+    assert_eq!(request(&router,"GET","/api/v1/profiles",Some(A),None).await.1.as_array().unwrap().len(),2);
+    assert_eq!(request(&router,"GET","/api/v1/profiles",Some(B),None).await.1.as_array().unwrap().len(),1);
+    for token in [B,C] {
+        assert_eq!(profile_request(&router,"GET",path,Some(token),Some(child_id),None).await.0,StatusCode::FORBIDDEN);
+    }
+    assert_eq!(profile_request(&router,"GET",path,Some(A),Some(app.authenticate(B).unwrap().profile),None).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(profile_request(&router,"GET",path,Some(A),Some(child_id),None).await.1["items"][0]["watched"],false);
+    assert_eq!(profile_request(&router,"GET","/api/v1/history?view=next",Some(A),Some(child_id),None).await.1,json!([]));
+    assert_eq!(profile_request(&router,"PUT","/api/v1/favorites",Some(A),Some(child_id),Some(json!({"kind":"movie","id":"same-id","value":true}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET",path,Some(A),None).await.1["items"][0]["favorite"],true);
+    assert_eq!(request(&router,"GET",path,Some(B),None).await.1["items"][0]["favorite"],true);
+    assert_eq!(request(&router,"GET",path,Some(C),None).await.1["items"][0]["favorite"],false);
+    assert_eq!(profile_request(&router,"PUT","/api/v1/watch",Some(A),Some(child_id),Some(json!({"kind":"movie","id":"same-id","watched":true}))).await.0,StatusCode::OK);
+    let rename=format!("/api/v1/profiles/{child_id}");
+    assert_eq!(request(&router,"PUT",&rename,Some(A),Some(json!({"name":"Family"}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET","/api/v1/profiles",Some(A),None).await.1[1]["name"],"Family");
     app.stop().await;
     drop(router);
     drop(app);
@@ -138,6 +164,8 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
     let key = iptv_library::portal_account_key("http://127.0.0.1:9/stalker_portal/server/load.php", "02:00:00:00:00:01");
     let profile = db.profile(&key, "Alice").unwrap();
     assert_eq!(db.watch_state(profile, "movie", "same-id").unwrap(), Some((0, true)));
+    assert_eq!(db.connection_profiles(&key,"a",profile).unwrap()[1].name,"Family");
+    assert_eq!(db.watch_state(child_id,"movie","same-id").unwrap(),Some((0,true)));
 }
 
 #[tokio::test]
@@ -204,7 +232,8 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert_eq!(request(&router,"GET","/api/v1/search?q=Movie",Some(A),None).await.1["items"][0]["id"], "7");
     assert_eq!(request(&router,"PUT","/api/v1/favorites",Some(A),Some(json!({"kind":"movie","id":"7","value":true}))).await.0, StatusCode::OK);
     assert_eq!(request(&router,"GET","/api/v1/catalog?kind=movie",Some(A),None).await.1["items"][0]["favorite"], true);
-    assert_eq!(request(&router,"GET","/api/v1/favorites",Some(B),None).await.1,json!([]));
+    assert_eq!(request(&router,"GET","/api/v1/favorites",Some(B),None).await.1[0]["id"],"7");
+    assert_eq!(request(&router,"GET","/api/v1/favorites",Some(C),None).await.1,json!([]));
     let (status, session) = request(&router,"POST","/api/v1/playback",Some(A),Some(json!({"kind":"movie","id":"7"}))).await;
     assert_eq!(status,StatusCode::OK);
     assert_eq!(session["url"],"https://media.invalid/movie?token=fixture");
