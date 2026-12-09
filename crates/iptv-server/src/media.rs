@@ -10,7 +10,7 @@ use tokio::sync::oneshot;
 pub async fn visible(app: &Shared, grant: &Grant, kind: &str, id: &str) -> Result<Entry> {
     if !api::identifier(id) { return Err(Error::invalid()); }
     let (profile, kind, id) = (grant.profile, kind.to_owned(), id.to_owned());
-    app.store.run(move |db| db.entry(profile, &kind, &id))
+    app.reads.run(move |db| db.entry(profile, &kind, &id))
         .await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)
 }
 
@@ -91,7 +91,7 @@ pub struct SeriesQuery { id: String }
 
 async fn series_status(app: &Shared, profile: i64, id: &str) -> Result<iptv_library::SeriesStatus> {
     let id = id.to_owned();
-    app.store.run(move |db| db.series_status(profile, &id)).await.map_err(|_| Error::internal())
+    app.reads.run(move |db| db.series_status(profile, &id)).await.map_err(|_| Error::internal())
 }
 
 pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<SeriesQuery>) -> Result<Json<Value>> {
@@ -149,7 +149,7 @@ pub async fn search(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
     let grant = api::auth(&app, &headers).await?;
     let limit = q.limit.unwrap_or(50);
     if !(1..=200).contains(&limit) || q.q.len()>512 {return Err(Error::invalid());}
-    let rows = app.store.run(move |db| db.search(grant.profile, &q.q, limit, q.offset))
+    let rows = app.reads.run(move |db| db.search(grant.profile, &q.q, limit, q.offset))
         .await.map_err(|_| Error::internal())?;
     let portal = app.portal(&grant);
     Ok(Json(json!({"items":rows.into_iter().map(|row| api::entry(row, portal.artwork_base())).collect::<Vec<_>>(),"limit":limit})))
@@ -158,48 +158,18 @@ pub async fn search(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
 #[derive(Deserialize)]
 pub struct FavoriteQuery {
     kind: Option<String>,
-    #[serde(default)] sync: bool,
-    #[serde(default)] force: bool,
     limit: Option<u32>,
     #[serde(default)] offset: u32,
 }
 
 pub async fn favorites(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<FavoriteQuery>) -> Result<Json<Value>> {
     let grant = api::auth(&app, &headers).await?;
-    let kind = q.kind.as_deref().map(api::kind).transpose()?;
+    if let Some(kind) = q.kind.as_deref() { api::kind(kind)?; }
     let limit = q.limit.unwrap_or(200);
     if !(1..=200).contains(&limit) { return Err(Error::invalid()); }
     let portal = app.portal(&grant);
-    let mut cold_error = None;
-    if q.sync || q.force {
-        // Movies and Series share the provider's single VOD favorite list.
-        let scopes = match kind {
-            Some(iptv_providers::stalker::Kind::Live) => vec![iptv_providers::stalker::Kind::Live],
-            Some(_) => vec![iptv_providers::stalker::Kind::Movie],
-            None => vec![iptv_providers::stalker::Kind::Movie, iptv_providers::stalker::Kind::Live],
-        };
-        for scope in scopes {
-            let account = portal.key.clone();
-            let vod = scope != iptv_providers::stalker::Kind::Live;
-            let freshness = app.store.run(move |db| db.portal_favorites_fresh(&account, vod))
-                .await.map_err(|_| Error::internal())?;
-            if q.force || freshness.is_none() {
-                if let Err(error) = fetch_portal_favorites(app.clone(), grant.clone(), scope, None, !q.force).await {
-                    if q.force { return Err(error); }
-                    cold_error = Some(error);
-                }
-            } else if freshness == Some(false) {
-                // Serve the last good snapshot now and invalidate after refresh.
-                let (app, grant) = (app.clone(), grant.clone());
-                tokio::spawn(async move { let _ = fetch_portal_favorites(app, grant, scope, None, true).await; });
-            }
-        }
-    }
-    let rows = app.store.run(move |db| db.server_favorite_entries(grant.profile, q.kind.as_deref(), false, limit, q.offset))
+    let rows = app.reads.run(move |db| db.server_favorite_entries(grant.profile, q.kind.as_deref(), false, limit, q.offset))
         .await.map_err(|_| Error::internal())?;
-    if rows.is_empty() && q.offset == 0 {
-        if let Some(error) = cold_error { return Err(error); }
-    }
     Ok(Json(json!(rows.into_iter().map(|r| api::entry(r, portal.artwork_base())).collect::<Vec<_>>())))
 }
 
@@ -212,19 +182,21 @@ pub async fn favorite(State(app): State<Shared>, headers: HeaderMap, Json(q): Js
     let kind = kind_name(api::kind(&q.kind)?);
     if !api::identifier(&q.id) {return Err(Error::invalid());}
     let events = app.events.clone();
+    let portal = app.portal(&grant);
     let changed = app.store.run(move |db| {
         if db.entry(grant.profile,kind,&q.id)?.is_none(){return Ok(false);}
         db.favorite(grant.profile,kind,&q.id,q.value)?;
-        events.publish(grant.account,None,"favorites");
+        events.publish(grant.account,Some(grant.profile),"favorites");
         Ok::<_,rusqlite::Error>(true)
     }).await.map_err(|_| Error::internal())?;
     if !changed {return Err(Error::missing());}
+    portal.favorite_sync.notify_one();
     Ok(Json(json!({"updated":true})))
 }
 
 pub async fn portal_favorites(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant=api::auth(&app,&headers).await?;
-    let rows=app.store.run(move |db| db.server_favorite_entries(grant.profile,None,true,200,0))
+    let rows=app.reads.run(move |db| db.server_favorite_entries(grant.profile,None,true,200,0))
         .await.map_err(|_|Error::internal())?;
     let portal = app.portal(&grant);
     Ok(Json(json!(rows.into_iter().map(|r| api::entry(r, portal.artwork_base())).collect::<Vec<_>>())))
@@ -237,11 +209,19 @@ pub struct PortalFavorite {kind:String, toggle:Option<String>}
 pub async fn refresh_portal_favorites(State(app):State<Shared>,headers:HeaderMap,Json(q):Json<PortalFavorite>) -> Result<Json<Value>> {
     let grant=api::auth(&app,&headers).await?;
     let kind=api::kind(&q.kind)?;
-    let toggle=if let Some(id)=q.toggle {
+    if let Some(id)=q.toggle {
         let row=visible(&app,&grant,kind_name(kind),&id).await?;
-        Some(if q.kind=="live" {row.item.id} else {series_id(&row)})
-    }else{None};
-    let count = fetch_portal_favorites(app, grant, kind, toggle, false).await?;
+        let portal=app.portal(&grant);
+        let events=app.events.clone();
+        app.store.run(move |db| {
+            db.favorite(grant.profile,kind_name(kind),&id,!row.favorite)?;
+            events.publish(grant.account,Some(grant.profile),"favorites");
+            Ok::<_,rusqlite::Error>(())
+        }).await.map_err(|_|Error::internal())?;
+        portal.favorite_sync.notify_one();
+        return Ok(Json(json!({"scheduled":true})));
+    }
+    let count = fetch_portal_favorites(app, grant, kind, None, false).await?;
     Ok(Json(json!({"count":count})))
 }
 
@@ -262,7 +242,54 @@ async fn fetch_portal_favorites(app: Shared, grant: Grant, kind: iptv_providers:
         portal.commands.send(Command::PortalFavorites{account:portal.key.clone(),kind,toggle,reply})
             .map_err(|_|Error::portal())?;
         let count=done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
-        app.events.publish(grant.account,None,"favorites");
         Ok(count)
     }).await.map_err(|_|Error::internal())?
+}
+
+pub(crate) async fn reconcile_once(app: &Shared, grant: &Grant, kind: iptv_providers::stalker::Kind) -> Result<bool> {
+    let portal=app.portal(grant);
+    let mut connection=tokio::time::timeout(std::time::Duration::from_secs(10),portal.lock())
+        .await.map_err(|_|Error::busy())?;
+    let account=portal.key.clone();
+    let vod=kind!=iptv_providers::stalker::Kind::Live;
+    let importing=app.reads.run(move |db| db.needs_favorite_import(&account,vod))
+        .await.map_err(|_|Error::internal())?;
+    portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
+    let (reply,done)=oneshot::channel();
+    portal.commands.send(Command::ReconcileFavorites{account:portal.key.clone(),
+        default_profile:grant.base_profile,kind,reply}).map_err(|_|Error::portal())?;
+    let result=done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal());
+    if importing {
+        let account=portal.key.clone();
+        if app.reads.run(move |db| db.needs_favorite_import(&account,vod)).await == Ok(false) {
+            app.events.publish(grant.account.clone(),Some(grant.base_profile),"favorites");
+        }
+    }
+    result
+}
+
+/// One reconciler per portal. The durable profile union is the source of
+/// truth; failed or interrupted writes are retried after restart.
+pub async fn maintain_favorites(app: Shared, grant: Grant) {
+    let portal=app.portal(&grant);
+    let mut shutdown=app.shutdown.subscribe();
+    let mut delay=std::time::Duration::from_secs(5);
+    loop {
+        if *shutdown.borrow() { break; }
+        tokio::select! {
+            _=shutdown.changed()=>break,
+            _=portal.favorite_sync.notified()=>{},
+            _=tokio::time::sleep(delay)=>{},
+        }
+        if *shutdown.borrow() { break; }
+        let mut complete=true;
+        for kind in [iptv_providers::stalker::Kind::Movie,iptv_providers::stalker::Kind::Live] {
+            if *shutdown.borrow() { return; }
+            match reconcile_once(&app,&grant,kind).await {
+                Ok(done)=>complete &= done,
+                Err(_)=>{ complete=false; eprintln!("portal favorites sync deferred"); }
+            }
+        }
+        delay=std::time::Duration::from_secs(if complete {300} else {30});
+    }
 }
