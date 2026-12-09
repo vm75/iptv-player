@@ -136,6 +136,13 @@ impl Library {
             .optional()?
             .unwrap_or(false))
     }
+    /// A completed snapshot remains usable while automatic sync skips recent work.
+    pub fn category_fresh(&self, account: &str, kind: &str, category: &str) -> Result<bool> {
+        self.db.query_row(
+            "SELECT complete AND updated >= unixepoch()-21600 FROM sync_state WHERE account=?1 AND kind=?2 AND category=?3",
+            params![account, kind, category], |row| row.get(0),
+        ).optional().map(|value| value.unwrap_or(false))
+    }
     pub fn merge_category(
         &mut self,
         account: &str,
