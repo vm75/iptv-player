@@ -177,6 +177,13 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
   const [mobileOpen, setMobileOpen] = useState(false);
   const [pendingProfile, setPendingProfile] = useState<number>();
   const profileButton = useRef<HTMLButtonElement>(null);
+  const profileMenu = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!profileOpen) return;
+    const target = profileMenu.current?.querySelector<HTMLButtonElement>('button[data-active-profile="true"]')
+      ?? profileMenu.current?.querySelector<HTMLButtonElement>('button');
+    target?.focus({ preventScroll: true });
+  }, [profileOpen]);
   const menuButton = useRef<HTMLButtonElement>(null);
   const info = useLoad('identity', identityRevision, async () => {
     const health = await api.health();
@@ -317,8 +324,8 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     </div>
       <div className="sidebar-body"><div className="profile-control">
         <Button ref={profileButton} aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}><span className="avatar">●</span><strong>{info.value?.profile.name ?? grant.label}</strong><ChevronDown /></Button>
-        {profileOpen && <div className="profile-popover panel">
-          {info.value?.profiles.map(profile => <Button key={profile.id} primary={profile.id === info.value?.profile.id} onClick={() => {
+        {profileOpen && <div className="profile-popover panel" ref={profileMenu}>
+          {info.value?.profiles.map(profile => <Button key={profile.id} primary={profile.id === info.value?.profile.id} data-active-profile={profile.id === info.value?.profile.id} onClick={() => {
             if (profile.id === info.value?.profile.id) { setProfileOpen(false); profileButton.current?.focus(); }
             else switchProfile(profile.id);
           }}>{profile.name}</Button>)}
@@ -936,7 +943,7 @@ function ServerSettings({ api, bridge, grant, portal, portalId, profile, profile
   const [tab, setTab] = useViewState('server-settings-tab', initialTab ?? 'Portal Management');
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
-  return <><Heading title="Settings" /><div className="settings-layout"><aside className="panel settings-nav">{['Portal Management', 'Profile Management', 'Local Library', 'YouTube'].map(name => <Button key={name} primary={name === tab} onClick={() => setTab(name)}>{name}</Button>)}</aside>
+  return <><Heading title="Settings" /><div className="settings-layout"><aside className="panel settings-nav">{['Portal Management', 'Profile Management', 'Local Library', 'YouTube'].map(name => <Button key={name} primary={name === tab} aria-selected={name === tab} onClick={() => setTab(name)}>{name}</Button>)}</aside>
     <section className="panel settings-main">{tab !== 'Profile Management' && <h2>{tab}</h2>}{tab === 'Profile Management' ? <ProfileManagement api={api} profile={profile} profiles={profiles} switchProfile={switchProfile} refreshProfiles={refreshProfiles} /> : tab === 'Portal Management' ? <><p>{portal}</p>
       <p className="muted">Portal connections are provisioned on the server.</p><Button onClick={choose}>Choose connection</Button>
       {tab === 'Portal Management' && <><Button disabled={busy} onClick={() => { setBusy(true); void api.connection(portalId, true).then(() => setStatus('Portal connected'), e => setStatus(errorText(e))).finally(() => setBusy(false)); }}>Connect portal</Button>
