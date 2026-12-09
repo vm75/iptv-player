@@ -359,7 +359,7 @@ async fn profile_ids(app: &Shared, profile: i64, key: &'static str) -> Result<Ha
     app.store.run(move |db| db.preference(profile,key).map(read_ids)).await.map_err(|_| Error::internal())
 }
 async fn subscription_feed(app: &Shared, headers: &HeaderMap, _query: &Browse) -> Result<Json<Value>> {
-    api::auth(app,headers).await?;
+    let grant = api::auth(app,headers).await?;
     let mut value = refresh_feed(app).await?;
     let watched = profile_ids(app,grant.profile,WATCHED_KEY).await?;
     let favorites = profile_ids(app,grant.profile,FAVORITES_KEY).await?;
