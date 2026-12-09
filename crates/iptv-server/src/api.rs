@@ -7,7 +7,7 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
-use iptv_core::{kind_name, Command};
+use iptv_core::{diagnostics, kind_name, Command};
 use iptv_library::{Entry, PersonalView};
 use iptv_providers::stalker::Kind;
 use serde::Deserialize;
@@ -46,8 +46,22 @@ async fn log_slow_request(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let route = request.extensions().get::<MatchedPath>().map(|p| p.as_str().to_owned()).unwrap_or_default();
     let started = std::time::Instant::now();
-    let response = next.run(request).await;
+    let id = diagnostics::id();
+    diagnostics::log(format_args!("api start id={id} method={method} route={route}"));
+    let response = if diagnostics::enabled() {
+        let future = next.run(request);
+        tokio::pin!(future);
+        loop {
+            tokio::select! {
+                response = &mut future => break response,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+                    diagnostics::log(format_args!("api pending id={id} method={method} route={route} elapsed_ms={}", started.elapsed().as_millis()));
+                }
+            }
+        }
+    } else { next.run(request).await };
     let elapsed = started.elapsed().as_millis();
+    diagnostics::log(format_args!("api end id={id} method={method} route={route} status={} elapsed_ms={elapsed}", response.status().as_u16()));
     if elapsed >= 500 {
         eprintln!("slow API: {method} {route} status={} duration_ms={elapsed}", response.status().as_u16());
     }
@@ -263,9 +277,12 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
         query.category.as_ref().is_some_and(|c| c == "*" || !identifier(c)) {
         return Err(Error::invalid());
     }
+    diagnostics::log(format_args!("catalog read kind={kind} category_selected={} filtered={} limit={limit} offset={}", query.category.is_some(), !query.q.is_empty(), query.offset));
     let rows = app.reads.run(move |db| db.server_catalog(grant.profile, kind, query.category.as_deref(),
         &query.q, limit, query.offset)).await.map_err(|_| Error::internal())?;
     let portal = app.portal(&grant);
+    diagnostics::log(format_args!("catalog result kind={kind} rows={}", rows.len()));
+    let _trace = diagnostics::Span::new("catalog.serialize");
     Ok(Json(json!({"items": rows.into_iter().map(|row| entry(row, portal.artwork_base())).collect::<Vec<_>>(), "limit": limit})))
 }
 
@@ -293,6 +310,8 @@ async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Jso
 }
 
 async fn refresh_categories(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind) -> Result<Vec<iptv_library::Category>> {
+    let _trace = diagnostics::Span::new("catalog.refresh_categories");
+    diagnostics::log(format_args!("catalog refresh categories kind={}", kind_name(kind)));
     let (reply, result) = oneshot::channel();
     portal.commands.send(Command::Categories(portal.key.clone(), kind, reply)).map_err(|_| Error::portal())?;
     let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
@@ -306,11 +325,14 @@ async fn refresh_categories(app: &Shared, portal: &Portal, grant: &Grant, kind: 
 
 async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind, category: String,
                        refresh_live: bool, notify: bool) -> Result<usize> {
+    let _trace = diagnostics::Span::new("catalog.refresh_items");
+    diagnostics::log(format_args!("catalog refresh items kind={} notify={notify}", kind_name(kind)));
     let (reply, result) = oneshot::channel();
     portal.commands.send(Command::CategoryItems {
         account: portal.key.clone(), kind, id: category.clone(), refresh_live, reply,
     }).map_err(|_| Error::portal())?;
     let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+    diagnostics::log(format_args!("catalog provider result kind={} rows={}", kind_name(kind), rows.len()));
     let (key, account, events) = (portal.key.clone(), grant.account.clone(), app.events.clone());
     app.store.run(move |db| {
         db.merge_category(&key, kind_name(kind), &category, &rows, true)?;
@@ -341,9 +363,10 @@ pub async fn maintain_catalog(app: Shared, grant: Grant) {
 
 fn start_catalog_sync(app: Shared, grant: Grant) {
     let portal = app.portal(&grant);
-    let Ok(permit) = portal.catalog_sync.clone().try_acquire_owned() else { return; };
+    let Ok(permit) = portal.catalog_sync.clone().try_acquire_owned() else { diagnostics::log(format_args!("catalog sync already running")); return; };
     tokio::spawn(async move {
         let _permit = permit;
+        let _trace = diagnostics::Span::new("catalog.background_sync");
         let mut shutdown = app.shutdown.subscribe();
         if *shutdown.borrow() { return; }
         tokio::select! {
@@ -360,6 +383,7 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
                         }
                         Ok(true)
                     }).await.unwrap_or(false);
+                    diagnostics::log(format_args!("catalog freshness kind={} warm={warm}",kind_name(kind)));
                     if warm { continue; }
                     let mut state = portal.lock().await;
                     if portal.connect(&mut state, grant.profile).await.is_err() { return; }
@@ -457,6 +481,7 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
         _ => return Err(Error::invalid()),
     };
     let portal = app.portal(&grant);
+    diagnostics::log(format_args!("history read view={}", query.view.as_deref().filter(|v| matches!(*v,"recent"|"live"|"resume"|"next")).unwrap_or("recent")));
     let rows = app.history_reads.run(move |db| {
         let mut rows = Vec::new();
         for mut row in db.personal_items(grant.profile, view, 50)? {
