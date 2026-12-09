@@ -188,6 +188,7 @@ impl Library {
 
     /// Server favorite lists start with the small indexed favorite sets, never
     /// the entire media catalog or episode hierarchy. Only hydrate matching titles.
+    /// Unary + on pf.id removes column affinity so SQLite uses the expression-index key.
     pub fn server_favorite_entries(&self, profile: i64, kind: Option<&str>, portal_only: bool,
                                    limit: u32, offset: u32) -> Result<Vec<Entry>> {
         let account = self.profile_account(profile)?;
@@ -200,7 +201,7 @@ impl Library {
             UNION
             SELECT m.kind,m.id FROM portal_favorites pf
               CROSS JOIN media m INDEXED BY media_provider_video ON m.account=pf.account
-                  AND m.kind IN ('movie','series') AND {SERIES_ID}=pf.id
+                  AND m.kind IN ('movie','series') AND {SERIES_ID}=+pf.id
               WHERE pf.account=?1 AND pf.scope='vod' AND (?2 IS NULL OR m.kind=?2)
           )
           SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),{}
