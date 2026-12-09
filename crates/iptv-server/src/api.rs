@@ -17,6 +17,13 @@ use tokio::sync::{broadcast, oneshot};
 pub fn router(app: Shared) -> Router {
     Router::new()
         .route("/api/v1/health", get(health))
+        .route("/api/v1/youtube/status", get(crate::youtube::status))
+        .route("/api/v1/youtube/connect", post(crate::youtube::connect).delete(crate::youtube::disconnect))
+        .route("/api/v1/youtube/subscriptions", get(crate::youtube::subscriptions))
+        .route("/api/v1/youtube/videos", get(crate::youtube::videos))
+        .route("/api/v1/youtube/queue", get(crate::youtube::queue).put(crate::youtube::set_queue))
+        .route("/api/v1/youtube/watched", put(crate::youtube::watched))
+        .route("/api/v1/youtube/favorite", put(crate::youtube::favorite))
         .route("/api/v1/capabilities", get(capabilities))
         .route("/api/v1/portals", get(portals))
         .route("/api/v1/portals/{id}/connection", get(connection).post(connect))
@@ -24,13 +31,15 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/profiles/{id}", put(rename_profile))
         .route("/api/v1/categories", get(categories).put(category_visibility))
         .route("/api/v1/catalog", get(catalog))
+        .route("/api/v1/catalog/counts", get(catalog_counts))
         .route("/api/v1/catalog/refresh", post(refresh))
         .route("/api/v1/catalog/sync", post(sync))
         .route("/api/v1/watch", get(watch).put(mark))
         .route("/api/v1/history", get(history))
         .route("/api/v1/events", get(events))
         .route("/api/v1/browser/events", get(browser_events))
-        .route("/api/v1/browser/artwork", get(crate::browser_media::artwork))
+        .route("/api/v1/browser/artwork", get(crate::artwork::get))
+        .route("/api/v1/artwork", get(crate::artwork::get))
         .route("/api/v1/browser/playback", post(crate::sessions::start_browser))
         .route("/api/v1/browser/stream/{client}/{ticket}", get(crate::browser_media::stream))
         .route("/api/v1/details", get(crate::media::details))
@@ -140,16 +149,21 @@ pub(crate) fn identifier(value: &str) -> bool {
 }
 
 // The raw provider JSON may contain commands, credentials or signed URLs.
-pub(crate) fn entry(row: Entry, artwork_base: &str) -> Value {
-    let artwork = entry_artwork(&row.item.raw, artwork_base);
+pub(crate) fn entry(app: &Shared, row: Entry, artwork_base: &str) -> Value {
+    let raw = serde_json::from_str(&row.item.raw).unwrap_or(Value::Null);
+    let artwork = resolve_entry_artwork(&raw, artwork_base);
+    let logo_available = row.item.kind == "live" && app.channel_logos.find(&row.item.title, &raw).is_some();
     json!({"id": row.item.id, "kind": row.item.kind, "parent": row.item.parent,
-        "title": row.item.title, "added": row.item.added, "favorite": row.favorite, "portal_favorite": row.portal_favorite,
-        "watched": row.watched, "position": row.position, "artwork": artwork})
+        "title": row.item.title, "channel_number": row.channel_number, "added": row.item.added, "favorite": row.favorite, "portal_favorite": row.portal_favorite,
+        "watched": row.watched, "position": row.position, "artwork": artwork, "logo_available": logo_available})
 }
 
 pub(crate) fn entry_artwork(raw: &str, base: &str) -> Option<String> {
-    let raw = serde_json::from_str(raw).ok()?;
-    let artwork = iptv_core::artwork::artwork_url(&raw)?;
+    resolve_entry_artwork(&serde_json::from_str(raw).ok()?, base)
+}
+
+fn resolve_entry_artwork(raw: &Value, base: &str) -> Option<String> {
+    let artwork = iptv_core::artwork::artwork_url(raw)?;
     iptv_core::artwork::resolve_artwork_url(base, &artwork)
 }
 
@@ -244,6 +258,13 @@ async fn categories(State(app): State<Shared>, headers: HeaderMap, Query(query):
         "hidden": r.hidden})).collect::<Vec<_>>())))
 }
 
+async fn catalog_counts(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<CategoryQuery>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    let kind = kind_name(kind(&query.kind)?);
+    let counts = app.reads.run(move |db| db.catalog_counts(grant.profile, kind)).await.map_err(|_| Error::internal())?;
+    Ok(Json(json!({"all": counts.all, "favorites": counts.favorites, "categories": counts.categories})))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CategoryVisibility { kind: String, id: String, hidden: bool }
@@ -306,7 +327,7 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
     let portal = app.portal(&grant);
     diagnostics::log(format_args!("catalog result kind={kind} rows={}", rows.len()));
     let _trace = diagnostics::Span::new("catalog.serialize");
-    Ok(Json(json!({"items": rows.into_iter().map(|row| entry(row, portal.artwork_base())).collect::<Vec<_>>(), "limit": limit})))
+    Ok(Json(json!({"items": rows.into_iter().map(|row| entry(&app, row, portal.artwork_base())).collect::<Vec<_>>(), "limit": limit})))
 }
 
 #[derive(Deserialize)]
@@ -451,7 +472,7 @@ async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Quer
     if !identifier(&query.id) { return Err(Error::invalid()); }
     let row = app.reads.run(move |db| db.entry(grant.profile, kind, &query.id))
         .await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
-    Ok(Json(entry(row, app.portal(&grant).artwork_base())))
+    Ok(Json(entry(&app, row, app.portal(&grant).artwork_base())))
 }
 
 #[derive(Deserialize)]
@@ -505,7 +526,7 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
     };
     let portal = app.portal(&grant);
     diagnostics::log(format_args!("history read view={}", query.view.as_deref().filter(|v| matches!(*v,"recent"|"live"|"resume"|"next")).unwrap_or("recent")));
-    let rows = app.history_reads.run(move |db| {
+    let rows = app.history_reads.clone().run(move |db| {
         let mut rows = Vec::new();
         for mut row in db.personal_items(grant.profile, view, 50)? {
             let mut known_catalog_id = None;
@@ -521,7 +542,7 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
                 (None, Some(e)) => db.series_catalog_id(grant.profile, &e.0)?,
                 (None, None) => None,
             };
-            rows.push(json!({"item": entry(row.entry, portal.artwork_base()), "episode": row.episode,
+            rows.push(json!({"item": entry(&app, row.entry, portal.artwork_base()), "episode": row.episode,
                 "catalog_id": catalog_id, "last_played": row.last_played}));
         }
         Ok::<_, rusqlite::Error>(rows)

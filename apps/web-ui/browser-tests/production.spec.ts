@@ -60,7 +60,13 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
   await page.getByRole('button', { name: /^Sort:/ }).click();
   await page.getByRole('button', { name: 'Last update (newest first)' }).click();
   await page.getByRole('checkbox', { name: 'Pin favorites' }).uncheck();
+  const pin = page.getByRole('checkbox', { name: 'Pin favorites' });
+  await pin.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(pin).toBeFocused();
   await movie.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(movie).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Movie', exact: true }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Play', exact: true }).click();
@@ -104,6 +110,9 @@ test('live preview expands and returns to the focused row with the same lease', 
   await page.getByRole('link', { name: 'Live TV' }).click();
   const channel = page.locator('.channel-list').getByRole('button', { name: 'News', exact: true });
   await expect(channel).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'All Channels (1)' })).toBeVisible();
+  await expect(channel.locator('.channel-number')).toHaveText('012');
+  await expect(channel.locator('img')).toHaveClass(/is-loaded/);
   const video = page.locator('video');
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0);
   if (process.env.IPTV_BROWSER_TEST_FORMAT !== 'webm') expect(segment).toBeTruthy();
@@ -134,4 +143,34 @@ test('keeps the catalog navigable on a narrow viewport', async ({ page }) => {
   await page.getByRole('searchbox').fill('Movie');
   await expect(page.getByRole('button', { name: /^Movie/ }).last()).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('YouTube external browser handoff uses a new tab and persists watched', async ({ page, context }) => {
+  let watched = false;
+  await page.route('**/api/v1/youtube/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    const video = { id: 'abcdefghijk', title: 'Browser YouTube upload', channel: 'Channel', published: '2026-01-01' };
+    let data: unknown = { items: [] };
+    if (path.endsWith('/status')) data = { configured: true, connected: true, can_manage: true, pending: false };
+    if (path.endsWith('/videos')) data = { items: watched ? [] : [video] };
+    if (path.endsWith('/watched')) { watched = true; data = { updated: true }; }
+    await route.fulfill({ json: data });
+  });
+  await context.route('https://www.youtube.com/**', route => route.fulfill({ body: 'YouTube destination' }));
+  await signIn(page);
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  await expect(page.locator('.subscriptions')).toBeVisible();
+  await expect(page.locator('.subscriptions input')).toHaveCount(0);
+  await page.getByRole('button', { name: /Browser YouTube upload/ }).first().click();
+  const popup = page.waitForEvent('popup');
+  const watchedUpdate = page.waitForResponse(response =>
+    response.request().method() === 'PUT' && new URL(response.url()).pathname === '/api/v1/youtube/watched');
+  await page.getByRole('button', { name: 'Play on YouTube' }).click();
+  const target = await popup;
+  await expect(target).toHaveURL('https://www.youtube.com/watch?v=abcdefghijk');
+  // Return to the IPTV tab before checking its refreshed UI in Firefox.
+  await target.close();
+  expect((await watchedUpdate).ok()).toBe(true);
+  await expect(page.getByText('No videos found')).toBeVisible();
+  expect(watched).toBe(true);
 });

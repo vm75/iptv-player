@@ -5,6 +5,7 @@ declare global { interface Window { stalkerServer?: Bridge } }
 export type SavedGrant = { id: string; label: string; url: string; allowHttpMedia?: boolean };
 export interface ServerBridge {
   readonly platform: 'android' | 'browser';
+  openExternal(grantId: string, url: string): Promise<void>;
   list(): Promise<SavedGrant[]>;
   save(label: string, url: string, token: string, allowHttpMedia?: boolean): Promise<SavedGrant[]>;
   remove(grantId: string): Promise<SavedGrant[]>;
@@ -57,6 +58,7 @@ export class NativeServerBridge implements ServerBridge {
     });
   }
 
+  openExternal(grantId: string, url: string) { return this.call<void>({ type: 'openExternal', grantId, url }); }
   list() { return this.call<SavedGrant[]>({ type: 'list' }); }
   save(label: string, url: string, token: string, allowHttpMedia = false) {
     return this.call<SavedGrant[]>({ type: 'save', label, url, token, allowHttpMedia });
@@ -67,6 +69,14 @@ export class NativeServerBridge implements ServerBridge {
   }
   transport(grantId: string, profileId?: number): Transport {
     return {
+      async artwork(path, signal) {
+        const id = new URL(path, location.origin).searchParams.get('id') ?? '';
+        const query = new URLSearchParams({ grant: grantId, channel: id });
+        if (profileId !== undefined) query.set('profile', String(profileId));
+        const response = await fetch('/artwork?' + query, { signal });
+        if (!response.ok) throw new Error('Artwork unavailable');
+        return response.blob();
+      },
       request: (method: Method, path: string, body?: object, idempotencyKey?: string) =>
         this.call({ type: 'request', grantId, profileId, method, path, body, idempotencyKey }),
     };

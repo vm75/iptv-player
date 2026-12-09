@@ -279,6 +279,7 @@ fn selection(job: &Transfer, item: Option<Item>) -> Selection {
     });
     Selection {
         entry: Entry {
+            channel_number: None,
             item,
             favorite: false,
             portal_favorite: false,

@@ -1,6 +1,6 @@
 # Android TV and browser implementation plan
 
-**Status:** A0 through A4 accepted. A5.1 YouTube and SponsorBlock is next. See [roadmap](ROADMAP.md), [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md), [A3](A3-VERIFICATION.md), [A4](A4-VERIFICATION.md) and [known issues](KNOWN-ISSUES.md).
+**Status:** A0 through A4 and A5.1 are accepted. A5.2 is next. See [roadmap](ROADMAP.md), [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md), [A3](A3-VERIFICATION.md), [A4](A4-VERIFICATION.md) and [known issues](KNOWN-ISSUES.md).
 
 **Scope:** Rust server, one shared production React UI, Android TV and browser clients. Browser is the desktop client. A desktop wrapper may be considered as the final implementation step only if playback investigation demonstrates an unresolved browser limitation; it must reuse the same UI. Native desktop and Slint development are retired.
 
@@ -248,13 +248,11 @@ Accepted for A4 after owner Chromecast verification. See [A3 verification](A3-VE
 
 Implement the following subphases in order, using the shared React UI and platform adapters. Keep the [known-issues inventory](KNOWN-ISSUES.md) current.
 
-#### A5.1 — YouTube and SponsorBlock (next)
+#### A5.1 — YouTube external playback (accepted)
 
-- Review the existing mockup, A1 feasibility evidence and the capability/policy gates in section 9.
-- Implement supported Google account authorization, subscriptions, browsing and playback for Android TV and browsers through a shared server service and UI.
-- Investigate supported phone pairing separately. Implement SponsorBlock segment lookup, cache and preferences; validate segment timing, skip and undo on permitted players and owned/synthetic media. Do not enable unqualified automated skipping on YouTube.
-- Add server, shared UI, Playwright and Android verification; report capability differences and remaining limitations rather than simulate success.
-- **Exit:** permitted features verified on both clients, limitations documented.
+- Shared server and UI provide Google device authorization, subscriptions, browsing, external playback and profile-scoped watched flags on Android TV and browsers.
+- The external player handles playback, resume, ads and SponsorBlock.
+- The owner accepted the milestone after completing the remaining verification checks. See [A5.1 verification](A5.1-VERIFICATION.md) and [known issues](KNOWN-ISSUES.md).
 
 #### A5.2 — Remaining core features and investigation
 
@@ -298,7 +296,7 @@ CI: keep the current Rust checks and existing Python regression suite; add serve
 
 ## 13. Immediate next tasks
 
-1. Begin A5.1 YouTube and SponsorBlock from accepted A4, following section 9.
+1. Begin A5.2 from accepted A5.1, following the scope in section 11 and the roadmap.
 2. Reuse the production shared UI, Rust server and mockup; verify both clients with appropriate tests.
 3. Record capability limitations and new defects in [known issues](KNOWN-ISSUES.md), without broad UI refactoring.
 4. Follow the [roadmap](ROADMAP.md) for the subsequent phases.

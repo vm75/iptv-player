@@ -1,5 +1,6 @@
 """Launch the production Rust browser entry against an authorized synthetic portal."""
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,16 +23,23 @@ POSTER = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQ
 class BrowserPortal(Portal):
     def send(self, status, body, content_type="application/json"):
         query = parse_qs(urlsplit(self.path).query)
-        if status == 200 and query.get("action") == ["get_ordered_list"]:
+        action = query.get("action", [""])[0]
+        if status == 200 and action in ("get_ordered_list", "get_all_channels", "get_all_fav_channels"):
             envelope = json.loads(body)
             for item in envelope["js"]["data"]:
-                item["poster"] = "/poster.png"
+                if action != "get_ordered_list" or query.get("type") == ["itv"]:
+                    item["number"] = "12"
+                    item["logo"] = "/missing-logo.png"
+                else:
+                    item["poster"] = "/poster.png"
             body = json.dumps(envelope).encode()
         if status == 200 and self.server.hls and query.get("action") == ["create_link"] and query.get("type") == ["itv"]:
             body = body.replace(b"/media/live?", b"/media/master.m3u8?")
         return super().send(status, body, content_type)
 
     def do_GET(self):
+        if self.path == "/missing-logo.png":
+            return self.send(404, b"")
         if self.path == "/poster.png":
             if self.headers.get("Authorization") or self.headers.get("Cookie"):
                 return self.send(403, b"")
@@ -110,6 +118,15 @@ def main():
             path = root / name
             path.write_text(json.dumps(data))
             path.chmod(0o600)
+        # The cache must be sufficient to display a matching logo without reaching the public service.
+        logo_url = "https://logos.example.test/news.png"
+        (root / "library.channel-logos.json").write_text(json.dumps({
+            "names": {"news": [["News.test", "ZZ"]]},
+            "urls": {"News.test": logo_url},
+        }))
+        art_cache = root / "public-artwork"
+        art_cache.mkdir()
+        (art_cache / hashlib.sha256(logo_url.encode()).hexdigest()).write_bytes(POSTER)
         with subprocess.Popen([ROOT / "target/debug/iptv-server", root / "server.json"]) as process:
             signal.signal(signal.SIGTERM, lambda *_: process.terminate())
             try:

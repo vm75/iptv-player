@@ -48,11 +48,14 @@ impl Events {
 }
 
 pub struct App {
+    pub youtube: crate::youtube::Youtube,
     pub store: Store,
     pub reads: Store,
     pub history_reads: Store,
     pub portals: HashMap<String, Arc<Portal>>,
     grants: Vec<Grant>,
+    pub channel_logos: crate::channel_logos::ChannelLogos,
+    pub artwork: crate::artwork::ArtworkRelay,
     pub browser_media: Option<crate::browser_media::BrowserMedia>,
     pub sessions: crate::sessions::Sessions,
     pub events: Events,
@@ -66,9 +69,12 @@ impl App {
         if config.accounts.len() > 32 || config.clients.is_empty() || config.clients.len() > 128 {
             return Err("Invalid server configuration or account/client limits".into());
         }
+        let youtube = crate::youtube::Youtube::new(&config.database)?;
+        youtube.validate_owner(&config.clients)?;
         let mut accounts = HashMap::new();
         let mut keys = HashSet::new();
-        let browser_media = config.web_ui.as_ref().map(|_| crate::browser_media::BrowserMedia::new(&config.database)).transpose()?;
+        let browser_media = config.web_ui.as_ref().map(|_| crate::browser_media::BrowserMedia::new()).transpose()?;
+        let artwork = crate::artwork::ArtworkRelay::new(&config.database)?;
         for account in config.accounts {
             if !config::valid_id(&account.id) || account.label.trim().is_empty() ||
                 account.label.len() > 128 || accounts.contains_key(&account.id) {
@@ -141,7 +147,7 @@ impl App {
             (id, Arc::new(Portal::new(key, label, config, origins, store.clone())))).collect();
         let (shutdown, _) = watch::channel(false);
         let sessions = grants.iter().map(|grant| (grant.client.clone(), tokio::sync::Mutex::new(None))).collect();
-        Ok(Arc::new(Self { store, reads, history_reads, portals, grants, sessions, browser_media, events: Events::new(), shutdown }))
+        Ok(Arc::new(Self { youtube, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
     }
 
     /// Deterministic default: the first configured grant on each account.

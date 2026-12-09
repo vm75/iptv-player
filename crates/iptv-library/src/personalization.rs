@@ -263,22 +263,21 @@ impl Library {
                   AND m.kind IN ('movie','series') AND {SERIES_ID}=+pf.id
               WHERE pf.account=?1 AND pf.scope='vod' AND (?2 IS NULL OR m.kind=?2)") }
             else { "SELECT kind,id FROM favorites WHERE profile=?3 AND kind IN ('live','movie','series') AND (?2 IS NULL OR kind=?2)".to_owned() };
+        let visible = visible_favorite("?3");
         let portal_flag=if portal_only {portal_favorite_sql()} else {"0".into()};
         let sql = format!("WITH candidates AS MATERIALIZED ({candidates})
-          SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),{portal_flag}
+          SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),{portal_flag},
+            CASE WHEN m.kind='live' THEN {CHANNEL_NUMBER} END
           FROM candidates c CROSS JOIN media m ON m.account=?1 AND m.kind=c.kind AND m.id=c.id
           JOIN profiles p ON p.id=?3 AND p.account=m.account
           LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
           LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
-          WHERE (EXISTS(SELECT 1 FROM membership mc WHERE mc.account=m.account AND mc.kind=m.kind AND mc.id=m.id AND mc.category!='*'
-            AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=mc.kind AND x.category=mc.category)) OR
-            (NOT EXISTS(SELECT 1 FROM membership mc WHERE mc.account=m.account AND mc.kind=m.kind AND mc.id=m.id AND mc.category!='*')
-            AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=m.kind)))
+          WHERE {visible}
           ORDER BY {order},m.kind LIMIT ?4 OFFSET ?5",series_watched_sql("p.id"));
         let mut stmt=self.db.prepare_cached(&sql)?;
         let rows=stmt.query_map(params![account,kind,profile,limit,offset],|r|Ok(Entry {
             item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},
-            favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?
+            favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?,channel_number:r.get(10)?
         }))?;
         rows.collect()
     }
@@ -363,7 +362,7 @@ impl Library {
         let rows=s.query_map(params![profile,limit,collection],|r|{
             let series:Option<String>=r.get(9)?;
             let episode=if let Some(series)=series{Some((series,r.get(10)?,r.get(11)?,r.get(12)?))}else{None};
-            Ok(PersonalItem{entry:Entry{item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(14)?},episode,last_played:r.get(13)?})
+            Ok(PersonalItem{entry:Entry{channel_number:None,item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(14)?},episode,last_played:r.get(13)?})
         })?;rows.collect()
     }
     pub fn next_episode(&self,profile:i64,series:&str)->Result<Option<PersonalItem>>{
@@ -397,7 +396,7 @@ impl Library {
     }
     fn episode_item(&self,profile:i64,series:&str,e:&EpisodeState)->Result<PersonalItem>{
         let number=self.db.query_row("SELECT n.number FROM profiles p JOIN series_nodes n ON n.account=p.account WHERE p.id=?1 AND n.series=?2 AND n.season=?3 AND n.id=?4",params![profile,series,e.episode.season,e.episode.id],|r|r.get::<_,Option<String>>(0)).optional()?.flatten();
-        Ok(PersonalItem{entry:Entry{item:Item{id:e.episode.watch_id.clone(),kind:"episode".into(),parent:Some(series.into()),title:e.episode.title.clone(),raw:"{}".into(),added:None},favorite:e.favorite,watched:e.watched,position:e.position,portal_favorite:false},episode:Some((series.into(),e.episode.season.clone(),e.episode.id.clone(),number)),last_played:0})
+        Ok(PersonalItem{entry:Entry{channel_number:None,item:Item{id:e.episode.watch_id.clone(),kind:"episode".into(),parent:Some(series.into()),title:e.episode.title.clone(),raw:"{}".into(),added:None},favorite:e.favorite,watched:e.watched,position:e.position,portal_favorite:false},episode:Some((series.into(),e.episode.season.clone(),e.episode.id.clone(),number)),last_played:0})
     }
     pub fn adjacent_media(&self,profile:i64,kind:&str,id:&str,series:Option<&str>,direction:i32)->Result<Option<PersonalItem>>{
         if !matches!(direction,-1|1){return Err(rusqlite::Error::InvalidQuery);}

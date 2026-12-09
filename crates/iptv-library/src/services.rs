@@ -410,7 +410,7 @@ impl Library {
             AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category))
             ORDER BY (f.id IS NOT NULL) DESC,m.title COLLATE NOCASE,m.kind,m.id LIMIT ?3 OFFSET ?4").replace("COALESCE(w.watched,0)",&series_watched_sql("p.id"));
         let mut stmt=self.db.prepare(&sql)?;
-        let rows=stmt.query_map(params![profile,term,limit,offset],|r|Ok(Entry{item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?}))?;
+        let rows=stmt.query_map(params![profile,term,limit,offset],|r|Ok(Entry{channel_number:None,item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?}))?;
         rows.collect()
     }
     pub fn cache_metadata(&self,account:&str,kind:&str,id:&str,payload:&str)->Result<()> {

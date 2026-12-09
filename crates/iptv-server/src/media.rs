@@ -152,7 +152,7 @@ pub async fn search(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
     let rows = app.reads.run(move |db| db.search(grant.profile, &q.q, limit, q.offset))
         .await.map_err(|_| Error::internal())?;
     let portal = app.portal(&grant);
-    Ok(Json(json!({"items":rows.into_iter().map(|row| api::entry(row, portal.artwork_base())).collect::<Vec<_>>(),"limit":limit})))
+    Ok(Json(json!({"items":rows.into_iter().map(|row| api::entry(&app, row, portal.artwork_base())).collect::<Vec<_>>(),"limit":limit})))
 }
 
 #[derive(Deserialize)]
@@ -174,7 +174,7 @@ pub async fn favorites(State(app): State<Shared>, headers: HeaderMap, Query(q): 
     let rows = app.reads.run(move |db| db.server_favorite_entries_sorted(grant.profile, q.kind.as_deref(), false, limit, q.offset, sort))
         .await.map_err(|_| Error::internal())?;
     iptv_core::diagnostics::log(format_args!("favorites result rows={}",rows.len()));
-    Ok(Json(json!(rows.into_iter().map(|r| api::entry(r, portal.artwork_base())).collect::<Vec<_>>())))
+    Ok(Json(json!(rows.into_iter().map(|r| api::entry(&app, r, portal.artwork_base())).collect::<Vec<_>>())))
 }
 
 #[derive(Deserialize)]
@@ -203,7 +203,7 @@ pub async fn portal_favorites(State(app): State<Shared>, headers: HeaderMap) -> 
     let rows=app.reads.run(move |db| db.server_favorite_entries(grant.profile,None,true,200,0))
         .await.map_err(|_|Error::internal())?;
     let portal = app.portal(&grant);
-    Ok(Json(json!(rows.into_iter().map(|r| api::entry(r, portal.artwork_base())).collect::<Vec<_>>())))
+    Ok(Json(json!(rows.into_iter().map(|r| api::entry(&app, r, portal.artwork_base())).collect::<Vec<_>>())))
 }
 
 #[derive(Deserialize)]

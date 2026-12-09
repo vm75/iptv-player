@@ -1,9 +1,9 @@
-import { createContext, useContext, useState, useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
+import { createContext, useCallback, useContext, useState, useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { ChevronLeft, ChevronRight, Heart, Play, Search, X } from 'lucide-react';
 import { clock, type Media } from './catalog';
 
 export function Button({ primary, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; ref?: Ref<HTMLButtonElement> }) {
-  return <button type="button" {...props} className={`button ${primary ? 'selected' : ''} ${props.className ?? ''}`} />;
+  return <button type="button" onMouseDown={props.tabIndex === -1 ? event => event.preventDefault() : undefined} {...props} className={`button ${primary ? 'selected' : ''} ${props.className ?? ''}`} />;
 }
 
 export function IconButton({ label, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; ref?: Ref<HTMLButtonElement> }) {
@@ -35,27 +35,36 @@ export function Meter({ value }: { value: number }) {
 export function Artwork({ item, progress, badge }: { item: Media; progress?: number; badge?: boolean }) {
   return <div className="artwork" style={{ '--art': item.color } as CSSProperties}>
     <Thumbnail src={item.artwork} />
-    {badge && item.kind === 'YouTube' && <><span className="brand-badge"><Play size={12} fill="currentColor" /> YouTube</span><span className="duration">{clock(item.seconds ?? 0)}</span></>}
+    {badge && item.kind === 'YouTube' && <><span className="brand-badge"><Play size={12} fill="currentColor" /> YouTube</span>{item.seconds !== undefined && <span className="duration">{clock(item.seconds)}</span>}</>}
     {progress !== undefined && <Meter value={progress} />}
   </div>;
 }
 
 export const ArtworkLoader = createContext<((path: string, signal: AbortSignal) => Promise<Blob>) | undefined>(undefined);
 
-export function Thumbnail({ src }: { src?: string }) {
+export function Thumbnail({ src, fallback }: { src?: string; fallback?: string }) {
+  return <ThumbnailSource key={JSON.stringify([src, fallback])} src={src} fallback={fallback} />;
+}
+
+function ThumbnailSource({ src, fallback }: { src?: string; fallback?: string }) {
+  const [failed, setFailed] = useState(false);
+  const actual = failed ? fallback : src ?? fallback;
+  const fail = useCallback(() => setFailed(true), []);
+  const onError = !failed && src && fallback ? fail : undefined;
   const load = useContext(ArtworkLoader);
-  return src && load && src.startsWith('/api/v1/browser/artwork?')
-    ? <ServerThumbnail key={src} src={src} load={load} />
-    : <ThumbnailImage src={src} />;
+  return actual && load && actual.startsWith('/api/v1/artwork?')
+    ? <ServerThumbnail key={actual} src={actual} load={load} onError={onError} />
+    : <ThumbnailImage src={actual} onError={onError} />;
 }
 
-function ThumbnailImage({ src }: { src?: string }) {
+function ThumbnailImage({ src, onError }: { src?: string; onError?: () => void }) {
   return src ? <img key={src} className="thumbnail" src={src} alt="" loading="lazy" decoding="async"
-    onError={event => { event.currentTarget.hidden = true; }} /> : null;
+    onLoad={event => event.currentTarget.classList.add('is-loaded')}
+    onError={event => { event.currentTarget.hidden = true; onError?.(); }} /> : null;
 }
 
-function ServerThumbnail({ src, load }: {
-  src: string; load: (path: string, signal: AbortSignal) => Promise<Blob>;
+function ServerThumbnail({ src, load, onError }: {
+  src: string; load: (path: string, signal: AbortSignal) => Promise<Blob>; onError?: () => void;
 }) {
   const marker = useRef<HTMLSpanElement>(null);
   const [url, setUrl] = useState<string>();
@@ -69,7 +78,7 @@ function ServerThumbnail({ src, load }: {
         if (request.signal.aborted) return;
         objectUrl = URL.createObjectURL(blob);
         setUrl(objectUrl);
-      }).catch(() => {});
+      }).catch(() => { if (!request.signal.aborted) onError?.(); });
     }, { rootMargin: '150px' });
     if (marker.current) observer.observe(marker.current);
     return () => {
@@ -77,14 +86,14 @@ function ServerThumbnail({ src, load }: {
       request.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [src, load]);
-  return url ? <ThumbnailImage src={url} /> : <span ref={marker} aria-hidden="true" className="thumbnail-observer" />;
+  }, [src, load, onError]);
+  return url ? <ThumbnailImage src={url} onError={onError} /> : <span ref={marker} aria-hidden="true" className="thumbnail-observer" />;
 }
 
 export function Favorite({ title, active, portal, action }: { title: string; active: boolean; portal?: boolean; action: () => void }) {
   const highlighted = active || portal;
   const label = `${active ? 'Remove' : 'Add'} ${title} ${active ? 'from' : 'to'} ${portal ? 'profile favorites (portal favorite)' : 'favorites'}`;
-  return <IconButton className={`favorite ${highlighted ? 'is-favorite' : ''}`} label={label} aria-pressed={active} onClick={action}><Heart fill={highlighted ? 'currentColor' : 'none'} /></IconButton>;
+  return <IconButton tabIndex={-1} className={`favorite ${highlighted ? 'is-favorite' : ''}`} label={label} aria-pressed={active} onClick={action}><Heart fill={highlighted ? 'currentColor' : 'none'} /></IconButton>;
 }
 
 export function Card({ item, open, favorite, active, portalFavorite, progress, caption, onHold, passiveFavorite }: {
@@ -131,7 +140,7 @@ export function Card({ item, open, favorite, active, portalFavorite, progress, c
         event.preventDefault();
         if (event.button === 2 || (event.button === 0 && event.detail === 0)) onHold();
       })}>
-      {item.kind === 'Live TV' ? <div className="channel-art"><Thumbnail src={item.artwork} />{item.meta}</div> : <Artwork item={item} progress={progress} badge />}
+      {item.kind === 'Live TV' ? <div className="channel-art" aria-hidden="true"><Thumbnail src={item.artwork} fallback={item.fallbackArtwork} /><span>{item.meta}</span></div> : <Artwork item={item} progress={progress} badge />}
       <strong>{item.title}</strong>
       {item.kind !== 'Live TV' && <small>{caption ?? item.meta}</small>}
     </button>

@@ -82,6 +82,15 @@ IDs may be reused across restarts and migrations.
 
 Catalog entries and title details can include a resolved HTTP(S) artwork URL. Entries include the profile's `favorite` flag and the account's cached `portal_favorite` flag.
 
+### Catalog artwork and counts
+
+`GET /api/v1/catalog/counts?kind=live|movie|series` returns `all`, `favorites` and a map of category IDs to cached title counts. Totals use the selected profile’s exclusions and favorites. A title in multiple visible categories counts once in All. Live catalog and favorite rows expose the positive provider `channel_number` when available.
+
+The server loads iptv-org’s public channel and logo feeds without an API key. It keeps a local index alongside the SQLite database, refreshes it daily, and retains the last good index when refresh fails. It uses an explicit catalog ID where the portal supplies one, then tries an unambiguous channel name or alias with country information when available. A match uses an active logo from the catalog. [iptv-org API](https://github.com/iptv-org/api)
+
+The authenticated `/api/v1/artwork` endpoint uses visible catalog items to locate artwork. The browser uses the relay for portal images and matched Live TV logos, preferring portal images. The Android TV relay request is for matched logos and the app caches its direct provider artwork separately. The server caches images next to the database in `browser-artwork` (approved origins) and `public-artwork` (public HTTPS destinations), up to 128 MiB each, with a seven-day freshness window. It checks public destinations on DNS resolution and redirects, and sends no portal credentials with artwork requests.
+
+
 Playback returns a signed URL, media user agent, numeric lease ID, resume
 position and lease duration. These responses are not cacheable. Only the
 owning client can checkpoint or close a lease. Use seconds, and send a

@@ -1,7 +1,7 @@
 //! Same-origin relay for streams resolved by the configured provider.
 use crate::{
-    api::{self, Error, Result},
-    media, sessions,
+    api::{Error, Result},
+    sessions,
     state::Shared,
 };
 use axum::{
@@ -13,15 +13,14 @@ use axum::{
 use reqwest::Url;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{net::IpAddr, path::Path as FsPath, sync::Arc, time::Duration};
+use std::{net::IpAddr, sync::Arc, time::Duration};
 
 pub struct BrowserMedia {
     trusted: reqwest::Client,
     public: reqwest::Client,
-    artwork: iptv_core::artwork::ArtworkCache,
 }
 
-fn media_client() -> reqwest::ClientBuilder {
+pub(crate) fn media_client() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(20))
@@ -30,7 +29,7 @@ fn media_client() -> reqwest::ClientBuilder {
 }
 
 impl BrowserMedia {
-    pub fn new(database: &FsPath) -> std::result::Result<Self, String> {
+    pub fn new() -> std::result::Result<Self, String> {
         let trusted = media_client()
             .build()
             .map_err(|_| "Browser media client unavailable")?;
@@ -38,16 +37,7 @@ impl BrowserMedia {
             .dns_resolver(Arc::new(PublicMediaDns))
             .build()
             .map_err(|_| "Browser media client unavailable")?;
-        let cache = database
-            .parent()
-            .unwrap_or_else(|| FsPath::new("."))
-            .join("browser-artwork");
-        let artwork = iptv_core::artwork::ArtworkCache::new(cache, 128 * 1024 * 1024)?;
-        Ok(Self {
-            trusted,
-            public,
-            artwork,
-        })
+        Ok(Self { trusted, public })
     }
 
     async fn fetch_stream(
@@ -101,7 +91,7 @@ impl BrowserMedia {
 
 // The HTTP client connects to the addresses returned by this resolver. A
 // separate DNS preflight would leave the real connection free to re-resolve.
-struct PublicMediaDns;
+pub(crate) struct PublicMediaDns;
 
 impl reqwest::dns::Resolve for PublicMediaDns {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
@@ -167,6 +157,10 @@ pub fn public_target(url: &Url, root: &Url) -> bool {
         })
 }
 
+pub fn public_artwork_url(url: &Url) -> bool {
+    url.scheme() == "https" && url.port().is_none() && public_target(url, url)
+}
+
 pub fn origins(portal: &Url, configured: &[String]) -> std::result::Result<Vec<Url>, String> {
     let mut allowed = vec![portal.clone()];
     for value in configured {
@@ -190,72 +184,6 @@ fn safe_url(url: &Url) -> bool {
 
 pub fn allowed(url: &Url, origins: &[Url]) -> bool {
     safe_url(url) && origins.iter().any(|origin| url.origin() == origin.origin())
-}
-
-#[derive(Deserialize)]
-pub struct Artwork {
-    kind: String,
-    id: String,
-    #[serde(default)]
-    detail: bool,
-}
-
-pub async fn artwork(
-    State(app): State<Shared>,
-    headers: HeaderMap,
-    Query(q): Query<Artwork>,
-) -> Result<Response> {
-    let grant = api::auth(&app, &headers).await?;
-    let browser = app.browser_media.as_ref().ok_or_else(Error::missing)?;
-    let row = media::visible(
-        &app,
-        &grant,
-        iptv_core::kind_name(api::kind(&q.kind)?),
-        &q.id,
-    )
-    .await?;
-    let portal = app.portal(&grant);
-    let detail = if q.detail {
-        let (account, kind, id) = (portal.key.clone(), row.item.kind, row.item.id);
-        app.reads
-            .run(move |db| db.cached_metadata(&account, &kind, &id))
-            .await
-            .map_err(|_| Error::internal())?
-    } else {
-        None
-    };
-    let source = detail
-        .and_then(|raw| api::entry_artwork(&raw, portal.artwork_base()))
-        .or_else(|| api::entry_artwork(&row.item.raw, portal.artwork_base()))
-        .ok_or_else(Error::missing)?;
-    let url = Url::parse(&source).map_err(|_| Error::missing())?;
-    if !allowed(&url, &portal.browser_media_origins) {
-        return Err(Error::forbidden());
-    }
-    let path = browser
-        .artwork
-        .get(&source)
-        .await
-        .map_err(|_| Error::missing())?;
-    let bytes = tokio::fs::read(path).await.map_err(|_| Error::missing())?;
-    let mime = if bytes.starts_with(b"\xff\xd8\xff") {
-        "image/jpeg"
-    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "image/png"
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        "image/gif"
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        "image/webp"
-    } else {
-        return Err(Error::missing());
-    };
-    Ok(Response::builder()
-        .header(header::CONTENT_TYPE, mime)
-        .header(header::CACHE_CONTROL, "private, max-age=300")
-        .header(header::VARY, "Authorization, X-Profile-ID")
-        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .body(Body::from(bytes))
-        .expect("static artwork headers"))
 }
 
 // Only resources advertised by a provider playlist receive a lease-local ID.

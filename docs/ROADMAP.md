@@ -2,7 +2,7 @@
 
 ## Current direction
 
-A0–A4 are accepted. Android TV and browser are the production clients: one shared React/TypeScript interface, Rust server and API, with platform adapters for playback, input and credentials. The browser is the desktop client. Retain GTK and Python as runnable references; Slint and the old native desktop milestone sequence are retired.
+A0–A4 and A5.1 are accepted. Android TV and browser are the production clients: one shared React/TypeScript interface, Rust server and API, with platform adapters for playback, input and credentials. The browser is the desktop client. Retain GTK and Python as runnable references; Slint and the old native desktop milestone sequence are retired.
 
 Use the approved mockup as the visual baseline. Develop common features once in the shared UI and test both clients. Browser automation is the primary rapid feedback loop; real Android TV tests remain necessary for remote input and Media3 playback.
 
@@ -12,12 +12,12 @@ Use the approved mockup as the visual baseline. Develop common features once in 
 - A2 — Rust server foundation and protocol parity ([record](A2-VERIFICATION.md)).
 - A3 — Android TV core workflows ([record](A3-VERIFICATION.md)).
 - A4 — browser foundation and shared production UI ([record](A4-VERIFICATION.md)).
+- A5.1 — YouTube subscriptions, device authorization, external playback and profile watched flags ([record](A5.1-VERIFICATION.md)).
 
 ## Remaining milestones
 
 | Phase | Scope |
 | --- | --- |
-| A5.1 — Next | YouTube and SponsorBlock: qualify supported account, browsing, playback and segment capabilities, then implement on both clients. |
 | A5.2 | Remaining personalization, watch and collections, catch-up, downloads/recordings and settings; password-based server login; investigate stream compatibility, artwork and concurrent playback. |
 | A5.3 | Consolidate identified UI, navigation, focus, browser history and artwork issues; align both clients with the mockup. Defer broad UI polish until the issue inventory is established. |
 | A5.4 | Local Library — last planned feature: server-local folders organized for Jellyfin, including multiple libraries and existing folder metadata/artwork; scan and play from both clients. No Jellyfin server dependency. |

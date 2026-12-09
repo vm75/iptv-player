@@ -24,6 +24,7 @@ pub struct Item {
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub item: Item,
+    pub channel_number: Option<i64>,
     pub favorite: bool,
     pub portal_favorite: bool,
     pub watched: bool,
@@ -35,6 +36,12 @@ pub struct Category {
     pub name: String,
     pub hidden: bool,
 }
+pub struct CatalogCounts {
+    pub all: u64,
+    pub favorites: u64,
+    pub categories: std::collections::HashMap<String, u64>,
+}
+
 #[derive(Clone, Copy)]
 pub enum Sort {
     Name,
@@ -82,6 +89,20 @@ const CHANNEL_NUMBER: &str = "CASE WHEN json_valid(m.raw) THEN
     CASE WHEN trim(CAST(json_extract(m.raw,'$.number') AS TEXT)) NOT GLOB '*[^0-9]*'
       AND CAST(json_extract(m.raw,'$.number') AS INTEGER)>0
     THEN CAST(json_extract(m.raw,'$.number') AS INTEGER) END END";
+
+// These expressions assume the membership alias c and a profile parameter.
+fn visible_membership(profile: &str) -> String {
+    format!("c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x
+        WHERE x.profile={profile} AND x.kind=c.kind AND x.category=c.category)")
+}
+
+fn visible_favorite(profile: &str) -> String {
+    let visible = visible_membership(profile);
+    let membership = "c.account=m.account AND c.kind=m.kind AND c.id=m.id";
+    format!("(EXISTS(SELECT 1 FROM membership c WHERE {membership} AND {visible}) OR
+        (NOT EXISTS(SELECT 1 FROM membership c WHERE {membership} AND c.category!='*')
+        AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile={profile} AND x.kind=m.kind)))")
+}
 
 impl Library {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -147,6 +168,37 @@ impl Library {
         })?;
         rows.collect()
     }
+    pub fn catalog_counts(&self, profile: i64, kind: &str) -> Result<CatalogCounts> {
+        let account = self.profile_account(profile)?;
+        let visible = visible_membership("?2");
+        let favorite = visible_favorite("?2");
+        let mut stmt = self.db.prepare_cached(&format!(
+            "WITH visible_items AS MATERIALIZED (
+                SELECT c.id,c.category FROM membership c
+                JOIN media m ON m.account=c.account AND m.kind=c.kind AND m.id=c.id
+                WHERE c.account=?1 AND c.kind=?3 AND {visible}
+             )
+             SELECT 'all',NULL,COUNT(DISTINCT id) FROM visible_items
+             UNION ALL
+             SELECT 'category',category,COUNT(*) FROM visible_items GROUP BY category
+             UNION ALL
+             SELECT 'favorites',NULL,COUNT(*) FROM favorites f
+             JOIN media m ON m.account=?1 AND m.kind=f.kind AND m.id=f.id
+             WHERE f.profile=?2 AND f.kind=?3 AND {favorite}",
+        ))?;
+        let mut counts = CatalogCounts { all: 0, favorites: 0, categories: Default::default() };
+        let mut rows = stmt.query(params![account, profile, kind])?;
+        while let Some(row) = rows.next()? {
+            let count = row.get(2)?;
+            match row.get_ref(0)?.as_str()? {
+                "all" => counts.all = count,
+                "favorites" => counts.favorites = count,
+                _ => { counts.categories.insert(row.get(1)?, count); }
+            }
+        }
+        Ok(counts)
+    }
+
     pub fn category(&self, account: &str, kind: &str, id: &str, name: &str) -> Result<()> {
         self.db.execute("INSERT INTO categories VALUES(?1,?2,?3,?4) ON CONFLICT(account,kind,id) DO UPDATE SET name=excluded.name",params![account,kind,id,name])?;
         Ok(())
@@ -400,6 +452,7 @@ impl Library {
             params![profile, kind, category, filter, limit, offset],
             |r| {
                 Ok(Entry {
+                    channel_number: None,
                     item: Item {
                         id: r.get(0)?,
                         kind: r.get(1)?,
@@ -422,13 +475,10 @@ impl Library {
     pub fn server_catalog(&self, profile:i64, kind:&str, category:Option<&str>, filter:&str,
                           limit:u32, offset:u32, sort:BrowseSort, pin_favorites:bool) -> Result<Vec<Entry>> {
         let account=self.profile_account(profile)?;
-        let visible = if category.is_some() {
-            "EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category=?3
-             AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=?4 AND x.kind=c.kind AND x.category=c.category))"
-        } else {
-            "EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
-             AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=?4 AND x.kind=c.kind AND x.category=c.category))"
-        };
+        let visible_membership = visible_membership("?4");
+        let category_match = if category.is_some() { "AND c.category=?3" } else { "" };
+        let visible = format!("EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account
+            AND c.kind=m.kind AND c.id=m.id AND {visible_membership} {category_match})");
         let channel_constraint=if sort.is_channel_number() {
             if kind!="live" { return Err(rusqlite::Error::InvalidQuery); }
             "AND m.kind='live'"
@@ -464,7 +514,8 @@ impl Library {
             ORDER BY {media_order} LIMIT (?6+?7)),
           page AS MATERIALIZED (
             {page_source} ORDER BY {priority_order}{page_order} LIMIT ?6 OFFSET ?7)
-            SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),0
+            SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),
+              CASE WHEN m.kind='live' THEN {CHANNEL_NUMBER} END
             FROM page CROSS JOIN media m ON m.account=?1 AND m.kind=?2 AND m.id=page.id
             LEFT JOIN favorites f ON f.profile=?4 AND f.kind=m.kind AND f.id=m.id
             LEFT JOIN watch w ON w.profile=?4 AND w.kind=m.kind AND w.id=m.id
@@ -472,7 +523,7 @@ impl Library {
         let mut stmt=self.db.prepare_cached(&sql)?;
         let rows=stmt.query_map(params![account,kind,category,profile,filter,limit,offset],|r|Ok(Entry{
             item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},
-            favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:false
+            favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:false,channel_number:r.get(9)?
         }))?;
         rows.collect()
     }
@@ -493,7 +544,7 @@ impl Library {
                     AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)
                 ) OR ({uncategorized_favorite})) LIMIT 1"),
             params![profile,kind,id],
-            |r|Ok(Entry{item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?}),
+            |r|Ok(Entry{channel_number:None,item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?}),
         ).optional()
     }
 }
@@ -559,6 +610,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn catalog_counts_deduplicate_memberships_and_respect_the_selected_profile() {
+        let mut db = Library::memory().unwrap();
+        let default = db.profile("portal", "Default").unwrap();
+        let other = db.profile("portal", "Other").unwrap();
+        db.category("portal", "live", "one", "One").unwrap();
+        db.category("portal", "live", "two", "Two").unwrap();
+        let item = |id: &str| Item {
+            id: id.into(), kind: "live".into(), parent: None, title: id.into(), raw: "{}".into(), added: None,
+        };
+        db.merge_category("portal", "live", "one", &[item("shared"), item("hidden")], true).unwrap();
+        db.merge_category("portal", "live", "two", &[item("shared")], true).unwrap();
+        db.favorite(default, "live", "shared", true).unwrap();
+        db.favorite(default, "live", "hidden", true).unwrap();
+        db.exclude(default, "live", "one", true).unwrap();
+
+        let counts = db.catalog_counts(default, "live").unwrap();
+        assert_eq!((counts.all, counts.favorites), (1, 1));
+        assert_eq!(counts.categories, [("two".into(), 1)].into());
+        let counts = db.catalog_counts(other, "live").unwrap();
+        assert_eq!((counts.all, counts.favorites), (2, 0));
+        assert_eq!(counts.categories, [("one".into(), 2), ("two".into(), 1)].into());
+    }
+
+    #[test]
     fn live_channel_numbers_sort_numerically_with_unknowns_last() {
         let mut db=Library::memory().unwrap();
         let p=db.profile("portal","Default").unwrap();
@@ -572,6 +647,9 @@ mod tests {
         ].map(|(id,raw)|Item{id:id.into(),kind:"live".into(),parent:None,title:id.into(),raw:raw.into(),added:None});
         db.merge_category("portal","live","news",&items,true).unwrap();
         db.favorite(p,"live","a",true).unwrap();
+        let alphabetical = db.server_catalog(p, "live", None, "", 5, 0, BrowseSort::Name, false).unwrap();
+        assert_eq!(alphabetical.iter().map(|row| row.channel_number).collect::<Vec<_>>(),
+            [Some(10), Some(2), Some(1), None, None]);
         for (sort,pin,expected) in [
             (BrowseSort::ChannelNumber,false,["c","b","a","d","e"]),
             (BrowseSort::ChannelNumber,true,["a","c","b","d","e"]),
