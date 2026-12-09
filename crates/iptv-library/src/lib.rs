@@ -390,14 +390,29 @@ impl Library {
              AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=?4 AND x.kind=c.kind AND x.category=c.category))"
         };
         let matches=format!("m.account=?1 AND m.kind=?2 AND (?5='' OR instr(lower(m.title),lower(?5))>0) AND {visible}");
-        let sql=format!("WITH page AS MATERIALIZED (
-            SELECT m.id FROM media m INDEXED BY media_browse_name
-            WHERE {matches} AND ?3 IS ?3 ORDER BY m.title COLLATE NOCASE,m.id LIMIT ?6 OFFSET ?7)
-            SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),0
+        // Keep favorites-first ordering without sorting every title in All Movies.
+        // For a narrow category start at its membership index instead.
+        let regular_source=if category.is_some() {
+            "membership mc INDEXED BY membership_category CROSS JOIN media m ON m.account=mc.account AND m.kind=mc.kind AND m.id=mc.id"
+        } else { "media m INDEXED BY media_browse_name" };
+        let category_constraint=if category.is_some() {"AND mc.account=?1 AND mc.kind=?2 AND mc.category=?3"} else {"AND ?3 IS ?3"};
+        let sql=format!("WITH preferred AS MATERIALIZED (
+            SELECT m.id,m.title,1 AS priority FROM favorites f
+            CROSS JOIN media m ON m.account=?1 AND m.kind=f.kind AND m.id=f.id
+            WHERE f.profile=?4 AND f.kind=?2 AND {matches}
+            ORDER BY m.title COLLATE NOCASE,m.id LIMIT (?6+?7)),
+          regular AS MATERIALIZED (
+            SELECT m.id,m.title,0 AS priority FROM {regular_source}
+            WHERE {matches} {category_constraint}
+            AND NOT EXISTS(SELECT 1 FROM favorites f WHERE f.profile=?4 AND f.kind=m.kind AND f.id=m.id)
+            ORDER BY m.title COLLATE NOCASE,m.id LIMIT (?6+?7)),
+          page AS MATERIALIZED (
+            SELECT * FROM preferred UNION ALL SELECT * FROM regular
+            ORDER BY priority DESC,title COLLATE NOCASE,id LIMIT ?6 OFFSET ?7)
+            SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,page.priority,{},COALESCE(w.position,0),0
             FROM page CROSS JOIN media m ON m.account=?1 AND m.kind=?2 AND m.id=page.id
-            LEFT JOIN favorites f ON f.profile=?4 AND f.kind=m.kind AND f.id=m.id
             LEFT JOIN watch w ON w.profile=?4 AND w.kind=m.kind AND w.id=m.id
-            ORDER BY m.title COLLATE NOCASE,m.id",series_watched_sql("?4"));
+            ORDER BY page.priority DESC,m.title COLLATE NOCASE,m.id",series_watched_sql("?4"));
         let mut stmt=self.db.prepare_cached(&sql)?;
         let rows=stmt.query_map(params![account,kind,category,profile,filter,limit,offset],|r|Ok(Entry{
             item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},
