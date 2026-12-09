@@ -252,7 +252,8 @@ impl Library {
     pub fn server_favorite_entries_sorted(&self, profile: i64, kind: Option<&str>, portal_only: bool,
                                    limit: u32, offset: u32, sort: BrowseSort) -> Result<Vec<Entry>> {
         let account = self.profile_account(profile)?;
-        let order = sort.order("m.",BROWSE_UPDATED);
+        if sort.is_channel_number() && kind != Some("live") { return Err(rusqlite::Error::InvalidQuery); }
+        let order = sort.order("m.",BROWSE_UPDATED,CHANNEL_NUMBER,&format!("({CHANNEL_NUMBER}) IS NULL"));
         let candidates = if portal_only { format!("SELECT m.kind,m.id FROM portal_favorites pf
               CROSS JOIN media m ON m.account=pf.account AND m.kind='live' AND m.id=pf.id
               WHERE pf.account=?1 AND pf.scope='live' AND (?2 IS NULL OR ?2='live')
