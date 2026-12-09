@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 7 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 8 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -90,6 +90,18 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         // The previous provider did not verify all pages or classify the raw title rows.
         tx.execute_batch("UPDATE sync_state SET complete=0;
             PRAGMA user_version=7;")?;
+        tx.commit()?;
+    }
+    if version < 8 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS client_profiles(
+            client TEXT NOT NULL, base_profile INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+            profile INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+            PRIMARY KEY(client,base_profile,profile), UNIQUE(profile));
+            CREATE TABLE IF NOT EXISTS server_favorites(account TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,
+            PRIMARY KEY(account,kind,id));
+            INSERT OR IGNORE INTO server_favorites SELECT p.account,f.kind,f.id FROM favorites f JOIN profiles p ON p.id=f.profile;
+            PRAGMA user_version=8;")?;
         tx.commit()?;
     }
     Ok(())
@@ -189,12 +201,13 @@ impl Library {
 
     pub fn series_status(&self, profile: i64, series: &str) -> Result<SeriesStatus> {
         let complete = self.db.query_row("SELECT c.complete FROM series_coverage c JOIN profiles p ON p.account=c.account WHERE p.id=?1 AND c.series=?2",params![profile,series],|r|r.get(0)).optional()?.unwrap_or(false);
-        let mut stmt = self.db.prepare("SELECT e.season,e.id,i.watch_id,e.title,e.season_order,e.episode_order,COALESCE(w.watched,0),COALESCE(w.position,0),f.id IS NOT NULL
+        let favorite_join = self.favorite_join("p.id", "e.account", "'episode'", "i.watch_id");
+        let mut stmt = self.db.prepare(&format!("SELECT e.season,e.id,i.watch_id,e.title,e.season_order,e.episode_order,COALESCE(w.watched,0),COALESCE(w.position,0),f.id IS NOT NULL
             FROM profiles p JOIN series_episodes e ON e.account=p.account
             JOIN episode_identity i ON i.account=e.account AND i.series=e.series AND i.season=e.season AND i.id=e.id
             LEFT JOIN watch w ON w.profile=p.id AND w.kind='episode' AND w.id=i.watch_id
-            LEFT JOIN favorites f ON f.profile=p.id AND f.kind='episode' AND f.id=i.watch_id
-            WHERE p.id=?1 AND e.series=?2 ORDER BY e.season_order,e.episode_order,e.season,e.id")?;
+            {favorite_join}
+            WHERE p.id=?1 AND e.series=?2 ORDER BY e.season_order,e.episode_order,e.season,e.id"))?;
         let episodes = stmt.query_map(params![profile,series],|r| Ok(EpisodeState {
             episode: EpisodeRecord {season:r.get(0)?,id:r.get(1)?,watch_id:r.get(2)?,title:r.get(3)?,season_order:r.get(4)?,episode_order:r.get(5)?},
             watched:r.get(6)?,position:r.get(7)?,favorite:r.get(8)?
@@ -308,7 +321,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),7);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),8);
     }
     #[test]
     fn v2_episode_cache_and_legacy_watch_upgrade_without_losing_state() {
@@ -353,9 +366,10 @@ impl Library {
     /// Search all visible content types, independent of the current quick filter.
     pub fn search(&self,profile:i64,term:&str,limit:u32,offset:u32)->Result<Vec<Entry>> {
         let portal_favorite = portal_favorite_sql();
+        let favorite_join = self.favorite_join("p.id", "m.account", "m.kind", "m.id");
         let sql=format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0),{portal_favorite}
             FROM profiles p JOIN media m ON m.account=p.account
-            LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
+            {favorite_join}
             LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
             LEFT JOIN metadata d ON d.account=m.account AND d.kind=m.kind AND d.id=m.id
             WHERE p.id=?1 AND (instr(lower(m.title),lower(?2))>0 OR instr(lower(COALESCE(d.payload,'')),lower(?2))>0)
