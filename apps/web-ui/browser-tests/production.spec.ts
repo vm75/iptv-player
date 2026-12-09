@@ -5,6 +5,7 @@ const token = 'a'.repeat(64);
 async function signIn(page: Page, secret = token) {
   await page.goto('/');
   await page.getByLabel('Connection label').fill('Test grant');
+  await page.getByLabel('Use legacy client token').check();
   await page.getByLabel('Client token').fill(secret);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
 }
