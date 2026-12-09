@@ -35,10 +35,46 @@ const endpoint = (path: string, query?: Record<string, string | number | boolean
 
 export const itemKey = (kind: ServerItem['kind'], id: string) => kind + ':' + encodeURIComponent(id);
 
+const cacheable = new Set(['categories', 'catalog', 'search', 'details', 'epg', 'series', 'favorites', 'history', 'watch']);
+const endpointName = (path: string) => path.split('?')[0].split('/').pop() ?? '';
+
 export class ServerApi {
+  // In-memory, bounded and scoped to this authenticated grant. Never cache leases.
+  private readonly reads = new Map<string, { expires: number; promise: Promise<unknown> }>();
+
+  invalidate(topic = 'resync') {
+    const affected = topic === 'favorites' ? ['favorites', 'catalog', 'search', 'watch', 'history']
+      : topic === 'watch' ? ['history', 'watch', 'series', 'catalog', 'search', 'favorites']
+      : topic === 'series' ? ['series', 'history', 'catalog', 'watch', 'search']
+      : topic === 'catalog' ? ['categories', 'catalog', 'search', 'favorites', 'history', 'watch', 'series']
+      : [...cacheable];
+    for (const path of this.reads.keys()) if (affected.includes(endpointName(path))) this.reads.delete(path);
+  }
+
   constructor(private readonly transport: Transport) {}
 
-  private async call<T>(method: Method, path: string, body?: object, key?: string): Promise<T> {
+  private call<T>(method: Method, path: string, body?: object, key?: string): Promise<T> {
+    const name = endpointName(path);
+    if (method !== 'GET' || !cacheable.has(name) || (name === 'epg' && path.includes('force=true'))) {
+      return this.request<T>(method, path, body, key);
+    }
+    const existing = this.reads.get(path);
+    if (existing && existing.expires > Date.now()) return existing.promise as Promise<T>;
+    const entry = { expires: Infinity, promise: Promise.resolve() as Promise<unknown> };
+    entry.promise = this.request<T>(method, path).then(value => {
+      entry.expires = Date.now() + (name === 'details' ? 300_000 : 60_000);
+      return value;
+    }, error => {
+      if (this.reads.get(path) === entry) this.reads.delete(path);
+      throw error;
+    });
+    this.reads.delete(path);
+    this.reads.set(path, entry);
+    if (this.reads.size > 128) this.reads.delete(this.reads.keys().next().value!);
+    return entry.promise as Promise<T>;
+  }
+
+  private async request<T>(method: Method, path: string, body?: object, key?: string): Promise<T> {
     const { status, data } = await this.transport.request(method, path, body, key);
     if (status < 200 || status >= 300) {
       const envelope = data as { error?: { code?: string; retryable?: boolean } } | null;
