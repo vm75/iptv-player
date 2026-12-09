@@ -1,6 +1,8 @@
 package org.stalker.tv
 
 import android.content.Context
+import android.content.Intent
+import android.content.ActivityNotFoundException
 import android.os.Handler
 import android.os.Looper
 import android.net.Uri
@@ -30,7 +32,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** Authenticated API transport for the bundled, origin-checked UI only. */
-internal class TvServer(context: Context) {
+internal class TvServer(private val context: Context) {
     private val prefs = context.getSharedPreferences("server-grants-v1", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
@@ -140,6 +142,31 @@ internal class TvServer(context: Context) {
         (if (cachedRead) cachedReads else if (metadataRead) metadataReads else executor).execute {
             try {
                 val value: Any = when (command.getString("type")) {
+                    "openExternal" -> {
+                        scopedGrant(command)
+                        val target = requireNotNull(command.getString("url").toHttpUrlOrNull())
+                        require(target.isHttps && target.username.isEmpty() && target.password.isEmpty() &&
+                            target.fragment == null && target.host == "www.youtube.com" && target.port == 443 &&
+                            target.encodedPath == "/watch" && target.querySize == 1 &&
+                            target.queryParameter("v")?.matches(Regex("[a-zA-Z0-9_-]{11}")) == true)
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target.toString()))
+                            .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        val packages = listOf("org.smarttube.stable", "org.smarttube.beta",
+                            "com.teamsmart.videomanager.tv", "com.liskovsoft.smarttubetv.beta",
+                            "com.google.android.youtube.tv", "com.google.android.youtube")
+                        var launched = false
+                        for (pkg in packages) {
+                            try {
+                                context.startActivity(Intent(intent).setPackage(pkg))
+                                launched = true
+                                break
+                            } catch (_: ActivityNotFoundException) {
+                            } catch (_: SecurityException) {
+                            }
+                        }
+                        check(launched) { "No compatible YouTube app available" }
+                        JSONObject()
+                    }
                     "list" -> publicGrants(grants())
                     "save" -> {
                         val label = command.getString("label").trim()

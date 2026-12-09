@@ -18,6 +18,10 @@ export type Lease = { id: number; url: string; user_agent?: string; resume: numb
 export type Checkpoint = { position: number; duration: number; played: number; finished: boolean };
 export type ServerEvent = { topic: string; account?: string; profile?: number; revision?: number };
 export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null };
+export type YouTubeStatus = { configured: boolean; connected: boolean; can_manage: boolean; pending: boolean };
+export type YouTubeChannel = { id: string; title: string; artwork?: string | null; favorite?: boolean };
+export type YouTubeVideo = { id: string; title: string; channel: string; published: string; artwork?: string | null; watched?: boolean; favorite?: boolean };
+export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 export interface Transport {
   artwork?: (path: string, signal: AbortSignal) => Promise<Blob>;
@@ -85,6 +89,17 @@ export class ServerApi {
     return data as T;
   }
 
+  youtubeStatus() { return this.call<YouTubeStatus>('GET', endpoint('youtube/status')); }
+  youtubeConnect() { return this.call<{ url: string; user_code: string; expires_seconds: number }>('POST', endpoint('youtube/connect'), {}); }
+  youtubeDisconnect() { return this.call<{ connected: false; revoked: boolean }>('DELETE', endpoint('youtube/connect')); }
+  youtubeSubscriptions(page?: string) { return this.call<YouTubePage<YouTubeChannel>>('GET', endpoint('youtube/subscriptions', page ? { page } : undefined)); }
+  youtubeVideos(channel?: string, q?: string, page?: string) {
+    return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/videos', { ...(channel ? { channel } : {}), ...(q ? { q } : {}), ...(page ? { page } : {}) }));
+  }
+  youtubeQueue() { return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/queue')); }
+  setYouTubeQueue(id: string, add: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/queue'), { id, add }); }
+  setYouTubeWatched(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/watched'), { id, value }); }
+  setYouTubeFavorite(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/favorite'), { id, value }); }
   health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }
   portals() { return this.call<Portal[]>('GET', endpoint('portals')); }
   profiles() { return this.call<ServerProfile[]>('GET', endpoint('profiles')); }

@@ -1,0 +1,199 @@
+import { useEffect, useRef, useState } from 'react';
+import { Heart, ListVideo } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
+import type { ServerApi, YouTubeChannel, YouTubeVideo, YouTubeStatus, YouTubePage } from './server-api';
+import type { SavedGrant, ServerBridge } from './server-bridge';
+import { Button, Card, Dialog, Empty, Filter, Heading } from './ui';
+import { useBackLayer } from './navigation';
+
+type Props = { api: ServerApi; bridge: ServerBridge; grant: SavedGrant };
+const message = (e: unknown) => e instanceof Error ? e.message : 'YouTube operation failed';
+const matches = (value: string, filter: string) => value.toLowerCase().includes(filter.trim().toLowerCase());
+const byDate = (a: YouTubeVideo, b: YouTubeVideo) => b.published.localeCompare(a.published);
+
+function useStatus(api: ServerApi) {
+  const [value, setValue] = useState<YouTubeStatus>();
+  const [error, setError] = useState('');
+  const generation = useRef(0);
+  async function refresh() {
+    const id = ++generation.current;
+    try {
+      const result = await api.youtubeStatus();
+      if (id === generation.current) { setValue(result); setError(''); }
+    } catch (e) {
+      if (id === generation.current) { setValue(undefined); setError(message(e)); }
+    }
+  }
+  useEffect(() => {
+    void refresh();
+    const onFocus = () => void refresh();
+    window.addEventListener('focus', onFocus);
+    return () => { generation.current++; window.removeEventListener('focus', onFocus); };
+  }, [api]);
+  return { value, error, refresh };
+}
+
+export function YouTubeSettings({ api }: Props) {
+  const status = useStatus(api);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [authorization, setAuthorization] = useState<{ url: string; user_code: string; until: number }>();
+  useEffect(() => {
+    if (!authorization) return;
+    if (status.value?.connected) { setAuthorization(undefined); return; }
+    const timer = window.setInterval(() => {
+      if (Date.now() >= authorization.until) {
+        setAuthorization(undefined); setError('Authorization expired. Connect again.');
+      } else void status.refresh();
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [authorization, status.value?.connected, api]);
+  async function connect() {
+    setBusy(true); setError('');
+    try {
+      const result = await api.youtubeConnect();
+      setAuthorization({ ...result, until: Date.now() + result.expires_seconds * 1000 });
+    } catch (e) { setError(message(e)); }
+    finally { setBusy(false); }
+  }
+  async function disconnect() {
+    setBusy(true); setError('');
+    try {
+      const result = await api.youtubeDisconnect();
+      setAuthorization(undefined);
+      if (!result.revoked) setError('Local credentials removed. Revoke access in Google account settings too.');
+      await status.refresh();
+    } catch (e) { setError(message(e)); }
+    finally { setBusy(false); }
+  }
+  return <>
+    <p className="muted">One Google account shared by all server clients. Read-only access to subscriptions and video metadata.</p>
+    <div className="account-box"><span className="avatar">G</span><div><strong>Google account</strong>
+      <small>{status.value?.connected ? 'Connected' : status.value?.configured ? 'Not connected' : 'Not configured'}</small></div>
+      <Button disabled={busy || !status.value?.can_manage} onClick={() => status.value?.connected ? void disconnect() : void connect()}>{status.value?.connected ? 'Disconnect' : 'Connect Google'}</Button>
+    </div>
+    {authorization && <div className="setting-block vertical">
+      <h3>Authorize on your phone or computer</h3>
+      <QRCodeSVG value={authorization.url} size={176} marginSize={4} title="Google device authorization URL" />
+      <p>{authorization.url}</p><p>Enter this code:</p>
+      <strong style={{ fontSize: '2rem', fontFamily: 'monospace', userSelect: 'all' }}>{authorization.user_code}</strong>
+      <Button onClick={() => void status.refresh()}>Check connection</Button>
+    </div>}
+    {status.error && <p role="alert">{status.error} <Button onClick={() => void status.refresh()}>Retry</Button></p>}
+    {error && <p role="alert">{error}</p>}
+    <p className="muted">Playback and resume are handled by the external YouTube app. Media Player marks a video watched when launched, not when playback finishes.</p>
+    <p className="footnote">Google credentials are encrypted on the server. No YouTube playback history is retrieved. Disconnect removes the local authorization. Manage access at security.google.com/settings/security/permissions. YouTube Terms: youtube.com/t/terms. Google Privacy Policy: policies.google.com/privacy.</p>
+  </>;
+}
+
+function usePage<T extends { id: string }>(key: string, enabled: boolean, load: (page?: string) => Promise<YouTubePage<T>>) {
+  const [state, setState] = useState<{ key: string; items: T[]; next?: string | null; loading: boolean; error?: string; partial?: boolean }>({ key, items: [], loading: enabled });
+  const generation = useRef(0);
+  const loader = useRef(load); loader.current = load;
+  async function fetchPage(more = false) {
+    if (!enabled || (more && (!state.next || state.loading))) return;
+    const id = ++generation.current;
+    const token = more ? state.next ?? undefined : undefined;
+    setState(old => ({ key, items: more && old.key === key ? old.items : [], loading: true }));
+    try {
+      const result = await loader.current(token);
+      if (generation.current !== id) return;
+      setState(old => {
+        const merged = new Map((more && old.key === key ? old.items : []).map(item => [item.id, item]));
+        for (const item of result.items) merged.set(item.id, item);
+        return { key, items: [...merged.values()], next: result.next, loading: false, partial: result.partial || (more && old.partial) };
+      });
+    } catch (e) {
+      if (generation.current === id) setState(old => ({ ...old, next: token, loading: false, error: message(e) }));
+    }
+  }
+  useEffect(() => {
+    if (enabled) void fetchPage();
+    else setState({ key, items: [], loading: false });
+    return () => { generation.current++; };
+  }, [key, enabled]);
+  const current: typeof state = state.key === key && enabled ? state : { key, items: [], loading: enabled };
+  return { ...current, fetchPage };
+}
+
+export function ServerYouTube({ api, bridge, grant, settings, revision }: Props & { settings: () => void; revision: number }) {
+  const status = useStatus(api);
+  const connected = status.value?.connected === true;
+  const [channel, setChannel] = useState<YouTubeChannel>();
+  const [filter, setFilter] = useState('');
+  const [channelFilter, setChannelFilter] = useState('');
+  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const [oldest, setOldest] = useState(false);
+  const [selected, setSelected] = useState<YouTubeVideo>();
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  useBackLayer(!!selected, () => setSelected(undefined));
+  const subs = usePage('subscriptions:' + revision, connected, page => api.youtubeSubscriptions(page));
+  const videos = usePage((channel?.id ?? '') + ':' + query + ':' + revision, connected, page => api.youtubeVideos(channel?.id, query, page));
+  const filtered = videos.items.filter(v => matches(v.title, filter) && (!favoritesOnly || v.favorite)).sort((a,b) => oldest ? -byDate(a,b) : byDate(a,b));
+  const refresh = () => { void subs.fetchPage(); void videos.fetchPage(); };
+  return <>
+    <Heading title="YouTube"><Filter label="Filter videos..." value={filter} change={setFilter} />
+      <Button primary={favoritesOnly} onClick={() => setFavoritesOnly(!favoritesOnly)}><Heart /> Favorites</Button><Button onClick={settings}>Account</Button></Heading>
+    {status.error && <p role="alert">{status.error} <Button onClick={() => void status.refresh()}>Retry</Button></p>}
+    {!status.value ? (!status.error && <p role="status">Checking YouTube account…</p>) : !connected ?
+      <section className="panel connection-empty"><h2>Connect YouTube</h2>
+        <p>{status.value.configured ? 'Sign in with one Google account to load your subscriptions.' : 'YouTube must be configured on the server.'}</p>
+        <Button primary onClick={settings}>YouTube Settings</Button></section> :
+      <div className="youtube-layout"><aside className="panel subscriptions"><h3>Subscriptions ({subs.items.length}{subs.next ? '+' : ''})</h3>
+        <Filter label="Filter channels..." value={channelFilter} change={setChannelFilter} />
+        <Button primary={!channel} onClick={() => setChannel(undefined)}><span className="monogram"><ListVideo /></span><strong>All subscriptions</strong></Button>
+        {subs.items.filter(c => matches(c.title, channelFilter)).sort((a,b) => Number(!!b.favorite)-Number(!!a.favorite)).map(c => <div key={c.id} className="feed-title"><Button primary={channel?.id === c.id} onClick={() => setChannel(c)}><strong>{c.title}</strong></Button><Button aria-label={(c.favorite ? 'Remove favorite ' : 'Favorite ') + c.title} onClick={() => void api.setYouTubeFavorite(c.id,!c.favorite).then(() => subs.fetchPage(), e => window.alert(message(e)))}><Heart fill={c.favorite ? 'currentColor' : 'none'} /></Button></div>)}
+        {subs.loading && <p role="status">Loading subscriptions…</p>}{subs.error && <p role="alert">{subs.error}</p>}
+        {subs.next && <Button disabled={subs.loading} onClick={() => void subs.fetchPage(true)}>More channels</Button>}
+        {subs.error && <Button onClick={() => void subs.fetchPage()}>Retry subscriptions</Button>}
+      </aside><section className="youtube-feed"><div className="feed-title">
+        {channel && <span className="avatar">{channel.title[0]}</span>}<div><h2>{channel?.title ?? 'All subscriptions'}</h2>
+        <small>{query ? 'YouTube search results' : channel ? 'Channel uploads' : 'New unwatched uploads across subscriptions'}</small></div>
+        <Button onClick={refresh}>Refresh</Button></div>
+        <div className="feed-controls"><form onSubmit={e => { e.preventDefault(); setQuery(search.trim()); }}>
+          <input type="search" aria-label="Search YouTube" value={search} maxLength={200} onChange={e => setSearch(e.target.value)} placeholder="Search YouTube..." />
+          <Button type="submit">Search</Button>{query && <Button onClick={() => { setQuery(''); setSearch(''); }}>Clear search</Button>}
+        </form><select aria-label="Sort videos" value={oldest ? 'old' : 'new'} onChange={e => setOldest(e.target.value === 'old')}><option value="new">Newest first</option><option value="old">Oldest first</option></select></div>
+        {videos.loading && <p role="status">Loading videos…</p>}
+        {videos.error && <p role="alert">{videos.error} <Button onClick={() => void videos.fetchPage()}>Retry videos</Button></p>}
+        {videos.partial && <p role="status">Some channel uploads could not be loaded. Refresh to retry.</p>}
+        {filtered.length ? <div className="video-grid">{filtered.map(v => <Card key={v.id} item={{
+          id: 'youtube:' + v.id, title: v.title, category: v.channel, kind: 'YouTube', color: '#374958',
+          meta: v.channel, artwork: v.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: v.artwork }) : v.artwork) : undefined,
+        }} open={() => setSelected(v)} active={v.favorite} favorite={() => void api.setYouTubeFavorite(v.id,!v.favorite).then(() => videos.fetchPage(), e => window.alert(message(e)))} caption={v.watched ? v.channel + ' · Watched' : v.channel} />)}</div> : !videos.loading && !videos.error && <Empty>No videos found</Empty>}
+        {videos.next && <div className="show-more"><Button disabled={videos.loading} onClick={() => void videos.fetchPage(true)}>Show more videos</Button></div>}
+      </section></div>}
+    {selected && connected && <VideoDetails key={selected.id} api={api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} queueChanged={() => void videos.fetchPage()} />}
+  </>;
+}
+
+export function VideoDetails({ api, bridge, grant, video, close, queued = false, queueChanged }: Props & { video: YouTubeVideo; close: () => void; queued?: boolean; queueChanged?: () => void }) {
+  const [inQueue, setInQueue] = useState(queued);
+  const [watched, setWatched] = useState(!!video.watched);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function mark(value: boolean) {
+    await api.setYouTubeWatched(video.id,value);
+    setWatched(value);
+    if (value) setInQueue(false);
+    queueChanged?.();
+  }
+  async function play() {
+    setBusy(true); setError('');
+    try {
+      await bridge.openExternal(grant.id,'https://www.youtube.com/watch?v=' + encodeURIComponent(video.id));
+      await mark(true);
+      close();
+    } catch (e) { setError(message(e)); }
+    finally { setBusy(false); }
+  }
+  return <Dialog title={video.title} close={close}><p>{video.channel} · YouTube</p>
+    <p className="muted">Playback opens an external app. Launching marks this video watched.</p>
+    {error && <p role="alert">{error}</p>}
+    <footer><Button onClick={close}>Back</Button>
+      <Button disabled={busy} onClick={() => { setBusy(true); void mark(!watched).catch(e => setError(message(e))).finally(() => setBusy(false)); }}>{watched ? 'Mark unwatched' : 'Mark watched'}</Button>
+      <Button disabled={busy || watched} onClick={() => { setBusy(true); void api.setYouTubeQueue(video.id,!inQueue).then(() => { setInQueue(!inQueue); queueChanged?.(); }, e => setError(message(e))).finally(() => setBusy(false)); }}>{inQueue ? 'Remove from Watch Next' : 'Add to Watch Next'}</Button>
+      <Button primary disabled={busy} onClick={() => void play()}>Play on YouTube</Button></footer>
+  </Dialog>;
+}
