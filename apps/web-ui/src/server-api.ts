@@ -20,7 +20,7 @@ export type ServerEvent = { topic: string; account?: string; profile?: number; r
 export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null };
 export type YouTubeStatus = { configured: boolean; connected: boolean; can_manage: boolean; pending: boolean };
 export type YouTubeChannel = { id: string; title: string; artwork?: string | null; favorite?: boolean };
-export type YouTubeVideo = { id: string; title: string; channel: string; published: string; artwork?: string | null; watched?: boolean; favorite?: boolean };
+export type YouTubeVideo = { id: string; title: string; channel: string; published: string; artwork?: string | null; watched?: boolean; favorite?: boolean; automatic_next?: boolean };
 export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 export interface Transport {

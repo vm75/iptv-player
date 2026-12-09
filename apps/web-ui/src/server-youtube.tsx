@@ -192,10 +192,11 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
   }
   return <Dialog title={video.title} close={close}><p>{video.channel} · YouTube</p>
     <p className="muted">Playback opens an external app. Launching marks this video watched.</p>
+    {video.automatic_next && <p className="muted">Latest subscription upload · automatically in Watch Next while unwatched.</p>}
     {error && <p role="alert">{error}</p>}
     <footer><Button onClick={close}>Back</Button>
       <Button disabled={busy} onClick={() => { setBusy(true); void mark(!watched).catch(e => setError(message(e))).finally(() => setBusy(false)); }}>{watched ? 'Mark unwatched' : 'Mark watched'}</Button>
-      <Button disabled={busy || watched} onClick={() => { setBusy(true); void api.setYouTubeQueue(video.id,!inQueue).then(() => { setInQueue(!inQueue); queueChanged?.(); }, e => setError(message(e))).finally(() => setBusy(false)); }}>{inQueue ? 'Remove from Watch Next' : 'Add to Watch Next'}</Button>
+      {!video.automatic_next && <Button disabled={busy || watched} onClick={() => { setBusy(true); void api.setYouTubeQueue(video.id,!inQueue).then(() => { setInQueue(!inQueue); queueChanged?.(); }, e => setError(message(e))).finally(() => setBusy(false)); }}>{inQueue ? 'Remove from Watch Next' : 'Add to Watch Next'}</Button>}
       <Button primary disabled={busy} onClick={() => void play()}>Play on YouTube</Button></footer>
   </Dialog>;
 }

@@ -362,21 +362,49 @@ async fn refresh_feed(app: &Shared) -> Result<Value> {
     }).buffer_unordered(4).collect::<Vec<_>>().await;
     let mut partial = next.is_some();
     let mut rows = Vec::new();
+    let mut latest = Vec::new();
     for result in pages {
         match result {
-            Ok(value) => rows.extend(value["items"].as_array().into_iter().flatten().filter_map(video_row)),
+            Ok(value) => {
+                let mut uploads: Vec<_> = value["items"].as_array().into_iter().flatten().filter_map(video_row).collect();
+                sort_uploads(&mut uploads);
+                if let Some(first) = uploads.first() { latest.push(first.clone()); }
+                rows.extend(uploads);
+            }
             Err(_) => partial = true,
         }
     }
     if partial && rows.is_empty() { return Err(Error::portal()); }
-    rows.sort_by(|a,b| b["published"].as_str().cmp(&a["published"].as_str()));
+    sort_uploads(&mut rows);
+    sort_uploads(&mut latest);
     let mut seen = HashSet::new();
     rows.retain(|row| seen.insert(row["id"].as_str().unwrap_or("").to_owned()));
-    let value = json!({"items":rows,"next":null,"partial":partial});
+    let value = json!({"items":rows,"latest":latest,"next":null,"partial":partial});
+    let changed = cache.as_ref().is_none_or(|(_, previous)| *previous != value);
     // Increase the refresh interval with channel count to keep playlist calls within daily quota.
     let seconds = (ids.len() as u64 * 86400 / 8000).max(900);
     *cache = Some((Instant::now()+Duration::from_secs(seconds),value.clone()));
+    if changed {
+        for account in app.portals.keys() { app.events.publish(account.clone(),None,"youtube"); }
+    }
     Ok(value)
+}
+fn sort_uploads(rows: &mut [Value]) {
+    rows.sort_by(|a,b| b["published"].as_str().cmp(&a["published"].as_str())
+        .then_with(|| a["id"].as_str().cmp(&b["id"].as_str())));
+}
+// Latest candidates have already been chosen per channel, BEFORE applying watched flags.
+fn automatic_next(feed: &Value, watched: &HashSet<String>) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    let mut items: Vec<_> = feed["latest"].as_array().into_iter().flatten().filter_map(|row| {
+        let id = row["id"].as_str()?;
+        if watched.contains(id) || !seen.insert(id) { return None; }
+        let mut item = row.clone();
+        item["automatic_next"] = json!(true);
+        Some(item)
+    }).collect();
+    sort_uploads(&mut items);
+    items
 }
 const WATCHED_KEY: &str = "youtube_watched";
 const FAVORITES_KEY: &str = "youtube_favorites";
@@ -391,9 +419,11 @@ async fn subscription_feed(app: &Shared, headers: &HeaderMap, _query: &Browse) -
     let mut value = refresh_feed(app).await?;
     let watched = profile_ids(app,grant.profile,WATCHED_KEY).await?;
     let favorites = profile_ids(app,grant.profile,FAVORITES_KEY).await?;
+    let automatic: HashSet<_> = automatic_next(&value,&watched).into_iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
+    if let Some(obj) = value.as_object_mut() { obj.remove("latest"); }
     if let Some(items) = value["items"].as_array_mut() {
         items.retain(|row| !watched.contains(row["id"].as_str().unwrap_or("")));
-        for row in items { let id = row["id"].as_str().unwrap_or("").to_owned(); row["favorite"] = json!(favorites.contains(&id)); }
+        for row in items { let id = row["id"].as_str().unwrap_or("").to_owned(); row["favorite"] = json!(favorites.contains(&id)); row["automatic_next"] = json!(automatic.contains(&id)); }
     }
     Ok(Json(value))
 }
@@ -470,16 +500,22 @@ pub async fn videos(State(app): State<Shared>, headers: HeaderMap, Query(query):
     let grant = api::auth(&app,&headers).await?;
     let watched = profile_ids(&app,grant.profile,WATCHED_KEY).await?;
     let favorites = profile_ids(&app,grant.profile,FAVORITES_KEY).await?;
+    let automatic: HashSet<_> = {
+        let feed = app.youtube.feed.lock().await;
+        feed.as_ref().map(|(_,value)| automatic_next(value,&watched)).unwrap_or_default()
+            .into_iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect()
+    };
     Ok(page(&value, |row| {
         let mut video = video_row(row)?;
         let id = video["id"].as_str()?.to_owned();
         video["watched"] = json!(watched.contains(&id));
         video["favorite"] = json!(favorites.contains(&id));
+        video["automatic_next"] = json!(automatic.contains(&id));
         Some(video)
     }))
 }
-// Watch Next is an explicit local queue, not inferred watch history. IDs expire after
-// 30 days; no YouTube titles, thumbnails or watch positions are persisted.
+// Explicit Watch Next additions supplement automatic latest-per-channel uploads.
+// Manual IDs expire after 30 days; no titles, thumbnails or positions are persisted.
 #[derive(Clone, Serialize, Deserialize)]
 struct Queued { id: String, added: u64 }
 const QUEUE_KEY: &str = "youtube_watch_next";
@@ -494,32 +530,43 @@ fn read_queue(raw: Option<String>, now: u64) -> Vec<Queued> {
 fn queue_json(rows: &[Queued]) -> String { serde_json::to_string(rows).expect("serializable queue") }
 pub async fn queue(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
-    let config = app.youtube.configured()?;
-    let mut account = app.youtube.account.lock().await;
-    let token = app.youtube.access(&mut account,config).await?;
+    if app.youtube.config.is_none() || app.youtube.account.lock().await.refresh.is_none() {
+        return Ok(Json(json!({"items":[]})));
+    }
+    let feed = refresh_feed(&app).await?;
     let profile = grant.profile;
-    let rows = app.store.run(move |db| {
+    let (rows, watched) = app.store.run(move |db| {
         let mut rows = read_queue(db.preference(profile,QUEUE_KEY)?,epoch());
         let watched = read_ids(db.preference(profile,WATCHED_KEY)?);
         rows.retain(|row| !watched.contains(&row.id));
         db.set_preference(profile,QUEUE_KEY,&queue_json(&rows))?;
-        Ok::<_,rusqlite::Error>(rows)
+        Ok::<_,rusqlite::Error>((rows, watched))
     }).await.map_err(|_| Error::internal())?;
-    if rows.is_empty() { return Ok(Json(json!({"items":[]}))); }
-    let ids = rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>().join(",");
-    let data = fetch_data(&app.youtube.http,&token,"videos",&[("part","snippet"),("id",&ids)]).await?;
-    let by_id: HashMap<_,_> = data["items"].as_array().into_iter().flatten().filter_map(|row| {
-        let id = row["id"].as_str().filter(|id| valid_video(id))?;
-        let snippet = &row["snippet"];
-        Some((id.to_owned(),json!({"id":id,"title":text(snippet,"title"),"channel":text(snippet,"channelTitle"),"published":text(snippet,"publishedAt"),"artwork":thumbnail(snippet)})))
-    }).collect();
-    let mut items = Vec::new();
+    let mut items = automatic_next(&feed,&watched);
+    let mut seen: HashSet<String> = items.iter().filter_map(|item| item["id"].as_str().map(str::to_owned)).collect();
+    // Reuse the feed metadata where possible; only look up explicit additions outside the cache.
+    let cached: HashMap<_,_> = feed["items"].as_array().into_iter().flatten()
+        .filter_map(|row| Some((row["id"].as_str()?,row))).collect();
+    let mut missing = Vec::new();
     for row in rows {
-        if let Some(item) = by_id.get(&row.id) {
-            items.push(item.clone());
+        if !seen.insert(row.id.clone()) { continue; }
+        if let Some(item) = cached.get(row.id.as_str()) {
+            items.push((*item).clone());
+        } else {
+            missing.push(row.id);
         }
     }
-    Ok(Json(json!({"items":items})))
+    if !missing.is_empty() {
+        let ids = missing.join(",");
+        let value = data(&app,&headers,"videos",&[("part","snippet"),("id",&ids)]).await?;
+        for row in value["items"].as_array().into_iter().flatten() {
+            let Some(id) = row["id"].as_str().filter(|id| valid_video(id) && !watched.contains(*id)) else { continue; };
+            let snippet = &row["snippet"];
+            items.push(json!({"id":id,"title":text(snippet,"title"),"channel":text(snippet,"channelTitle"),"published":text(snippet,"publishedAt"),"artwork":thumbnail(snippet)}));
+        }
+    }
+    sort_uploads(&mut items);
+    Ok(Json(json!({"items":items,"partial":feed["partial"]})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -596,6 +643,30 @@ mod tests {
         assert_eq!(status["user_code"],"ABCD-EFGH");
         assert!(status.get("device_code").is_none());
         assert!(!status.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn watch_next_uses_latest_per_channel_without_falling_back() {
+        let feed = json!({"latest":[
+            {"id":"aaaaaaaaaaa","published":"2026-12-09"},
+            {"id":"bbbbbbbbbbb","published":"2026-12-08"},
+            {"id":"aaaaaaaaaaa","published":"2026-12-09"}],
+            "items":[{"id":"aaaaaaaaaaa","published":"2026-12-09"},
+                     {"id":"ccccccccccc","published":"2026-12-07"},
+                     {"id":"bbbbbbbbbbb","published":"2026-12-08"}]});
+        let empty = HashSet::new();
+        let initial = automatic_next(&feed,&empty);
+        assert_eq!(initial.len(),2);
+        assert_eq!(initial[0]["id"],"aaaaaaaaaaa");
+        assert_eq!(initial[0]["automatic_next"],true);
+        let watched = HashSet::from(["aaaaaaaaaaa".to_owned()]);
+        let next = automatic_next(&feed,&watched);
+        assert_eq!(next.len(),1);
+        assert_eq!(next[0]["id"],"bbbbbbbbbbb");
+        assert_eq!(automatic_next(&feed,&empty).len(),2);
+        let new_upload = json!({"latest":[{"id":"ddddddddddd","published":"2026-12-10"},
+            {"id":"bbbbbbbbbbb","published":"2026-12-08"}]});
+        assert_eq!(automatic_next(&new_upload,&watched)[0]["id"],"ddddddddddd");
     }
 
 }

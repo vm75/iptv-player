@@ -78,7 +78,7 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'youtube/watched') { ytWatched = request.body.value; if (ytWatched) ytQueued = false; data = { updated: true }; }
       else if (path === 'youtube/queue') {
         if (request.method === 'PUT') { ytQueued = request.body.add; data = { updated: true }; }
-        else data = { items: ytQueued && !ytWatched ? [ytVideo()] : [] };
+        else data = { items: ytConnected && !ytWatched ? [{ ...ytVideo(), automatic_next: true }] : [] };
       }
       else if (path === 'history') {
         const view = url.searchParams.get('view');
@@ -515,4 +515,19 @@ test('YouTube device sign-in and successful external handoff only mark launched 
   await video.click();
   await dialog.getByRole('button', { name: 'Mark unwatched' }).click();
   await expect(dialog.getByRole('button', { name: 'Mark watched' })).toBeVisible();
+});
+
+test('latest YouTube subscription upload appears in Watch Next without a manual add', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => (window as any).a3Test.connectYouTube());
+  await page.evaluate(() => (window as any).a3Test.event('youtube'));
+  const next = page.getByRole('region', { name: 'Watch Next' });
+  await expect(next.getByRole('button', { name: /Test YouTube upload/ })).toBeVisible();
+  await next.getByRole('button', { name: /Test YouTube upload/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'Test YouTube upload' });
+  await expect(dialog.getByText(/automatically in Watch Next/)).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Remove from Watch Next' })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Play on YouTube' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(next.getByRole('button', { name: /Test YouTube upload/ })).toHaveCount(0);
 });
