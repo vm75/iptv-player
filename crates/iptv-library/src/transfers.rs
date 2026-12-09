@@ -171,6 +171,11 @@ impl Library {
         )
     }
 
+    pub fn has_queued_transfer(&self, account: &str, live: bool) -> Result<bool> {
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM transfers WHERE account=?1 AND (kind='live')=?2 AND state='queued')",
+            params![account,live], |row| row.get(0))
+    }
+
     pub fn claim_transfer(&self, account: &str, live: bool) -> Result<Option<Transfer>> {
         self.db.query_row(
             &format!("UPDATE transfers SET state='running', bytes=0, error=NULL WHERE id=(
