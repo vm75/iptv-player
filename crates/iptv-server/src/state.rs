@@ -70,15 +70,24 @@ pub type Shared = Arc<App>;
 
 impl App {
     pub fn new(config: Config) -> Result<Shared, String> {
-        Self::new_with_download_dir(config,std::env::var_os("IPTV_SERVER_DOWNLOAD_DIR").map(std::path::PathBuf::from))
+        let youtube = crate::youtube::Youtube::new(&config.database)?;
+        let login = crate::login::Login::new(&config.clients)?;
+        let download_dir = std::env::var_os("IPTV_SERVER_DOWNLOAD_DIR").map(std::path::PathBuf::from);
+        Self::new_with_services(config, download_dir, youtube, login)
     }
 
-    pub(crate) fn new_with_download_dir(config: Config, download_dir: Option<std::path::PathBuf>) -> Result<Shared, String> {
+    // Fixture configuration is explicit. Never mutate process environment
+    // while Rust tests run concurrently or reuse an operator's credentials.
+    #[cfg(test)]
+    pub(crate) fn new_for_test(config: Config, download_dir: Option<std::path::PathBuf>) -> Result<Shared, String> {
+        Self::new_with_services(config, download_dir, crate::youtube::Youtube::disabled()?, crate::login::Login::disabled())
+    }
+
+    fn new_with_services(config: Config, download_dir: Option<std::path::PathBuf>,
+        youtube: crate::youtube::Youtube, login: crate::login::Login) -> Result<Shared, String> {
         if config.accounts.len() > 32 || config.clients.is_empty() || config.clients.len() > 128 {
             return Err("Invalid server configuration or account/client limits".into());
         }
-        let youtube = crate::youtube::Youtube::new(&config.database)?;
-        let login = crate::login::Login::new(&config.clients)?;
         let mut accounts = HashMap::new();
         let mut keys = HashSet::new();
         let browser_media = config.web_ui.as_ref().map(|_| crate::browser_media::BrowserMedia::new()).transpose()?;
