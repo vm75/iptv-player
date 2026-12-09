@@ -463,12 +463,12 @@ function ServerDetails({ api, grantId, revision, retry, play, favorite, back, it
         <Heart fill={highlighted ? 'currentColor' : 'none'} />{current.favorite ? 'Favorited' : current.portal_favorite ? 'Portal favorite' : 'Favorite'}
       </Button>
       {kind === 'movie' && <Button onClick={() => void api.markMovie(item.id, !current.watched).then(retry, e => notice(errorText(e)))}>{current.watched ? 'Mark unwatched' : 'Mark watched'}</Button>}
-      {kind === 'series' && <Button disabled={busy} onClick={() => void refresh()}>{busy ? 'Refreshing…' : 'Refresh episodes'}</Button>}
+      {kind === 'series' && <Button disabled={busy || series.loading} onClick={() => void refresh()}>{busy || series.loading ? 'Loading episodes…' : 'Refresh episodes'}</Button>}
     </div><Status result={details} retry={retry} /><p className="synopsis" style={{ whiteSpace: 'pre-wrap' }}>{details.value?.details}</p>
   </div></section>{kind === 'series' && <><Status result={series} retry={retry} />
     <div className="episode-layout"><div className="panel season-list"><h4>Seasons</h4>{seasons.map((id, index) => <Button key={id} primary={id === currentSeason} onClick={() => setSeason(id)}>Season {index + 1}</Button>)}</div>
       <div className="panel episode-list"><h4>Episodes</h4>{episodes.map(episode => <Row key={episode.id} title={episode.title} detail={episode.watched ? 'Watched' : episode.position > 0 ? 'Resume at ' + clock(episode.position) : undefined}
-        open={() => play(item, { kind: 'series', id: item.id, season: episode.season, episode: episode.id }, episode.title)} />)}{!episodes.length && <Empty>Refresh episodes to load the hierarchy.</Empty>}</div>
+        open={() => play(item, { kind: 'series', id: item.id, season: episode.season, episode: episode.id }, episode.title)} />)}{!episodes.length && !series.loading && !series.error && <Empty>No episodes returned by the portal.</Empty>}</div>
     </div></>}</>;
 }
 
