@@ -135,7 +135,6 @@ export function Downloads() {
 
 export function ModalView({ modal }: { modal: Modal }) {
   const { profile, updateProfile, setModal, state, setState, download } = useSession();
-  const [query, setQuery] = useState('');
   const [hidden, setHidden] = useState(modal.type === 'categories' ? profile.excluded[modal.section] : []);
   const [skip, setSkip] = useState(true);
   const [name, setName] = useState(modal.type === 'profile' && modal.index !== undefined ? state.profiles[modal.index].name : modal.type === 'portal' && modal.index !== undefined ? state.portals[modal.index].name : '');
@@ -148,8 +147,7 @@ export function ModalView({ modal }: { modal: Modal }) {
     const names = (section === 'Live TV' ? [...group.values.slice(0, 6), ...group.extra, ...group.values.slice(6)] : [...group.values, ...group.extra]).map(([value]) => value);
     return <Dialog title="Manage categories" className="category-dialog" close={close}>
       <p className="muted">{section} · Choose which categories appear in browsing and search.</p>
-      <Filter label="Filter categories..." value={query} change={setQuery} /><p className="muted">All categories and Favorites are always visible.</p>
-      <div className="checkbox-list">{names.filter(value => matches(value, query)).map(value => <label key={value}><input type="checkbox" checked={!hidden.includes(value)} onChange={() => setHidden(toggle(hidden, value))} />{value}<small className={hidden.includes(value) ? 'muted' : 'good'}>{hidden.includes(value) ? 'Excluded' : 'Visible'}</small></label>)}</div>
+      <div className="checkbox-list">{names.map(value => <label key={value}><input type="checkbox" checked={!hidden.includes(value)} onChange={() => setHidden(toggle(hidden, value))} />{value}<small className={hidden.includes(value) ? 'muted' : 'good'}>{hidden.includes(value) ? 'Excluded' : 'Visible'}</small></label>)}</div>
       {footer('Apply changes', () => { updateProfile(current => ({ ...current, excluded: { ...current.excluded, [section]: hidden } })); close(); })}
     </Dialog>;
   }

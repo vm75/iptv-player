@@ -61,7 +61,8 @@ test('capture and compare every export', async ({ page }, info) => {
       await expect(page.getByRole('dialog')).toBeVisible();
       await page.mouse.move(0, 0);
     }
-    const current = modal ? undefined : currentBrowseViews.get(route);
+    const browse = currentBrowseViews.get(route);
+    const current = !modal ? browse : browse && modal.startsWith('Manage ') ? 'category-' + browse : undefined;
     if (current) {
       await page.addStyleTag({ content: browseReferenceFont });
       await page.evaluate(() => document.fonts.ready);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { ArrowDown, ChevronDown, Clapperboard, Clock, Film, Heart, House, Menu, Play, Search, Settings, Tv, Users, X } from 'lucide-react';
 import { createRoot } from 'react-dom/client';
 import { ServerApp } from './server-app';
+import { BrowserServer } from './browser-server';
 import { nativeServer } from './server-bridge';
 import { getMedia, recentChannels, type Media } from './catalog';
 import { Browse, Details, Home, LibraryList } from './library';
@@ -235,4 +236,5 @@ function App() {
     {notice && <div className="toast" role="status">{notice}<Button onClick={() => { setNotice(''); go('downloads'); }}>Downloads</Button></div>}
   </SessionContext.Provider>;
 }
-createRoot(document.getElementById('root')!).render(nativeServer ? <ServerApp bridge={nativeServer} /> : <App />);
+const server = nativeServer ?? (import.meta.env.MODE === 'browser' ? new BrowserServer() : undefined);
+createRoot(document.getElementById('root')!).render(server ? <ServerApp bridge={server} /> : <App />);

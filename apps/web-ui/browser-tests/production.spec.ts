@@ -1,0 +1,111 @@
+import { expect, test, type Page } from '@playwright/test';
+
+const token = 'a'.repeat(64);
+
+async function signIn(page: Page, secret = token) {
+  await page.goto('/');
+  await page.getByLabel('Connection label').fill('Test grant');
+  await page.getByLabel('Client token').fill(secret);
+  await page.getByLabel('Allow unencrypted provider media', { exact: true }).check();
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+}
+
+test('serves the real application, authenticates events and keeps the grant on tab reload', async ({ page, request }) => {
+  const root = await request.get('/');
+  expect(root.headers()['content-security-policy']).toContain("script-src 'self'");
+  expect((await request.get('/assets/missing.js')).status()).toBe(404);
+  const wrongOrigin = await request.get('/api/v1/browser/events', { headers: {
+    Origin: 'https://example.invalid', Connection: 'Upgrade', Upgrade: 'websocket',
+    'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+  } });
+  expect(wrongOrigin.status()).toBe(403);
+  await signIn(page, 'x'.repeat(64));
+  await expect(page.getByRole('alert')).toHaveText('Invalid server grant');
+  await page.getByLabel('Client token').fill(token);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(page.getByText('Server connected')).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('Server connected')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+  expect(await page.evaluate(secret => JSON.stringify(localStorage).includes(secret), token)).toBe(false);
+  const closeCode = await page.evaluate(async () => {
+    const socket = new WebSocket('ws://' + location.host + '/api/v1/browser/events');
+    socket.addEventListener('open', () => socket.send(JSON.stringify({ token: 'invalid' })));
+    return await new Promise<number>(resolve => socket.addEventListener('close', event => resolve(event.code)));
+  });
+  expect(closeCode).toBe(1008);
+
+  await page.getByRole('link', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Profile Management' }).click();
+  await page.getByRole('button', { name: 'Add profile' }).click();
+  await page.getByRole('textbox', { name: 'Profile name', exact: true }).fill('Cinema');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Cinema', { exact: true }).last()).toBeVisible();
+  await page.getByRole('button', { name: 'Cinema Switch profile', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Cinema' }).first()).toBeVisible();
+});
+
+test('browses real catalogs with mouse and keyboard, then plays and closes a media lease', async ({ page }) => {
+  await signIn(page, 'b'.repeat(64));
+  await expect(page.getByText('Server connected')).toBeVisible();
+  await page.getByRole('link', { name: 'Movies' }).click();
+  const movie = page.getByRole('button', { name: 'Movie', exact: true });
+  await expect(movie).toBeVisible();
+  await page.getByRole('button', { name: /^Sort:/ }).click();
+  await page.getByRole('button', { name: 'Last update (newest first)' }).click();
+  await page.getByRole('checkbox', { name: 'Pin favorites' }).uncheck();
+  await movie.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Movie', exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  const video = page.locator('video');
+  await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'Pause' }).click();
+  await expect.poll(() => video.evaluate(element => element.paused)).toBe(true);
+  await page.getByRole('button', { name: 'Forward 10 seconds' }).click();
+  await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(10);
+  const released = page.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(response.url()));
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  expect((await released).ok()).toBe(true);
+
+  await page.getByRole('link', { name: 'TV Series' }).click();
+  await page.getByRole('button', { name: 'Series', exact: true }).click();
+  await page.getByRole('button', { name: /Episode 7/ }).click();
+  await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0);
+  const episodeReleased = page.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(response.url()));
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  expect((await episodeReleased).ok()).toBe(true);
+});
+
+test('live preview expands and returns to the focused row with the same lease', async ({ page }) => {
+  await signIn(page, 'b'.repeat(64));
+  await expect(page.getByText('Server connected')).toBeVisible();
+  await page.getByRole('link', { name: 'Live TV' }).click();
+  const channel = page.locator('.channel-list').getByRole('button', { name: 'News', exact: true });
+  await expect(channel).toBeVisible();
+  const video = page.locator('video');
+  await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0);
+  const stream = await video.evaluate(element => element.currentSrc);
+  await expect(page.getByRole('button', { name: 'Pause' })).toHaveCount(0);
+  await channel.click();
+  await expect(page.getByRole('button', { name: 'Exit fullscreen' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(channel).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Exit fullscreen' })).toHaveCount(0);
+  expect(await video.evaluate(element => element.currentSrc)).toBe(stream);
+  const released = page.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(response.url()));
+  await page.getByRole('link', { name: 'Home' }).click();
+  expect((await released).ok()).toBe(true);
+});
+
+test('keeps the catalog navigable on a narrow viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await page.getByRole('button', { name: 'Open navigation' }).click();
+  await page.getByRole('link', { name: 'Search' }).click();
+  await page.getByRole('searchbox').fill('Movie');
+  await expect(page.getByRole('button', { name: /^Movie/ }).last()).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

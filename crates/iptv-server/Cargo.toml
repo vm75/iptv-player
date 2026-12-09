@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "time", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "time", "io-util", "fs"] }
 iptv-core = { path = "../iptv-core" }
 iptv-library = { path = "../iptv-library" }
 iptv-providers = { path = "../iptv-providers" }

@@ -91,7 +91,10 @@ export function Card({ item, open, favorite, active, portalFavorite, progress, c
       onPointerDown={onHold && (event => { if (event.button === 0) startHold(); })}
       onPointerUp={onHold && cancelHold} onPointerLeave={onHold && cancelHold}
       onPointerCancel={onHold && cancelHold} onBlur={onHold && cancelHold}
-      onContextMenu={onHold && (event => event.preventDefault())}>
+      onContextMenu={onHold && (event => {
+        event.preventDefault();
+        if (event.button === 2 || (event.button === 0 && event.detail === 0)) onHold();
+      })}>
       {item.kind === 'Live TV' ? <div className="channel-art"><Thumbnail src={item.artwork} />{item.meta}</div> : <Artwork item={item} progress={progress} badge />}
       <strong>{item.title}</strong>
       {item.kind !== 'Live TV' && <small>{caption ?? item.meta}</small>}

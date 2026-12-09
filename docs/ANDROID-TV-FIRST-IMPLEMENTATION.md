@@ -1,15 +1,15 @@
 # Android TV-first implementation plan
 
-**Status:** A0 through A3 accepted. A4 is next. See [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md) and [A3](A3-VERIFICATION.md) for evidence and exceptions.
+**Status:** A0 through A3 accepted. A4 Browser Client Foundation is under verification. See [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md) and [A3](A3-VERIFICATION.md) for evidence and exceptions.
 
-**Scope:** Rust server, shared production UI, Android TV first, browser support after Android TV release acceptance.
+**Scope:** Rust server, shared production UI, Android TV and browser clients share the Rust server and production UI.
 
 **Precedence:** This plan defines the target sequencing in the [roadmap](ROADMAP.md). The [architecture overview](ARCHITECTURE.md) describes the current reference clients and backend. Existing requirements and verified behaviors remain in force unless explicitly changed.
 
 ## 1. Objectives and constraints
 
 - Reproduce the approved interactive [mockup](../mockup/README.md) accurately; prioritize appearance, remote navigation, animation, scrolling and playback interaction over framework purity.
-- Deliver a usable Android TV client on the actual Chromecast with Google TV before qualifying a production browser client.
+- Deliver a usable Android TV client on the actual Chromecast with Google TV and qualify the browser against the same workflows.
 - Use one server for catalog, profile data, provider sessions, local library and acquisition. Clients own presentation, device interaction and media decoding.
 - Prefer rapid incremental delivery and reuse the working Rust backend rather than rewriting it.
 - Preserve the Python Stalker/STBEmu implementation and its request-level behavior. Protocol regressions are release blockers.
@@ -235,26 +235,24 @@ Accepted for A4 after owner Chromecast verification. See [A3 verification](A3-VE
 - [x] Persist client connections and implement loading, empty, error and offline states plus WebSocket reconnect and resync.
 - **Exit:** from fresh setup to playback and restart/resume on Chromecast without mock data; user accepts remote and visual behavior.
 
-### A4 — Complete Android TV features
-- [ ] Everything, exclusions, sorting, local and portal favorites, watch history, collections, watched hierarchy, continue watching, watch next.
-- [ ] Catch-up where provider supports it; downloads and recordings with persistent jobs, progress, cancel/retry and offline-source playback from the server.
-- [ ] Implement Local Library sources/scans/index and media playback.
-- [ ] Implement the four approved Settings sections.
-- [ ] Add validated YouTube features and explicitly report unsupported pairing/playback/SponsorBlock capabilities.
-- **Exit:** all applicable mockup workflows pass against real APIs; no simulated actions presented as working.
+### A4 — Browser Client Foundation
 
-### A5 — Android TV release qualification
-- [ ] Real-device soak, disconnect/reconnect, simultaneous profiles/clients, cancellation, restart, sleep/wake, storage migration and security checks.
-- [ ] Production APK build/signing, installation instructions and reproducible server deployment.
-- [ ] User acceptance of visuals, interaction and playback; document limitations.
-- **Exit:** Android TV accepted before browser implementation begins.
+- Serve the shared browser application from the Rust server and connect the A3 workflows to its API.
+- Qualify mouse, keyboard and responsive interaction with browser automation, keeping Android TV verification.
+- Document supported media and media paths that need browser-specific capabilities.
+- **Exit:** A3 workflows pass on supported browser media. See [A4 verification](A4-VERIFICATION.md).
 
-### Browser integration and qualification
+### A5 — Complete Android TV and browser features
 
-- [ ] Connect the shared web UI to the server APIs from supported browsers and qualify the browser playback adapter.
-- [ ] Verify keyboard and mouse navigation, focus restoration, resizing, fullscreen and applicable Android TV workflows.
-- [ ] Verify authorized media and YouTube capabilities and document browser deployment and playback limitations.
-- **Exit:** owner accepts visuals, interaction, and playback in the supported browsers.
+- Finish personalization, collections and watch workflows across both clients.
+- Implement catch-up where supported, downloads, recordings and Local Library.
+- Complete applicable Settings and qualified YouTube capabilities on both clients.
+- **Exit:** applicable mockup workflows pass against real APIs on both clients.
+
+### A6 — Release qualification
+
+- Verify both clients with authorized media, including sustained sessions, restart, recovery, isolation, migrations and performance.
+- Qualify the Android TV APK and documented browser deployment, and obtain owner acceptance.
 
 ## 12. Test strategy and quality targets
 
@@ -271,7 +269,7 @@ Targets below are proposed engineering budgets, not measured results. Adjust onl
 | Transfers/library | Restart queue, scan unavailable roots, range/seek playback, cancellation, removal without accidental deletion. |
 | Reliability | Extended real-device session and channel switching with stable memory, no orphaned playback leases and no unreleased provider links. |
 
-CI: keep the current Rust checks and existing Python regression suite; add server-only build/test and generated contract checks; shared UI type-check/build and Playwright tests; Android build/lint/instrumentation; browser matrix when browser integration starts. Use real Chromecast and supported browsers for playback acceptance. Never put real portal credentials or production data in CI.
+CI: keep the current Rust checks and existing Python regression suite; add server-only build/test and generated contract checks; shared UI type-check/build and Playwright tests; Android build/lint/instrumentation; browser playback and interaction checks. Use real Chromecast and supported browsers for playback acceptance. Never put real portal credentials or production data in CI.
 
 ## 13. Immediate next tasks
 
@@ -279,7 +277,7 @@ CI: keep the current Rust checks and existing Python regression suite; add serve
 2. Implement A1 using fixture data; do not wait for the full server to validate interaction.
 3. Document the measured A1 results and approve the frontend/platform choice.
 4. Implement the Rust server/API and real Android TV vertical slice.
-5. Keep browser client work deferred until Android TV release acceptance.
+5. Develop and verify common workflows in both Android TV and browser clients.
 
 Keep [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [requirements](REQUIREMENTS.md) and the [README](../README.md) in sync as implementation proceeds. Retain historical milestone verification records.
 

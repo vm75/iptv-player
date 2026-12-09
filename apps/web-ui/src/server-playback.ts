@@ -15,7 +15,7 @@ export class ServerPlayback {
   private tail: Promise<unknown> = Promise.resolve();
   private active = new Map<string, Active>();
 
-  constructor(private api: ServerApi, private allowHttpMedia = false) {}
+  constructor(private api: ServerApi, private allowHttpMedia = false, private browser = false) {}
 
   /** Wait for queued cleanup before changing the selected profile. */
   async drain() { await this.tail; }
@@ -47,6 +47,7 @@ export class ServerPlayback {
         let pathname: string;
         try {
           const url = new URL(lease.url);
+          if (url.protocol === 'http:' && this.browser && location.protocol === 'https:') throw new Error('This provider stream uses HTTP. The browser needs an HTTPS media URL.');
           if (url.protocol === 'http:' && !this.allowHttpMedia) throw new Error('This stream uses HTTP. Allow unencrypted provider media in Settings → Portal Management.');
           if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('The portal returned an unsupported stream URL.');
           pathname = url.pathname.toLowerCase();

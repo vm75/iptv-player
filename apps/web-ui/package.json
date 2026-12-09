@@ -6,8 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:browser": "tsc --noEmit && vite build --mode browser --outDir dist-browser",
     "preview": "vite preview",
-    "test": "playwright test"
+    "test": "playwright test",
+    "test:browser": "playwright test --config playwright.browser.config.ts"
   },
   "dependencies": {
     "lucide-react": "0.517.0",

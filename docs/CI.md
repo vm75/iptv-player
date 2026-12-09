@@ -11,6 +11,10 @@ GitHub requires manually dispatched workflows to exist on the default branch (`m
 
 Baseline run 47271497360 spent 130 seconds compiling/testing and 34 seconds installing system dependencies. A builder container is deferred until measured warm-cache workspace runs show native dependency setup is worth optimizing. No container registry credentials or new package publishing permissions are required for the current approach.
 
-## Android TV A1
+## Android TV
 
-The Android TV workflow runs on changes to the TV host, shared UI or mockup on `main`, and can also be dispatched manually. It assembles and lints the debug APK, publishes it and its SHA-256 in the `android-tv-debug` artifact, and runs shared UI and approved mockup Playwright checks. If parity fails, the `mockup-parity-failure` artifact contains the comparison images and metrics. Check the complete workflow conclusion before treating the APK as browser-tested. Chromecast playback, rendering, keyboard and remote acceptance are tracked in the [A3 verification record](A3-VERIFICATION.md).
+The Android TV workflow runs on changes to the TV host, shared UI or mockup on `main` and pull requests, and can also be dispatched manually. It assembles and lints the debug APK, publishes it and its SHA-256 in the `android-tv-debug` artifact, and runs shared UI and approved mockup Playwright checks. If parity fails, the `mockup-parity-failure` artifact contains the comparison images and metrics. Check the complete workflow conclusion before treating the APK as browser-tested. Chromecast playback, rendering, keyboard and remote acceptance are tracked in the [A3 verification record](A3-VERIFICATION.md).
+
+## Browser client
+
+The browser workflow builds the Rust server and production web bundle and runs Playwright against the server with a synthetic portal and generated media. Android TV keeps its APK, bridge and mockup parity checks. See [A4 verification](A4-VERIFICATION.md#build-serve-and-test) for the local commands.

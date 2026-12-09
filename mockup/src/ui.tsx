@@ -1,12 +1,12 @@
-import { useLayoutEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, type Ref, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, Heart, Play, Search, X } from 'lucide-react';
 import { clock, type Media } from './catalog';
 
-export function Button({ primary, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean }) {
+export function Button({ primary, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; ref?: Ref<HTMLButtonElement> }) {
   return <button type="button" {...props} className={`button ${primary ? 'selected' : ''} ${props.className ?? ''}`} />;
 }
 
-export function IconButton({ label, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
+export function IconButton({ label, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; ref?: Ref<HTMLButtonElement> }) {
   return <Button {...props} className={`icon-button ${props.className ?? ''}`} aria-label={label} title={label}>{children}</Button>;
 }
 
@@ -43,14 +43,55 @@ export function Favorite({ title, active, action }: { title: string; active: boo
   return <IconButton className={`favorite ${active ? 'is-favorite' : ''}`} label={`${active ? 'Remove' : 'Add'} ${title} ${active ? 'from' : 'to'} favorites`} aria-pressed={active} onClick={action}><Heart fill={active ? 'currentColor' : 'none'} /></IconButton>;
 }
 
-export function Card({ item, open, favorite, active, progress, caption }: { item: Media; open: () => void; favorite?: () => void; active?: boolean; progress?: number; caption?: string }) {
+export function Card({ item, open, favorite, active, progress, caption, onHold, passiveFavorite }: {
+  item: Media; open: () => void; favorite?: () => void; active?: boolean; portalFavorite?: boolean;
+  progress?: number; caption?: string; onHold?: () => void; passiveFavorite?: boolean;
+}) {
+  const holdTimer = useRef<number | undefined>(undefined);
+  const held = useRef(false);
+  const cancelHold = () => {
+    window.clearTimeout(holdTimer.current);
+    holdTimer.current = undefined;
+  };
+  useEffect(() => () => window.clearTimeout(holdTimer.current), []);
+  const startHold = () => {
+    if (!onHold) return;
+    cancelHold();
+    held.current = false;
+    holdTimer.current = window.setTimeout(() => {
+      holdTimer.current = undefined;
+      held.current = true;
+      onHold();
+    }, 550);
+  };
   return <article className={`card ${item.kind === 'YouTube' ? 'landscape' : ''} ${item.kind === 'Live TV' ? 'channel-card' : ''}`}>
-    <button className="card-link" onClick={open}>
+    <button className="card-link" data-focus-id={item.id} onClick={() => {
+      if (!held.current) open();
+      held.current = false;
+    }}
+      onKeyDown={onHold && (event => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        if (!event.repeat) startHold();
+      })}
+      onKeyUp={onHold && (event => {
+        if (event.key !== 'Enter' || holdTimer.current === undefined) return;
+        event.preventDefault();
+        cancelHold();
+        open();
+      })}
+      onPointerDown={onHold && (event => { if (event.button === 0) startHold(); })}
+      onPointerUp={onHold && cancelHold} onPointerLeave={onHold && cancelHold}
+      onPointerCancel={onHold && cancelHold} onBlur={onHold && cancelHold}
+      onContextMenu={onHold && (event => {
+        event.preventDefault();
+        if (event.button === 2 || (event.button === 0 && event.detail === 0)) onHold();
+      })}>
       {item.kind === 'Live TV' ? <div className="channel-art">{item.meta}</div> : <Artwork item={item} progress={progress} badge />}
       <strong>{item.title}</strong>
       {item.kind !== 'Live TV' && <small>{caption ?? item.meta}</small>}
     </button>
-    {favorite && <Favorite title={item.title} active={!!active} action={favorite} />}
+    {passiveFavorite ? <span className={`favorite favorite-indicator ${active ? 'is-favorite' : ''}`} aria-hidden="true"><Heart fill={active ? 'currentColor' : 'none'} /></span> : favorite && <Favorite title={item.title} active={!!active} action={favorite} />}
   </article>;
 }
 

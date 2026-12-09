@@ -8,6 +8,7 @@ use std::{fs::File, io::Read, net::SocketAddr, path::{Path, PathBuf}};
 pub struct Config {
     pub listen: SocketAddr,
     pub database: PathBuf,
+    pub web_ui: Option<PathBuf>,
     pub accounts: Vec<Account>,
     pub clients: Vec<Client>,
 }
@@ -57,6 +58,7 @@ impl Config {
         let mut config: Self = private_json(path)?;
         let base = path.parent().unwrap_or_else(|| Path::new("."));
         config.database = base.join(&config.database);
+        config.web_ui = config.web_ui.map(|path| base.join(path));
         for account in &mut config.accounts {
             account.settings = base.join(&account.settings);
         }

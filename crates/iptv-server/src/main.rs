@@ -1,4 +1,5 @@
 mod api;
+mod browser;
 mod config;
 mod portals;
 mod state;
@@ -17,6 +18,7 @@ async fn run() -> Result<(), String> {
     let path = std::env::args_os().nth(1).ok_or("Usage: iptv-server CONFIG.json")?;
     let config = config::Config::load(std::path::Path::new(&path))?;
     let address = config.listen;
+    let browser = config.web_ui.as_deref().map(browser::routes).transpose()?;
     let startup = iptv_core::diagnostics::Span::new("server.startup");
     let app = state::App::new(config)?;
     let listener = tokio::net::TcpListener::bind(address).await
@@ -29,7 +31,9 @@ async fn run() -> Result<(), String> {
     }
     drop(startup);
     eprintln!("iptv-server ready (performance trace: {})", if iptv_core::diagnostics::enabled() { "enabled" } else { "disabled" });
-    let result = axum::serve(listener, api::router(app.clone()))
+    let mut router = api::router(app.clone());
+    if let Some(browser) = browser { router = router.merge(browser); }
+    let result = axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
             shutdown.send_replace(true);

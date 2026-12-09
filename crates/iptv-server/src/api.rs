@@ -29,6 +29,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/watch", get(watch).put(mark))
         .route("/api/v1/history", get(history))
         .route("/api/v1/events", get(events))
+        .route("/api/v1/browser/events", get(browser_events))
         .route("/api/v1/details", get(crate::media::details))
         .route("/api/v1/epg", get(crate::media::epg))
         .route("/api/v1/series", get(crate::media::series).post(crate::media::sync_series))
@@ -524,13 +525,54 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
 
 async fn events(State(app): State<Shared>, headers: HeaderMap, ws: WebSocketUpgrade) -> Result<Response> {
     let grant = auth(&app, &headers).await?;
-    // Only authenticated native connections for this milestone. Browser
-    // origin/session integration is an A3 concern; no token in a query string.
     if headers.contains_key(header::ORIGIN) { return Err(Error::forbidden()); }
     let incoming = app.events.subscribe();
     let shutdown = app.shutdown.subscribe();
     Ok(ws.max_message_size(4096).max_frame_size(4096)
         .on_upgrade(move |socket| event_socket(socket, grant, incoming, shutdown)))
+}
+
+#[derive(Deserialize)]
+struct BrowserEventGrant {
+    token: String,
+    profile_id: Option<i64>,
+}
+
+async fn browser_events(State(app): State<Shared>, headers: HeaderMap, ws: WebSocketUpgrade) -> Result<Response> {
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok())
+        .and_then(|host| host.parse::<axum::http::uri::Authority>().ok()).ok_or_else(Error::forbidden)?;
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).ok_or_else(Error::forbidden)?;
+    let local = matches!(host.host(), "localhost" | "127.0.0.1" | "[::1]");
+    let allowed = origin.eq_ignore_ascii_case(&format!("https://{host}"))
+        || (local && origin.eq_ignore_ascii_case(&format!("http://{host}")));
+    if !allowed { return Err(Error::forbidden()); }
+    Ok(ws.max_message_size(4096).max_frame_size(4096)
+        .on_upgrade(move |socket| browser_socket(app, socket)))
+}
+
+async fn browser_socket(app: Shared, mut socket: WebSocket) {
+    use axum::extract::ws::CloseFrame;
+    use std::time::Duration;
+
+    // Browsers cannot set Authorization on the upgrade. Accept it only in
+    // the first frame and never put the token into an Events URL.
+    let grant = async {
+        let Message::Text(text) = socket.recv().await?.ok()? else { return None; };
+        let request: BrowserEventGrant = serde_json::from_str(&text).ok()?;
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, format!("Bearer {}", request.token).parse().ok()?);
+        if let Some(id) = request.profile_id { headers.insert("x-profile-id", id.into()); }
+        auth(&app, &headers).await.ok()
+    };
+    let Ok(Some(grant)) = tokio::time::timeout(Duration::from_secs(5), grant).await else {
+        let _ = socket.send(Message::Close(Some(CloseFrame { code: 1008, reason: "Unauthorized".into() }))).await;
+        return;
+    };
+    let incoming = app.events.subscribe();
+    let shutdown = app.shutdown.subscribe();
+    if !matches!(tokio::time::timeout(Duration::from_secs(5),
+        socket.send(Message::Text(r#"{"topic":"resync"}"#.into()))).await, Ok(Ok(()))) { return; }
+    event_socket(socket, grant, incoming, shutdown).await;
 }
 
 async fn event_socket(mut socket: WebSocket, grant: Grant, mut incoming: broadcast::Receiver<crate::state::Event>,

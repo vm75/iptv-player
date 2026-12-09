@@ -38,6 +38,7 @@ impl Fixture {
     }
     fn config(&self, url: &str) -> Config {
         Config {
+            web_ui: None,
             listen: "127.0.0.1:0".parse().unwrap(), database: self.dir.join("library.sqlite"),
             accounts: vec![self.account("one", "02:00:00:00:00:01", url),
                 self.account("two", "02:00:00:00:00:02", url)],

@@ -3,12 +3,25 @@ import { BrowseOrderControls, type BrowseSort } from './browse-order';
 import { ArrowDown, Check, Grid2X2, Heart, List, MoreHorizontal, Play, Settings } from 'lucide-react';
 import { channels, episodes, getMedia, groups, media, movies, recentChannels, series, type Media, type Section } from './catalog';
 import { matches, useSession } from './session';
-import { Artwork, Button, Card, Empty, Favorite, Filter, Heading, IconButton, Row, Shelf, Tabs } from './ui';
+import { Artwork, Button, Card, Dialog, Empty, Favorite, Filter, Heading, IconButton, Row, Shelf, Tabs } from './ui';
 
 export function useCards() {
   const { open, favorite, profile, start } = useSession();
   return (item: Media, options: { favorite?: boolean; caption?: string; progress?: number; play?: boolean } = {}) =>
-    <Card key={item.id} item={item} open={() => options.play ? start(item) : open(item)} active={profile.favorites.includes(item.id)} favorite={options.favorite ? () => favorite(item.id) : undefined} caption={options.caption} progress={options.progress} />;
+    options.favorite && item.kind !== 'YouTube' ? <BrowseCard key={item.id} item={item} open={() => open(item)}
+      active={profile.favorites.includes(item.id)} favorite={() => favorite(item.id)} />
+      : <Card key={item.id} item={item} open={() => options.play ? start(item) : open(item)}
+        active={profile.favorites.includes(item.id)} favorite={options.favorite ? () => favorite(item.id) : undefined}
+        caption={options.caption} progress={options.progress} />;
+}
+
+function BrowseCard({ item, open, active, favorite }: { item: Media; open: () => void; active: boolean; favorite: () => void }) {
+  const [menu, setMenu] = useState(false);
+  const close = () => setMenu(false);
+  return <><Card item={item} open={open} active={active} passiveFavorite onHold={() => setMenu(true)} />
+    {menu && <Dialog title={item.title} close={close}><footer>
+      <Button primary onClick={() => { favorite(); close(); }}>{active ? 'Remove from favorites' : 'Add to favorites'}</Button>
+    </footer></Dialog>}</>;
 }
 
 export function Home() {
