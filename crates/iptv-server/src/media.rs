@@ -27,6 +27,16 @@ pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
     let grant = api::auth(&app, &headers)?;
     let row = visible(&app, &grant, kind_name(api::kind(&q.kind)?), &q.id).await?;
     let portal = app.portal(&grant);
+    let (account, kind, id) = (portal.key.clone(), row.item.kind.clone(), row.item.id.clone());
+    let cached = app.store.run(move |db| db.fresh_metadata(&account, &kind, &id))
+        .await.map_err(|_| Error::internal())?;
+    if let Some(raw) = cached {
+        if let Ok(data) = serde_json::from_str::<Value>(&raw) {
+            let artwork = api::entry_artwork(&raw, portal.artwork_base())
+                .or_else(|| api::entry_artwork(&row.item.raw, portal.artwork_base()));
+            return Ok(Json(json!({"details": iptv_core::format_details(&data), "artwork": artwork})));
+        }
+    }
     tokio::spawn(async move {
         let kind = row.item.kind.clone();
         let id = row.item.id.clone();
@@ -53,15 +63,27 @@ pub async fn epg(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<
     let grant = api::auth(&app, &headers)?;
     visible(&app, &grant, "live", &q.id).await?;
     let portal = app.portal(&grant);
+    if !q.force {
+        let (account, channel) = (portal.key.clone(), q.id.clone());
+        let cached = app.store.run(move |db| db.guide(&account, &channel))
+            .await.map_err(|_| Error::internal())?;
+        if let Some(g) = cached.filter(|g| g.is_fresh(iptv_core::epg::unix_now())) {
+            return Ok(Json(guide_json(g)));
+        }
+    }
     tokio::spawn(async move {
         let mut connection = portal.try_lock().ok_or_else(Error::busy)?;
         let _ = portal.connect(&mut connection, grant.profile).await;
         let (reply, done) = oneshot::channel();
         portal.commands.send(Command::Epg { account: portal.key.clone(), channel: q.id, force:q.force, reply }).map_err(|_| Error::portal())?;
         let g = done.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
-        Ok(Json(json!({"fetched":g.fetched, "refresh_failed":g.refresh_failed,
-            "programs":g.programs.into_iter().map(|p| json!({"start":p.start,"end":p.end,"title":p.title,"description":p.description})).collect::<Vec<_>>() })))
+        Ok(Json(guide_json(g)))
     }).await.map_err(|_| Error::internal())?
+}
+
+fn guide_json(g: iptv_library::Guide) -> Value {
+    json!({"fetched":g.fetched, "refresh_failed":g.refresh_failed,
+        "programs":g.programs.into_iter().map(|p| json!({"start":p.start,"end":p.end,"title":p.title,"description":p.description})).collect::<Vec<_>>() })
 }
 
 #[derive(Deserialize)]
