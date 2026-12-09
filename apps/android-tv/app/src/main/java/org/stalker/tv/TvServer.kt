@@ -233,6 +233,11 @@ internal class TvServer(private val context: Context) {
                             val raw = response.body?.string().orEmpty()
                             val parsed = try { JSONTokener(raw).nextValue() } catch (_: Exception) { JSONObject.NULL }
                             if (response.isSuccessful && method == "POST" && path == "/api/v1/playback" && parsed is JSONObject) {
+                                val url = parsed.getString("url")
+                                if (url.startsWith("/api/v1/saved/stream/")) {
+                                    require(url.matches(Regex("/api/v1/saved/stream/[a-zA-Z0-9_-]{1,64}/[a-f0-9]{64}")))
+                                    parsed.put("url", grant.getString("url") + url)
+                                }
                                 leases[parsed.getString("id")] = Lease(grant, parsed)
                             }
                             if (method == "DELETE" && path.startsWith("/api/v1/playback/") && (response.isSuccessful || response.code == 404)) {
