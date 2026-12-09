@@ -10,6 +10,7 @@ pub struct Portal {
     pub commands: PortalSender,
     pub playback_slot: Arc<Semaphore>,
     pub catalog_sync: Arc<Semaphore>,
+    pub favorite_sync: tokio::sync::Notify,
     state: Mutex<Connection>,
 }
 
@@ -27,6 +28,7 @@ impl Portal {
             key, label, config, commands,
             playback_slot: Arc::new(Semaphore::new(1)),
             catalog_sync: Arc::new(Semaphore::new(1)),
+            favorite_sync: tokio::sync::Notify::new(),
             state: Mutex::new(Connection { connected: false, events: incoming }),
         }
     }
