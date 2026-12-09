@@ -602,7 +602,7 @@ fn filename_reservations_avoid_existing_files_and_keep_series_numbers() {
 async fn scoped_worker_preserves_other_portal_and_waits_for_playback_guard() {
     let fixture = FixtureDir::new();
     let path = fixture.0.join("library.sqlite");
-    let db = Library::open(&path).unwrap();
+    let mut db = Library::open(&path).unwrap();
     let target = TransferTarget::Episode { movie:"10".into(),season:"1".into(),episode:"1".into(),number:Some("1".into()) };
     let id = db.enqueue_transfer("one",&target,"Series · Season 1 · Episode 1").unwrap().unwrap();
     let other = db.enqueue_transfer("two",&target,"Other").unwrap().unwrap();
