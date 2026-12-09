@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 10 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 11 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -117,6 +117,13 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         tx.execute_batch("CREATE INDEX IF NOT EXISTS media_browse_name ON media(account,kind,title COLLATE NOCASE,id);
             CREATE TABLE IF NOT EXISTS server_favorite_import(account TEXT NOT NULL,scope TEXT NOT NULL,PRIMARY KEY(account,scope));
             PRAGMA user_version=10;")?;
+        tx.commit()?;
+    }
+    if version < 11 {
+        let tx=db.unchecked_transaction()?;
+        tx.execute_batch("ALTER TABLE media ADD COLUMN updated_at INTEGER;
+            CREATE INDEX media_browse_updated ON media(account,kind,COALESCE(updated_at,added,first_seen) DESC,id);
+            PRAGMA user_version=11;")?;
         tx.commit()?;
     }
     Ok(())
@@ -336,7 +343,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db, server_favorites: false };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),10);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),11);
     }
     #[test]
     fn v2_episode_cache_and_legacy_watch_upgrade_without_losing_state() {
