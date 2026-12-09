@@ -42,6 +42,7 @@ impl Portal {
     }
 
     pub async fn lock(&self) -> MutexGuard<'_, Connection> {
+        let _trace = iptv_core::diagnostics::Span::new("portal.lock_wait");
         self.state.lock().await
     }
 
@@ -49,6 +50,7 @@ impl Portal {
         if state.connected {
             return Ok(());
         }
+        let _trace = iptv_core::diagnostics::Span::new("portal.connect");
         self.commands.send(Command::Connect {
             config: self.config.clone(), account: self.key.clone(), profile,
         }).map_err(|_| "Portal worker unavailable")?;
