@@ -515,12 +515,21 @@ dialog::backdrop { background: #080a10a8; }
   .dialog-inner footer .button, .dialog-inner footer .selected { min-width: auto; }
 }
 
-/* Keep the browse toolbar compact and wrap rather than clip on smaller TVs. */
-.heading:has(.browse-pin) .tools { flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
-.heading:has(.browse-pin) .tools > .button:not(.icon-button) { min-width: 0; white-space: nowrap; }
-.heading:has(.browse-pin) .tools .filter { width: min(230px, 100%); }
-.browse-pin { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; white-space: nowrap; }
-.browse-pin input { accent-color: var(--selected); width: 20px; height: 20px; }
+/* The view toggle and ordering controls are one indivisible top-row group.
+   On narrow screens only the filter/title may move to another header row. */
+.heading:has(.browse-actions) { align-items: center; flex-wrap: wrap; gap: 10px 16px; }
+.heading:has(.browse-actions) > div:first-child { flex: none; }
+.heading:has(.browse-actions) .tools { flex: 1 1 500px; min-width: 0; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.heading:has(.browse-actions) .tools .filter { flex: 1 1 112px; width: auto; max-width: 230px; }
+.browse-actions { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 8px; max-width: 100%; }
+.browse-actions > .button { flex: none; white-space: nowrap; min-width: 0; padding-inline: 10px; font-size: 15px; }
+.browse-actions > .icon-button { min-width: 32px; padding-inline: 2px; }
+.browse-pin { display: inline-flex; flex: none; align-items: center; gap: 6px; min-height: 44px; cursor: pointer; white-space: nowrap; font-size: 15px; }
+.browse-pin input { accent-color: var(--selected); width: 20px; height: 20px; margin: 0; }
 .browse-pin:has(input:disabled) { color: var(--muted); cursor: default; }
+@media (max-width: 650px) {
+  .heading:has(.browse-actions) .tools { flex-basis: 100%; justify-content: flex-start; }
+  .browse-actions { overflow-x: auto; padding: 4px; margin: -4px; }
+}
 .sort-options { display: grid; gap: 10px; margin-top: 14px; }
 .sort-options .button { justify-content: flex-start; }
