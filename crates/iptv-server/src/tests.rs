@@ -195,6 +195,8 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert!(details["details"].as_str().unwrap().contains("Fixture description"));
     assert_eq!(details["artwork"], format!("{url}/poster.png"));
     assert!(!details.to_string().contains("secret"));
+    // A second request uses the cached metadata; the provider trace below must stay unchanged.
+    assert_eq!(request(&router, "GET", "/api/v1/details?kind=movie&id=7", Some(A), None).await.1, details);
     assert_eq!(request(&router,"GET","/api/v1/search?q=Movie",Some(A),None).await.1["items"][0]["id"], "7");
     assert_eq!(request(&router,"PUT","/api/v1/favorites",Some(A),Some(json!({"kind":"movie","id":"7","value":true}))).await.0, StatusCode::OK);
     assert_eq!(request(&router,"GET","/api/v1/catalog?kind=movie",Some(A),None).await.1["items"][0]["favorite"], true);
@@ -233,6 +235,13 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }).await.expect("background refresh published the TV and series catalog");
+    let portal = app.portals["one"].clone();
+    drop(tokio::time::timeout(std::time::Duration::from_secs(5), portal.catalog_sync.acquire()).await.unwrap().unwrap());
+    let count = trace.lock().unwrap().len();
+    assert_eq!(request(&router, "POST", "/api/v1/catalog/sync", Some(A), Some(json!({}))).await.0,
+        StatusCode::ACCEPTED);
+    drop(tokio::time::timeout(std::time::Duration::from_secs(5), portal.catalog_sync.acquire()).await.unwrap().unwrap());
+    assert_eq!(trace.lock().unwrap().len(), count, "warm catalog sync must not contact the provider");
     app.stop().await;
     server.abort();
 }
