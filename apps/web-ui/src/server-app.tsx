@@ -397,12 +397,17 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
   }, [full]);
   const categories = useLoad('categories-' + kind, revision, () => api.categories(kind));
   const result = useLoad('catalog-' + kind + '-' + category + '-' + limit, revision, async () => {
-    if (category === 'favorites') return (await api.favorites()).filter(item => item.kind === kind);
     const rows: ServerItem[] = [];
     for (let offset = 0; offset < limit; offset += 100) {
-      const page = await api.catalog(kind, offset, category || undefined);
-      rows.push(...page.items);
-      if (page.items.length < page.limit) break;
+      if (category === 'favorites') {
+        const page = await api.favorites(kind, offset);
+        rows.push(...page);
+        if (page.length < 100) break;
+      } else {
+        const page = await api.catalog(kind, offset, category || undefined);
+        rows.push(...page.items);
+        if (page.items.length < page.limit) break;
+      }
     }
     return rows;
   });
@@ -411,29 +416,29 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
   const channel = preview ?? items[0];
   async function refresh() {
     setRefreshing(true);
-    try { await api.refresh(kind, category && category !== 'favorites' ? category : undefined); retry(); notice(''); }
+    try { if (category === 'favorites') await api.favorites(kind, 0, true); else await api.refresh(kind, category || undefined); retry(); notice(''); }
     catch (e) { notice(errorText(e)); }
     finally { setRefreshing(false); }
   }
   const selectedCategory = categories.value?.find(value => value.id === category);
   const change = (id: string) => { setCategory(id); setLimit(100); setText(''); setFocused(undefined); setPreview(undefined); };
   return <><Heading title={title}><Filter label={'Filter ' + title.toLowerCase() + '...'} value={text} change={setText} />
-    <Button disabled={refreshing} onClick={() => void refresh()}>{refreshing ? 'Refreshing…' : category && category !== 'favorites' ? 'Refresh category' : 'Refresh categories'}</Button>
+    <Button disabled={refreshing} onClick={() => void refresh()}>{refreshing ? 'Refreshing…' : category === 'favorites' ? 'Refresh favorites' : category ? 'Refresh category' : 'Refresh categories'}</Button>
     <Button onClick={() => setList(!list)}>{list ? 'Grid view' : 'List view'}</Button></Heading>
     <div className={kind === 'live' ? 'live-layout' : 'browse-layout'}>
       <aside className="panel categories"><header><h3>Categories</h3><IconButton label="Edit categories" onClick={() => setEditing(true)}><Pencil /></IconButton></header><Button primary={!category} onClick={() => change('')}>All {title}</Button>
         <Button primary={category === 'favorites'} onClick={() => change('favorites')}>Favorites</Button>
         <Status result={categories} retry={retry} />{categories.value?.filter(row => !row.hidden).map(row => <Button key={row.id} primary={row.id === category} onClick={() => change(row.id)}>{row.name}</Button>)}
       </aside>
-      <section className={kind === 'live' ? 'panel channel-list' : ''}><h3>{selectedCategory?.name ?? title}</h3>
+      <section className={kind === 'live' ? 'panel channel-list' : ''}><h3>{category === 'favorites' ? 'Favorites' : selectedCategory?.name ?? title}</h3>
         <Status result={result} retry={retry} />
-        {!items.length && !result.loading && <Empty>Empty catalog. Refresh categories, select one, then refresh that category.</Empty>}
+        {!items.length && !result.loading && <Empty>{category === 'favorites' ? 'No favorites found' : 'Empty catalog. Refresh categories, select one, then refresh that category.'}</Empty>}
         {kind === 'live' || list ? items.map(item => <Row key={itemKey(item.kind, item.id)} title={item.title} detail={kind === 'live' ? undefined : media(item, grantId).meta}
           leading={item.artwork ? <Thumbnail src={artwork(grantId, item.artwork)} /> : undefined}
           onFocus={kind === 'live' ? () => setFocused(item) : undefined}
           open={event => kind === 'live' ? enterFullscreen(item, event.currentTarget) : open(item)} trailing={<Favorite title={item.title} active={item.favorite} portal={item.portal_favorite} action={() => favorite(item)} />} />)
           : <div className="poster-grid">{items.map(item => <ItemCard key={itemKey(item.kind, item.id)} item={item} grantId={grantId} open={() => open(item)} favorite={() => favorite(item)} />)}</div>}
-        {category !== 'favorites' && (result.value?.length ?? 0) >= limit && <Button onClick={() => setLimit(value => value + 100)}>Load more</Button>}
+        {(result.value?.length ?? 0) >= limit && <Button onClick={() => setLimit(value => value + 100)}>Load more</Button>}
       </section>
       {kind === 'live' && <section className="live-preview">{channel ? <ServerVideo key={channel.id} playback={playback} selection={{ kind: 'live', id: channel.id }} title={channel.title}
         live={{ full, exitFullscreen, guide: <GuideView api={api} id={channel.id} revision={revision} retry={retry} /> }} /> : <Empty>Select a channel to play.</Empty>}</section>}
