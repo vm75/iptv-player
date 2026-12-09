@@ -47,6 +47,15 @@ impl Library {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::init(Connection::open(path)?)
     }
+    /// The server opens independent read connections after the writer migrates.
+    pub fn open_server_reader(path: impl AsRef<Path>) -> Result<Self> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000;")?;
+        Ok(Self { db, server_favorites: true })
+    }
+    pub fn enable_server_wal(&self) -> Result<()> {
+        self.db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL;")
+    }
     pub fn memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -55,16 +64,13 @@ impl Library {
         services::migrate(&db)?;
         Ok(Self { db, server_favorites: false })
     }
-    /// Server clients share a portal-level list; reference clients keep their legacy profile favorites.
+    /// Enable server-specific visibility for titles imported from provider favorites.
     pub fn enable_server_favorites(&mut self) {
         self.server_favorites = true;
     }
     pub(crate) fn favorite_join(&self, profile: &str, account: &str, kind: &str, id: &str) -> String {
-        if self.server_favorites {
-            format!("LEFT JOIN server_favorites f ON f.account={account} AND f.kind={kind} AND f.id={id}")
-        } else {
-            format!("LEFT JOIN favorites f ON f.profile={profile} AND f.kind={kind} AND f.id={id}")
-        }
+        let _ = account;
+        format!("LEFT JOIN favorites f ON f.profile={profile} AND f.kind={kind} AND f.id={id}")
     }
     pub fn profile(&self, account: &str, name: &str) -> Result<i64> {
         self.db.execute(
@@ -213,15 +219,6 @@ impl Library {
         tx.commit()
     }
     pub fn favorite(&self, profile: i64, kind: &str, id: &str, value: bool) -> Result<()> {
-        if self.server_favorites {
-            let account = self.profile_account(profile)?;
-            if value {
-                self.db.execute("INSERT OR IGNORE INTO server_favorites VALUES(?1,?2,?3)",params![account,kind,id])?;
-            } else {
-                self.db.execute("DELETE FROM server_favorites WHERE account=?1 AND kind=?2 AND id=?3",params![account,kind,id])?;
-            }
-            return Ok(());
-        }
         if value {
             self.db.execute(
                 "INSERT OR IGNORE INTO favorites VALUES(?1,?2,?3)",
@@ -380,11 +377,41 @@ impl Library {
         )?;
         rows.collect()
     }
+    /// Browse ordered IDs first, then hydrate only the requested page. In
+    /// particular, do not calculate series watch completion for the full catalog.
+    pub fn server_catalog(&self, profile:i64, kind:&str, category:Option<&str>, filter:&str,
+                          limit:u32, offset:u32) -> Result<Vec<Entry>> {
+        let account=self.profile_account(profile)?;
+        let visible = if category.is_some() {
+            "EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category=?3
+             AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=?4 AND x.kind=c.kind AND x.category=c.category))"
+        } else {
+            "EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
+             AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=?4 AND x.kind=c.kind AND x.category=c.category))"
+        };
+        let matches=format!("m.account=?1 AND m.kind=?2 AND (?5='' OR instr(lower(m.title),lower(?5))>0) AND {visible}");
+        let sql=format!("WITH page AS MATERIALIZED (
+            SELECT m.id FROM media m INDEXED BY media_browse_name
+            WHERE {matches} AND ?3 IS ?3 ORDER BY m.title COLLATE NOCASE,m.id LIMIT ?6 OFFSET ?7)
+            SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),0
+            FROM page CROSS JOIN media m ON m.account=?1 AND m.kind=?2 AND m.id=page.id
+            LEFT JOIN favorites f ON f.profile=?4 AND f.kind=m.kind AND f.id=m.id
+            LEFT JOIN watch w ON w.profile=?4 AND w.kind=m.kind AND w.id=m.id
+            ORDER BY m.title COLLATE NOCASE,m.id",series_watched_sql("?4"));
+        let mut stmt=self.db.prepare_cached(&sql)?;
+        let rows=stmt.query_map(params![account,kind,category,profile,filter,limit,offset],|r|Ok(Entry{
+            item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},
+            favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:false
+        }))?;
+        rows.collect()
+    }
     pub fn entry(&self, profile: i64, kind: &str, id: &str) -> Result<Option<Entry>> {
         let favorite_join = self.favorite_join("p.id", "m.account", "m.kind", "m.id");
         let watched = series_watched_sql("p.id");
         let portal_favorite = portal_favorite_sql();
-        let uncategorized_favorite = uncategorized_portal_favorite_sql();
+        let uncategorized_favorite = if self.server_favorites {
+            format!("({}) OR (f.id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*') AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=m.kind))",uncategorized_portal_favorite_sql())
+        } else { uncategorized_portal_favorite_sql() };
         self.db.query_row(
             &format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0),{portal_favorite}
                 FROM profiles p JOIN media m ON m.account=p.account AND m.kind=?2
