@@ -435,3 +435,43 @@ async fn youtube_endpoints_require_a_server_grant_and_have_no_callback() {
     assert_eq!(status["connected"],false);
     app.stop().await;
 }
+
+#[tokio::test]
+async fn saved_media_is_account_scoped_ranged_and_revocable() {
+    use iptv_library::TransferTarget;
+    let fixture = Fixture::new();
+    let root = fixture.dir.join("downloads");
+    let app = App::new_with_download_dir(fixture.config("http://127.0.0.1:9"),Some(root.clone())).unwrap();
+    let key = app.portals["one"].key.clone();
+    let id = app.store.run(move |db| {
+        let id = db.enqueue_transfer(&key,&TransferTarget::Movie("7".into()),"Saved movie")?.unwrap();
+        assert_eq!(db.claim_transfer(&key,false)?.unwrap().id,id);
+        db.finish_transfer(&key,id,10,None,false,||Ok(()))?;
+        Ok::<_,rusqlite::Error>(id)
+    }).await.unwrap();
+    let file = root.join(format!("{id}.mkv"));
+    fs::write(&file,b"0123456789").unwrap();
+    let router = api::router(app.clone());
+    assert_eq!(request(&router,"GET","/api/v1/transfers",None,None).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&router,"GET","/api/v1/transfers",Some(A),None).await.1["items"][0]["id"],id);
+    assert_eq!(request(&router,"GET","/api/v1/transfers",Some(C),None).await.1["items"],json!([]));
+    let payload = json!({"kind":"saved","id":id.to_string()});
+    assert_eq!(request(&router,"POST","/api/v1/playback",Some(C),Some(payload.clone())).await.0,StatusCode::NOT_FOUND);
+    let (status,lease) = request(&router,"POST","/api/v1/playback",Some(A),Some(payload)).await;
+    assert_eq!(status,StatusCode::OK);
+    let url = lease["url"].as_str().unwrap();
+    let session = format!("/api/v1/playback/{}",lease["id"].as_i64().unwrap());
+    let transfer = format!("/api/v1/transfers/{id}");
+    let response = router.clone().oneshot(Request::builder().uri(url).header("range","bytes=2-5").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(),StatusCode::PARTIAL_CONTENT);
+    assert_eq!(response.headers()["content-range"],"bytes 2-5/10");
+    assert_eq!(&to_bytes(response.into_body(),100).await.unwrap()[..],b"2345");
+    let wrong = format!("/api/v1/saved/stream/a/{}","0".repeat(64));
+    assert_eq!(request(&router,"GET",&wrong,None,None).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(request(&router,"DELETE",&transfer,Some(A),None).await.0,StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(request(&router,"DELETE",&session,Some(A),None).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET",url,None,None).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(request(&router,"DELETE",&transfer,Some(A),None).await.0,StatusCode::OK);
+    assert!(!file.exists());
+    app.stop().await;
+}
