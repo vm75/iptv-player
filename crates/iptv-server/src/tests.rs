@@ -475,3 +475,78 @@ async fn saved_media_is_account_scoped_ranged_and_revocable() {
     assert!(!file.exists());
     app.stop().await;
 }
+
+#[tokio::test]
+async fn token_sets_persistent_password_and_reset_revokes_only_its_client() {
+    let fixture = Fixture::new();
+    let url = "http://127.0.0.1:9";
+    let app = App::new_for_test(fixture.config(url),None).unwrap();
+    let router = api::router(app.clone());
+    let path = "/api/v1/password";
+    let old = "original-password";
+    let new = "replacement-password";
+    let other = "independent-password";
+    assert_eq!(request(&router,"GET",path,None,None).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&router,"PUT",path,None,Some(json!({"password":old}))).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&router,"GET",path,Some(A),None).await.1,json!({"configured":false,"can_reset":true}));
+    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":"short"}))).await.0,StatusCode::BAD_REQUEST);
+    assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":old}))).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":old}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET",path,Some(B),None).await.1["configured"],false);
+    assert_eq!(request(&router,"PUT",path,Some(B),Some(json!({"password":other}))).await.0,StatusCode::OK);
+    let (status, body)=request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":old}))).await;
+    assert_eq!(status,StatusCode::OK);
+    let first=body["token"].as_str().unwrap().to_owned();
+    assert_eq!(first.len(),64);
+    assert_ne!(first,A);
+    let (status, body)=request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":old}))).await;
+    assert_eq!(status,StatusCode::OK);
+    let second=body["token"].as_str().unwrap().to_owned();
+    assert_ne!(first,second);
+    let (status, body)=request(&router,"POST","/api/v1/login",None,Some(json!({"client":"b","password":other}))).await;
+    assert_eq!(status,StatusCode::OK);
+    let independent=body["token"].as_str().unwrap().to_owned();
+    assert_eq!(request(&router,"GET",path,Some(&first),None).await.1,json!({"configured":true,"can_reset":false}));
+    assert_eq!(request(&router,"PUT",path,Some(&first),Some(json!({"password":new}))).await.0,StatusCode::FORBIDDEN);
+    let binding=app.password_binding("a").unwrap();
+    let hash=app.store.run(move |db| db.client_password("a",&binding)).await.unwrap().unwrap();
+    assert!(hash.starts_with("pbkdf2-sha256$600000$"));
+    assert!(!hash.contains(old));
+    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":new}))).await.0,StatusCode::OK);
+    for token in [&first,&second] {
+        assert_eq!(request(&router,"GET","/api/v1/portals",Some(token),None).await.0,StatusCode::UNAUTHORIZED);
+    }
+    for token in [A,independent.as_str()] {
+        assert_eq!(request(&router,"GET","/api/v1/portals",Some(token),None).await.0,StatusCode::OK);
+    }
+    assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":old}))).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":new}))).await.0,StatusCode::OK);
+    app.stop().await;
+    drop(router);
+    drop(app);
+
+    for id in ["one","two"] { fs::remove_file(fixture.dir.join(format!("{id}.json"))).unwrap(); }
+    let app=App::new_for_test(fixture.config(url),None).unwrap();
+    let router=api::router(app.clone());
+    assert_eq!(request(&router,"GET",path,Some(A),None).await.1["configured"],true);
+    let (status,body)=request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":new}))).await;
+    assert_eq!(status,StatusCode::OK);
+    let token=body["token"].as_str().unwrap();
+    assert_eq!(request(&router,"DELETE","/api/v1/login",Some(token),None).await.1["revoked"],true);
+    assert_eq!(request(&router,"GET","/api/v1/portals",Some(token),None).await.0,StatusCode::UNAUTHORIZED);
+    app.stop().await;
+    drop(router);
+    drop(app);
+
+    for id in ["one","two"] { fs::remove_file(fixture.dir.join(format!("{id}.json"))).unwrap(); }
+    let mut config=fixture.config(url);
+    let rotated="d".repeat(64);
+    config.clients[0].token=rotated.clone();
+    let app=App::new_for_test(config,None).unwrap();
+    let router=api::router(app.clone());
+    assert_eq!(request(&router,"GET",path,Some(&rotated),None).await.1["configured"],false);
+    assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":new}))).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&router,"PUT",path,Some(&rotated),Some(json!({"password":new}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":new}))).await.0,StatusCode::OK);
+    app.stop().await;
+}
