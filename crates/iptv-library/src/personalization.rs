@@ -197,6 +197,27 @@ impl Library {
         tx.execute("DELETE FROM server_favorites WHERE account=?1",[account])?;
         tx.commit()
     }
+    /// Convert old collection membership into profile favorites exactly once.
+    /// Retain the legacy rows for reference clients and backup/recovery.
+    pub fn migrate_collection_favorites(&mut self,account:&str)->Result<()>{
+        let tx=self.db.transaction()?;
+        tx.execute("INSERT OR IGNORE INTO favorites(profile,kind,id)
+            SELECT c.profile,i.kind,i.id FROM collections c JOIN collection_items i ON i.collection=c.id
+            JOIN profiles p ON p.id=c.profile
+            WHERE p.account=?1 AND i.kind IN ('live','movie','series','episode')
+            AND NOT EXISTS(SELECT 1 FROM profile_preferences x WHERE x.profile=p.id AND x.key='collections_migrated_a52a')",[account])?;
+        // The production Favorites page is catalog based. Legacy episode
+        // shortcuts also contribute their parent series where it is known.
+        tx.execute(&format!("INSERT OR IGNORE INTO favorites(profile,kind,id)
+            SELECT DISTINCT c.profile,m.kind,m.id FROM collections c JOIN collection_items i ON i.collection=c.id
+            JOIN profiles p ON p.id=c.profile JOIN episode_identity e ON e.account=p.account AND e.watch_id=i.id
+            JOIN media m ON m.account=p.account AND m.kind IN ('series','movie') AND {SERIES_ID}=e.series
+            WHERE p.account=?1 AND i.kind='episode' AND {SERIES_ROW}
+            AND NOT EXISTS(SELECT 1 FROM profile_preferences x WHERE x.profile=p.id AND x.key='collections_migrated_a52a')"),[account])?;
+        tx.execute("INSERT OR IGNORE INTO profile_preferences(profile,key,value)
+            SELECT id,'collections_migrated_a52a','1' FROM profiles WHERE account=?1",[account])?;
+        tx.commit()
+    }
     pub fn needs_favorite_import(&self, account:&str, vod:bool) -> Result<bool> {
         self.db.query_row("SELECT NOT EXISTS(SELECT 1 FROM server_favorite_import WHERE account=?1 AND scope=?2)",
             params![account,if vod {"vod"} else {"live"}],|r|r.get(0))
@@ -608,6 +629,18 @@ mod tests {
         assert!(db.watch_next_episode(a,"s").unwrap().is_none());
         db.set_watch_next_hidden(a,"s",false).unwrap();
         assert_eq!(db.watch_next_episode(a,"s").unwrap().unwrap().episode.unwrap().2,"3");
+    }
+    #[test]
+    fn collection_migration_is_profile_owned_and_does_not_resurrect_removed_favorites(){
+        let (mut db,a,b)=fixture();
+        let c=db.create_collection(a,"Saved").unwrap();
+        db.set_collection_member(a,c,"movie","m",true).unwrap();
+        db.migrate_collection_favorites("portal").unwrap();
+        assert_eq!(db.server_favorite_entries(a,None,false,20,0).unwrap().len(),1);
+        assert!(db.server_favorite_entries(b,None,false,20,0).unwrap().is_empty());
+        db.favorite(a,"movie","m",false).unwrap();
+        db.migrate_collection_favorites("portal").unwrap();
+        assert!(db.server_favorite_entries(a,None,false,20,0).unwrap().is_empty());
     }
     #[test]
     fn indexed_server_favorites_match_provider_video_ids_and_keep_scope() {
