@@ -182,7 +182,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision }: Props 
         {filtered.length ? <div className="video-grid">{filtered.map(v => <Card key={v.id} item={{
           id: 'youtube:' + v.id, title: v.title, category: v.channel, kind: 'YouTube', color: '#374958',
           meta: v.channel, artwork: v.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: v.artwork }) : v.artwork) : undefined,
-        }} open={() => setSelected(v)} active={v.favorite} favorite={() => void api.setYouTubeFavorite(v.id,!v.favorite).then(() => videos.fetchPage(), e => setActionError(message(e)))} caption={v.watched ? v.channel + ' · Watched' : v.channel} />)}</div> : !videos.loading && !videos.error && <Empty>No videos found</Empty>}
+        }} open={() => setSelected(v)} onHold={() => setSelected(v)} active={v.favorite} favorite={() => void api.setYouTubeFavorite(v.id,!v.favorite).then(() => videos.fetchPage(), e => setActionError(message(e)))} caption={v.watched ? v.channel + ' · Watched' : v.channel} />)}</div> : !videos.loading && !videos.error && <Empty>No videos found</Empty>}
         {videos.next && <div className="show-more"><Button disabled={videos.loading} onClick={() => void videos.fetchPage(true)}>Show more videos</Button></div>}
       </section></div>}
     {selected && connected && <VideoDetails key={selected.id} api={api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} queueChanged={() => void videos.fetchPage()} />}
@@ -211,9 +211,9 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
     } catch (e) { setError(message(e)); }
     finally { setBusy(false); }
   }
-  return <Dialog title={video.title} close={close}><p>{video.channel} · YouTube</p>
-    <p className="muted">Playback opens an external app. Launching marks this video watched.</p>
-    {video.automatic_next && <p className="muted">Latest subscription upload · automatically in Watch Next while unwatched.</p>}
+  return <Dialog className="youtube-video-dialog" title={video.title} close={close}><p>{video.channel} · YouTube</p>
+    <p className="muted">Opens YouTube externally and marks the video watched.</p>
+    {video.automatic_next && <p className="muted">Latest subscription upload.</p>}
     {error && <p role="alert">{error}</p>}
     <footer><Button onClick={close}>Back</Button>
       <Button disabled={busy} onClick={() => { setBusy(true); void mark(!watched).catch(e => setError(message(e))).finally(() => setBusy(false)); }}>{watched ? 'Mark unwatched' : 'Mark watched'}</Button>
