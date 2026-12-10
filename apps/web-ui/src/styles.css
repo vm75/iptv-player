@@ -747,3 +747,16 @@ dialog::backdrop { background: #080a10a8; }
   .youtube-search { flex-basis: 100%; }
   .youtube-browse .video-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 10px; }
 }
+
+/* Shared global search and YouTube result lists. */
+.global-search-form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 15px; }
+.global-search-form .filter { flex: 1 1 200px; }
+.global-search-form .button { flex: none; }
+.youtube-list-section { margin-top: 20px; min-width: 0; }
+.youtube-list-section > h3 { margin-bottom: 12px; }
+.youtube-list-section > .rows { margin-top: 12px; }
+.youtube-list-section > .button { margin-top: 12px; }
+.youtube-list-section .row-main span { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 650px) {
+  .global-search-form .filter { flex-basis: 100%; }
+}
