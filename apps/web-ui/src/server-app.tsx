@@ -14,6 +14,18 @@ import { ServerYouTube, YouTubeSettings, VideoDetails } from './server-youtube';
 type Page = 'Home' | 'Live TV' | 'Movies' | 'TV Series' | 'Search' | 'Favorites' | 'Watch History' | 'Settings' | 'YouTube' | 'Downloads' | 'Details' | 'Player';
 let nextEntry = 10000;
 type Route = { page: Page; item?: ServerItem; selection?: Selection; episode?: string; settingsTab?: string };
+type NavigationEntry = { route: Route; entry: number; focus?: ReturnType<typeof captureFocus> };
+type BrowserTrail = { scope: string; entries: NavigationEntry[]; index: number };
+const newHistoryScope = () => Date.now().toString(36) + '-' + (++nextEntry).toString(36) + '-' + Math.random().toString(36).slice(2);
+function routeHash(route: Route) { return '#' + route.page.toLowerCase().replaceAll(' ', '-'); }
+function writeBrowserEntry(trail: BrowserTrail, replace: boolean) {
+  const current = trail.entries[trail.index];
+  // Keep titles, selections, profile IDs and credentials out of browser history.
+  // A history entry is only an opaque pointer into this mounted profile's memory.
+  const state = { iptvNavigation: { scope: trail.scope, index: trail.index, entry: current.entry } };
+  if (replace) window.history.replaceState(state, '', routeHash(current.route));
+  else window.history.pushState(state, '', routeHash(current.route));
+}
 const kinds: Record<string, ServerKind> = { 'Live TV': 'live', Movies: 'movie', 'TV Series': 'series' };
 const names: Record<ServerItem['kind'], Media['kind']> = { live: 'Live TV', movie: 'Movies', series: 'TV Series', episode: 'TV Series' };
 type ArtworkOptions = { detail?: boolean; catalogId?: string | null };
@@ -170,7 +182,22 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
   const [online, setOnline] = useState<boolean | null>(null);
   const [notice, setNotice] = useState('');
   const retry = useCallback(() => { api.invalidate(); setRevision(value => value + 1); }, [api]);
-  const stack = useRef<{ route: Route; entry: number; focus: ReturnType<typeof captureFocus> }[]>([]);
+  const stack = useRef<NavigationEntry[]>([]);
+  const browserTrail = useRef<BrowserTrail | null>(null);
+  const resetBrowserHistory = useCallback((next: Route, id: number) => {
+    if (!browserPlayback) return;
+    const trail = { scope: newHistoryScope(), entries: [{ route: next, entry: id }], index: 0 };
+    browserTrail.current = trail;
+    writeBrowserEntry(trail, true);
+  }, [browserPlayback]);
+  useLayoutEffect(() => {
+    if (!browserPlayback) return;
+    resetBrowserHistory({ page: 'Home' }, entry);
+    // The Connected component is remounted when its grant/profile changes.
+    return () => { browserTrail.current = null; };
+    // Initialize once per mounted profile, not on every route change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [browserPlayback, resetBrowserHistory]);
   const restore = useRef<ReturnType<typeof captureFocus> | undefined>(undefined);
   const enteringSection = useRef(false);
   const parentalChanged = useCallback((unlocked: boolean) => {
@@ -178,8 +205,18 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     stack.current = [];
     restore.current = undefined;
     setRevision(value => value + 1);
-    if (!unlocked) { setRoute(current => current.page === 'Settings' ? current : {page:'Home'}); }
-  }, [api]);
+    if (!unlocked) {
+      const current = browserTrail.current?.entries[browserTrail.current.index];
+      if (current) {
+        // Do not allow Back/Forward to restore a protected item or its title after locking.
+        const next: Route = current.route.page === 'Settings' ? current.route : { page: 'Home' };
+        const id = current.route.page === 'Settings' ? current.entry : ++nextEntry;
+        resetBrowserHistory(next, id);
+        setEntry(id);
+        setRoute(next);
+      } else setRoute(previous => previous.page === 'Settings' ? previous : {page:'Home'});
+    }
+  }, [api, resetBrowserHistory]);
   useEffect(() => {
     const lock = () => { if (api.isAdultUnlocked()) { void api.lockAdult().catch(() => {}); api.clearAdultSession(); } };
     const restoreLocked = (event: PageTransitionEvent) => { if(event.persisted) parentalChanged(false); };
@@ -258,20 +295,71 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     };
   }, [api, bridge, grant.id, profileId, retry, parentalChanged]);
   const go = useCallback((next: Route, fromSidebar = false) => {
-    stack.current.push({ route, entry, focus: captureFocus() });
-    setEntry(++nextEntry);
+    const id = ++nextEntry;
+    const trail = browserTrail.current;
+    if (trail) {
+      trail.entries[trail.index].focus = captureFocus();
+      trail.entries.splice(trail.index + 1, Infinity, { route: next, entry: id });
+      trail.index++;
+      writeBrowserEntry(trail, false);
+    } else stack.current.push({ route, entry, focus: captureFocus() });
+    setEntry(id);
     restore.current = undefined;
     enteringSection.current = fromSidebar;
     setRoute(next);
   }, [route, entry]);
+  useEffect(() => {
+    if (!browserPlayback) return;
+    function pop(event: PopStateEvent) {
+      const trail = browserTrail.current;
+      if (!trail) return;
+      window.dispatchEvent(new Event('stalker-dismiss', { cancelable: true }));
+      setProfileOpen(false);
+      setMobileOpen(false);
+      const target = event.state?.iptvNavigation;
+      const record = target?.scope === trail.scope && Number.isSafeInteger(target.index)
+        ? trail.entries[target.index] : undefined;
+      if (!record || record.entry !== target.entry) {
+        // Entries from a previous profile, a revoked unlock or a reloaded app
+        // cannot restore old private route data.
+        const next: Route = { page: 'Home' };
+        const id = ++nextEntry;
+        resetBrowserHistory(next, id);
+        restore.current = undefined;
+        enteringSection.current = true;
+        setEntry(id);
+        setRoute(next);
+        return;
+      }
+      trail.entries[trail.index].focus = captureFocus();
+      trail.index = target.index;
+      restore.current = record.focus;
+      enteringSection.current = !record.focus;
+      setEntry(record.entry);
+      setRoute(record.route);
+    }
+    window.addEventListener('popstate', pop);
+    return () => window.removeEventListener('popstate', pop);
+  }, [browserPlayback, resetBrowserHistory]);
   const back = useCallback(() => {
     if (!window.dispatchEvent(new Event('stalker-dismiss', { cancelable: true }))) return true;
     enteringSection.current = false;
+    const trail = browserTrail.current;
+    if (trail) {
+      if (trail.index > 0) { window.history.back(); return true; }
+      if (route.page !== 'Home') {
+        const next: Route = { page: 'Home' };
+        const id = ++nextEntry;
+        resetBrowserHistory(next, id);
+        setEntry(id); setRoute(next); return true;
+      }
+      return false;
+    }
     const previous = stack.current.pop();
     if (previous) { restore.current = previous.focus; setEntry(previous.entry); setRoute(previous.route); return true; }
     if (route.page !== 'Home') { setEntry(++nextEntry); setRoute({ page: 'Home' }); return true; }
     return false;
-  }, [route]);
+  }, [route, resetBrowserHistory]);
   useLayoutEffect(() => {
     if (enteringSection.current) {
       focusSection();
@@ -327,7 +415,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     case 'Live TV': case 'Movies': case 'TV Series': content = <ServerBrowse key={route.page} {...action} kind={kinds[route.page]} selected={route.item} />; break;
     case 'Details': content = route.item && <ServerDetails key={itemKey(route.item.kind, route.item.id)} {...action} item={route.item} />; break;
     case 'Player': content = route.item && route.selection && <ServerVideo key={JSON.stringify(route.selection)} playback={playback} selection={route.selection} title={route.item.title} episode={route.episode} back={back}
-      backToHome={stack.current.at(-1)?.route.page === 'Home'} />; break;
+      backToHome={(browserTrail.current ? browserTrail.current.entries[browserTrail.current.index - 1] : stack.current.at(-1))?.route.page === 'Home'} />; break;
     case 'Search': case 'Favorites': case 'Watch History': content = <ServerList key={route.page} {...action} page={route.page} />; break;
     case 'Downloads': content = <ServerDownloads {...action} />; break;
     case 'Settings': content = info.value && <ServerSettings api={api} bridge={bridge} grant={grant} portal={info.value.portal.label} profile={info.value.profile} profiles={info.value.profiles} portalId={info.value.portal.id}
@@ -351,7 +439,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
           <Button onClick={() => { setProfileOpen(false); go({ page: 'Settings', settingsTab: 'Profile Management' }, true); }}><Users />Manage profiles</Button>
           <Button onClick={chooseGrant}>Choose connection</Button>
         </div>}
-      </div><nav aria-label="Main navigation">{links.map(([page, Icon]) => <a key={page} href={'#' + page} aria-current={route.page === page ? 'page' : undefined} onClick={event => {
+      </div><nav aria-label="Main navigation">{links.map(([page, Icon]) => <a key={page} href={browserPlayback ? routeHash({ page }) : '#' + page} aria-current={route.page === page ? 'page' : undefined} onClick={event => {
         event.preventDefault(); setProfileOpen(false); setMobileOpen(false); go({ page }, true);
       }}><Icon /><span>{page}</span></a>)}</nav>
       <div className="connection"><span className={online ? 'good' : 'muted'}>●</span>{online ? 'Server connected' : online === false ? 'Server offline' : 'Connecting…'}</div></div>
