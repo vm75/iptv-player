@@ -172,13 +172,23 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
     let rename=format!("/api/v1/profiles/{child_id}");
     assert_eq!(request(&router,"PUT",&rename,Some(A),Some(json!({"name":"Family"}))).await.0,StatusCode::OK);
     assert_eq!(request(&router,"GET","/api/v1/profiles",Some(A),None).await.1[1]["name"],"Family");
+    let base_id=app.authenticate(A).unwrap().profile;
+    let base_path=format!("/api/v1/profiles/{base_id}");
+    assert_eq!(request(&router,"PUT",&base_path,Some(B),Some(json!({"name":"Forbidden"}))).await.0,StatusCode::CONFLICT);
+    assert_eq!(request(&router,"PUT",&base_path,Some(A),Some(json!({"name":"Alice renamed"}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET","/api/v1/profiles",Some(A),None).await.1[0]["name"],"Alice renamed");
+    assert_eq!(profile_request(&router,"PUT","/api/v1/watch-next",Some(A),Some(child_id),Some(json!({"id":"catalog-show","action":"add"}))).await.0,StatusCode::OK);
+    assert_eq!(profile_request(&router,"GET","/api/v1/history?view=next",Some(A),Some(child_id),None).await.1.as_array().unwrap().len(),1);
     app.stop().await;
     drop(router);
     drop(app);
     // Reopen the same database through the existing migrations; watch persists.
     let db = iptv_library::Library::open(fixture.dir.join("library.sqlite")).unwrap();
     let key = iptv_library::portal_account_key("http://127.0.0.1:9/stalker_portal/server/load.php", "02:00:00:00:00:01");
-    let profile = db.profile(&key, "Alice").unwrap();
+    let restored = db.resolve_connection_profile(&key, "a", "Alice").unwrap();
+    assert_eq!(restored.name, "Alice renamed");
+    let profile = restored.id;
+    assert_eq!(profile, base_id);
     assert_eq!(db.watch_state(profile, "movie", "same-id").unwrap(), Some((0, true)));
     assert_eq!(db.connection_profiles(&key,"a",profile).unwrap()[1].name,"Family");
     assert_eq!(db.watch_state(child_id,"movie","same-id").unwrap(),Some((0,true)));
