@@ -20,6 +20,7 @@ test.beforeEach(async ({ page }) => {
     let ytWatched = false, ytConnected = false, ytFail = false, ytQueued = false;
     const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', published: '2026-01-01', watched: ytWatched });
     let watchedEpisode = false;
+    let watchNextHidden = false;
     const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: false, favorite,
       artwork: 'https://media.example.test/movie.png' });
     const series = { kind: 'series', id: 's1', title: 'Authorized test series', parent: null, position: 0, watched: false, favorite: false };
@@ -96,7 +97,7 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'history') {
         const view = url.searchParams.get('view');
         data = view === 'resume' && !watchedMovie ? [{ item: movie(), episode: null }]
-          : view === 'next' && !watchedEpisode ? [historyEpisode]
+          : view === 'next' && !watchedEpisode && !watchNextHidden ? [historyEpisode]
           : view === 'live' && localStorage.getItem('test-recent-live') ? [{ item: channel, episode: null }]
           : view === 'live' && localStorage.getItem('test-recent-long') ? [{ item: { ...channel,
             title: 'ExtremelyLongChannelNameWithoutAnyWhitespace', logo_available: false }, episode: null }] : [];
@@ -110,12 +111,21 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'catalog/counts') data = { all: hidden ? 0 : 1, favorites: favorite && !hidden ? 1 : 0, categories: hidden ? {} : { one: 1 } };
       else if (path === 'catalog') data = { items: [kind === 'movie' ? movie() : kind === 'series' ? series : channel], limit: 100 };
       else if (path === 'details') data = { details: 'Real API description' };
+      else if (path === 'watch-next' && request.method === 'PUT') {
+        if (request.body.id !== 's1' || !['hide', 'restore', 'latest'].includes(request.body.action)) {
+          status = 400; data = { error: { code: 'invalid' } };
+        } else {
+          if (request.body.action === 'latest') watchedEpisode = true;
+          else watchNextHidden = request.body.action === 'hide';
+          data = { updated: true };
+        }
+      }
       else if (path === 'watch') {
         if (request.method === 'PUT') {
           if (request.body.kind === 'episode') watchedEpisode = request.body.watched;
           else watchedMovie = request.body.watched;
           data = { updated: true };
-        } else data = kind === 'series' ? series : movie();
+        } else data = kind === 'series' ? { ...series, watch_next_hidden: watchNextHidden } : movie();
       }
       else if (path === 'series') data = { complete: true, episodes: [{ season: 'season/1', id: 'episode/1', title: 'Real episode', position: 0, watched: false }] };
       else if (path === 'epg') {
@@ -339,9 +349,9 @@ test('Home shows ready shelves and long-press marks only the selected title watc
   await page.keyboard.press('ArrowUp');
   await expect(movie).toBeFocused();
   const requests = () => page.evaluate(() => (window as any).a3Test.requests);
-  for (const [shelf, title, body] of [
-    [resume, 'Authorized test movie', { kind: 'movie', id: 'm/1', watched: true }],
-    [next, 'Next test episode', { kind: 'episode', id: 's1', season: 'season/1', episode: 'episode/1', watched: true }],
+  for (const [shelf, title, label, path, body] of [
+    [resume, 'Authorized test movie', 'Mark as watched', '/api/v1/watch', { kind: 'movie', id: 'm/1', watched: true }],
+    [next, 'Next test episode', 'Mark latest as watched', '/api/v1/watch-next', { id: 's1', action: 'latest' }],
   ] as const) {
     const card = shelf.getByRole('button', { name: new RegExp(title) });
     await card.focus();
@@ -350,9 +360,9 @@ test('Home shows ready shelves and long-press marks only the selected title watc
     await expect(dialog).toBeVisible();
     await page.keyboard.up('Enter');
     expect((await requests()).some((request: { path?: string }) => request.path === '/api/v1/playback')).toBe(false);
-    await expect(dialog.getByRole('button', { name: 'Mark as watched' })).toBeFocused();
+    await expect(dialog.getByRole('button', { name: label, exact: true })).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect.poll(requests).toContainEqual(expect.objectContaining({ method: 'PUT', path: '/api/v1/watch', body }));
+    await expect.poll(requests).toContainEqual(expect.objectContaining({ method: 'PUT', path, body }));
     await expect(card).toHaveCount(0);
   }
 });
