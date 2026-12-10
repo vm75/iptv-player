@@ -5,6 +5,7 @@ Stalker IPTV player with a Rust server and one shared React interface for Androi
 - Build and install the Android TV APK using the [Android TV guide](docs/ANDROID-TV.md).
 - Run the Python reference with `uv run stalker-tui`.
 - Run GTK with `cargo run --locked -p iptv-desktop` after installing the [desktop prerequisites](docs/DESKTOP.md).
+- Run all supported-client automated regression suites with `make regression` (Rust, FFmpeg, shared UI, Chromium, Firefox, Android APK/lint). See [regression prerequisites and details](docs/A5.2-VERIFICATION.md#verification-commands).
 - Run the Rust backend tests with `cargo test --locked -p iptv-core -p iptv-library -p iptv-providers`. With the desktop build dependencies installed, use `cargo test --locked --workspace` for the full Rust suite.
 
 See the [requirements](docs/REQUIREMENTS.md), [current architecture](docs/ARCHITECTURE.md), [database](docs/DATABASE.md), [roadmap](docs/ROADMAP.md), and [protocol migration status](docs/PROTOCOL.md).
