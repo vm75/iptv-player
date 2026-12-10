@@ -101,7 +101,11 @@ test.beforeEach(async ({ page }) => {
       }
       else if (path === 'youtube/status') data = { configured: true, connected: ytConnected, can_manage: true, pending: false };
       else if (path === 'youtube/connect') data = { url: 'https://www.google.com/device', user_code: 'ABCD-EFGH', expires_seconds: 300 };
-      else if (path === 'youtube/subscriptions') data = { items: [{ id: 'UC1234567890123456789012', title: 'Test YouTube channel', favorite:ytChannelFavorite, watch_next_hidden:ytChannelHidden }] };
+      else if (path === 'youtube/subscriptions') data = { total:3, items: [
+        { id: 'UC1234567890123456789012', title: 'Test YouTube channel', favorite:ytChannelFavorite, watch_next_hidden:ytChannelHidden, video_count:1234 },
+        { id: 'UC0000000000000000000000', title: 'Empty channel', video_count:0 },
+        { id: 'UC1111111111111111111111', title: 'Unknown count channel', video_count:null }
+      ] };
       else if (path === 'youtube/watch-next') {
         if (request.body.action === 'latest') ytWatched = true;
         else ytChannelHidden = request.body.action === 'hide';
@@ -865,8 +869,13 @@ test('YouTube uses category-style subscriptions and a compact channel action men
   await expect(subs).toHaveClass(/categories/);
   const all=subs.getByRole('button',{name:'All subscriptions',exact:true});
   await expect(all).toHaveAttribute('aria-pressed','true');
+  await expect(subs.getByRole('heading',{name:'Subscriptions (3)',exact:true})).toBeVisible();
   const channel=subs.getByRole('button',{name:'Test YouTube channel',exact:true});
+  await expect(channel.locator('.subscription-count')).toHaveText((1234).toLocaleString());
+  await expect(subs.getByRole('button',{name:'Empty channel',exact:true}).locator('.subscription-count')).toHaveText('0');
+  await expect(subs.getByRole('button',{name:'Unknown count channel',exact:true}).locator('.subscription-count')).toHaveText('—');
   await channel.click();
+  await expect(page.locator('.youtube-feed-label h3')).toContainText('('+ (1234).toLocaleString()+')');
   await expect(channel).toHaveAttribute('aria-pressed','true');
   await expect(page.getByRole('searchbox',{name:'Search YouTube',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Remove from Watch Next',exact:true})).toHaveCount(0);
@@ -964,7 +973,7 @@ test('browse panels fill the available height at desktop and TV sizes', async ({
     await page.getByRole('link',{name:section,exact:true}).click();
     const layout=page.locator(section==='Live TV'?'.live-layout':'.browse-layout');
     await expect(layout.locator('.categories')).toBeVisible();
-    for(const height of [720,1080]){
+    for(const height of [720,900,1080,1440]){
       await page.setViewportSize({width:1440,height});
       await expect.poll(()=>layout.evaluate(element=>{
         const main=element.closest('main')!;
