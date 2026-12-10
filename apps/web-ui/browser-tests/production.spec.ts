@@ -164,7 +164,21 @@ test('live preview expands and returns to the focused row with the same lease', 
   expect(conflict.status()).toBe(429);
   expect((await conflict.json()).error.code).toBe('playback_active');
   const stream = await video.evaluate(element => element.currentSrc);
-  await expect(page.getByRole('button', { name: 'Pause' })).toHaveCount(0);
+  // Browser autoplay may initially require mute, but preview audio controls
+  // must be available without entering fullscreen.
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Exit fullscreen' })).toHaveCount(0);
+  const unmute = page.getByRole('button', { name: 'Unmute', exact: true });
+  const mute = page.getByRole('button', { name: 'Mute', exact: true });
+  if (await video.evaluate(element => element.muted)) {
+    await unmute.click();
+  }
+  await expect.poll(() => video.evaluate(element => element.muted)).toBe(false);
+  await mute.click();
+  await expect.poll(() => video.evaluate(element => element.muted)).toBe(true);
+  await unmute.click();
+  await expect.poll(() => video.evaluate(element => element.muted)).toBe(false);
+  expect(await video.evaluate(element => element.currentSrc)).toBe(stream);
   await channel.click();
   await expect(page.getByRole('button', { name: 'Exit fullscreen' })).toBeVisible();
   await page.keyboard.press('Escape');
