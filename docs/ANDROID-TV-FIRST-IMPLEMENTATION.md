@@ -261,6 +261,14 @@ Implement the following subphases in order, using the shared React UI and platfo
 - Replace manually entered server tokens with password-based login. Playback compatibility, artwork and concurrent playback investigation are deferred to A5.5a.
 - Inventory shared UI and navigation defects as features are exercised; defer broad UI polish.
 
+#### A5.2a — Parental controls, Watch Next and unified favorites
+
+- Store one global hashed 4-digit parental PIN. Setup uses the connection password; existing PIN authorizes changes; the original provisioned token authorizes recovery. Unlock only the active profile and app session; relock on restart, logout, profile switch or PIN reset, with no inactivity timeout.
+- Detect and allow manual overrides of adult live-channel categories and individual channels. Enforce locked visibility, playback and saved recording access on the server.
+- Persist a profile-level Watch Next opt-out for each series or YouTube subscription, independent of watch flags. Restore from details. Marking the latest episode/upload watched is separate and allows later content to reappear.
+- Replace production collections and portal favorite indicators with profile-owned favorites; portal synchronization reconciles the union and retries failures. Migrate existing collections without reimporting removed favorites.
+- Verify both clients and the regression suite before acceptance. See [A5.2a verification](A5.2a-VERIFICATION.md).
+
 #### A5.3 — UI and navigation consolidation
 
 - Resolve the identified mockup, focus/navigation, browser history, channel-art and artwork issues using shared components; verify browser and physical remote behavior.
@@ -301,7 +309,7 @@ CI: keep the current Rust checks and existing Python regression suite; add serve
 
 ## 13. Immediate next tasks
 
-1. Begin A5.2 from accepted A5.1, following the scope in section 11 and the roadmap.
+1. Qualify A5.2a from accepted A5.2, following the scope in section 11 and the roadmap.
 2. Reuse the production shared UI, Rust server and mockup; verify both clients with appropriate tests.
 3. Record capability limitations and new defects in [known issues](KNOWN-ISSUES.md), without broad UI refactoring.
 4. Follow the [roadmap](ROADMAP.md) for the subsequent phases.
