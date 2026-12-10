@@ -145,6 +145,12 @@ export function ServerYouTube({ api, bridge, grant, settings, revision }: Props 
   const videos = usePage((channel?.id ?? '') + ':' + query + ':' + revision, connected, page => api.youtubeVideos(channel?.id, query, page));
   const filtered = videos.items.filter(v => matches(v.title, filter) && (!favoritesOnly || v.favorite)).sort((a,b) => oldest ? -byDate(a,b) : byDate(a,b));
   const refresh = () => { void subs.fetchPage(); void videos.fetchPage(); };
+  const currentChannel = subs.items.find(c => c.id === channel?.id) ?? channel;
+  async function changeChannelNext(id: string, action: 'hide' | 'restore' | 'latest') {
+    setActionError('');
+    try { await api.changeYouTubeWatchNext(id,action); refresh(); }
+    catch(e) { setActionError(message(e)); }
+  }
   return <>
     <Heading title="YouTube"><Filter label="Filter videos..." value={filter} change={setFilter} />
       <Button primary={favoritesOnly} onClick={() => setFavoritesOnly(!favoritesOnly)}><Heart /> Favorites</Button><Button onClick={settings}>Account</Button></Heading>
@@ -163,7 +169,9 @@ export function ServerYouTube({ api, bridge, grant, settings, revision }: Props 
       </aside><section className="youtube-feed"><div className="feed-title">
         {channel && <span className="avatar">{channel.title[0]}</span>}<div><h2>{channel?.title ?? 'All subscriptions'}</h2>
         <small>{query ? 'YouTube search results' : channel ? 'Channel uploads' : 'New unwatched uploads across subscriptions'}</small></div>
-        <Button onClick={refresh}>Refresh</Button></div>
+        <Button onClick={refresh}>Refresh</Button>
+        {currentChannel && <><Button onClick={() => void changeChannelNext(currentChannel.id,currentChannel.watch_next_hidden ? 'restore' : 'hide')}>{currentChannel.watch_next_hidden ? 'Restore to Watch Next' : 'Remove from Watch Next'}</Button>
+        <Button onClick={() => void changeChannelNext(currentChannel.id,'latest')}>Mark latest as watched</Button></>}</div>
         <div className="feed-controls"><form onSubmit={e => { e.preventDefault(); setQuery(search.trim()); }}>
           <input type="search" aria-label="Search YouTube" value={search} maxLength={200} onChange={e => setSearch(e.target.value)} placeholder="Search YouTube..." />
           <Button type="submit">Search</Button>{query && <Button onClick={() => { setQuery(''); setSearch(''); }}>Clear search</Button>}
@@ -209,7 +217,8 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
     {error && <p role="alert">{error}</p>}
     <footer><Button onClick={close}>Back</Button>
       <Button disabled={busy} onClick={() => { setBusy(true); void mark(!watched).catch(e => setError(message(e))).finally(() => setBusy(false)); }}>{watched ? 'Mark unwatched' : 'Mark watched'}</Button>
-      {!video.automatic_next && <Button disabled={busy || watched} onClick={() => { setBusy(true); void api.setYouTubeQueue(video.id,!inQueue).then(() => { setInQueue(!inQueue); latest.current.queueChanged?.(); }, e => setError(message(e))).finally(() => setBusy(false)); }}>{inQueue ? 'Remove from Watch Next' : 'Add to Watch Next'}</Button>}
+      {queued && video.channel_id && <Button disabled={busy} onClick={() => { setBusy(true); void api.changeYouTubeWatchNext(video.channel_id!,'hide').then(() => { latest.current.queueChanged?.(); latest.current.close(); },e => setError(message(e))).finally(() => setBusy(false)); }}>Remove subscription from Watch Next</Button>}
+      {!video.automatic_next && !(queued && video.channel_id) && <Button disabled={busy || watched} onClick={() => { setBusy(true); void api.setYouTubeQueue(video.id,!inQueue).then(() => { setInQueue(!inQueue); latest.current.queueChanged?.(); }, e => setError(message(e))).finally(() => setBusy(false)); }}>{inQueue ? 'Remove from Watch Next' : 'Add to Watch Next'}</Button>}
       <Button primary disabled={busy} onClick={() => void play()}>Play on YouTube</Button></footer>
   </Dialog>;
 }
