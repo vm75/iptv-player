@@ -10,6 +10,7 @@ mod media;
 mod sessions;
 mod youtube;
 mod login;
+mod parental;
 mod transfers;
 
 #[tokio::main]
