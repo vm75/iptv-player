@@ -87,7 +87,7 @@ export function YouTubeSettings({ api }: Props) {
           <Button onClick={() => void status.refresh()}>Check connection</Button>
         </div>
       </div>
-    </section>
+    </section>}
     {status.error && <p role="alert">{status.error} <Button onClick={() => void status.refresh()}>Retry</Button></p>}
     {error && <p role="alert">{error}</p>}
     <p className="muted">Playback and resume are handled by the external YouTube app. Media Player marks a video watched when launched, not when playback finishes.</p>
