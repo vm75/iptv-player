@@ -21,7 +21,7 @@ Use the approved mockup as the visual baseline. Develop common features once in 
 | Phase | Scope |
 | --- | --- |
 | A5.2a | Global parental PIN and session-scoped adult channel access; persistent Watch Next opt-out and latest watched action; unified profile favorites with portal union. [Verification](A5.2a-VERIFICATION.md). |
-| A5.3 | Consolidate identified UI, navigation, focus, browser history and artwork issues; align both clients with the mockup. Defer broad UI polish until the issue inventory is established. |
+| A5.3 | Consolidate UI/navigation/focus/history/artwork layout; fix excessive client refresh; complete Stalker and YouTube configuration; add container deployment and authenticated MCP; rebrand as Media Hub (`media-hub`) with installation/data compatibility. See the [A5.3 implementation scope](ANDROID-TV-FIRST-IMPLEMENTATION.md#a53--consolidation-configuration-deployment-mcp-and-media-hub-rebrand). |
 | A5.4 | Local Library — last planned feature: server-local folders organized for Jellyfin, including multiple libraries and existing folder metadata/artwork; scan and play from both clients. No Jellyfin server dependency. |
 | A5.5a — Hardening | Investigate browser stream compatibility, missing artwork and authorized concurrent playback; resolve or document findings before deciding on a desktop wrapper. |
 | A5.5 — conditional | Only after browser playback investigation demonstrates an unresolved need, evaluate/implement a desktop wrapper reusing the same UI and server; no separate native UI. Otherwise skip. |
