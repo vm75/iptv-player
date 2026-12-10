@@ -3,7 +3,7 @@ import { Heart, ListVideo } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import type { ServerApi, YouTubeChannel, YouTubeVideo, YouTubeStatus, YouTubePage } from './server-api';
 import type { SavedGrant, ServerBridge } from './server-bridge';
-import { ActionDialog, Button, Card, Dialog, Empty, Filter, Heading } from './ui';
+import { ActionDialog, Button, Card, Empty, Filter, Heading } from './ui';
 import { useBackLayer } from './navigation';
 
 type Props = { api: ServerApi; bridge: ServerBridge; grant: SavedGrant };
