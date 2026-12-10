@@ -380,7 +380,7 @@ impl Library {
         };
         let visible_filter = match view {
             PersonalView::LiveHistory => "AND m.kind='live' AND EXISTS(SELECT 1 FROM recent r WHERE r.kind='live' AND r.media_id=m.id AND r.last IS NOT NULL)".to_owned(),
-            PersonalView::ContinueSeries => format!("AND {SERIES_ROW}"),
+            PersonalView::ContinueSeries => format!("AND {SERIES_ROW} AND NOT EXISTS(SELECT 1 FROM profile_preferences x WHERE x.profile=?1 AND x.key=\'watch_next_hidden:\'||{SERIES_ID} AND x.value=\'1\')"),
             _ => String::new(),
         };
         let episode_rows = if catalog_only { String::new() } else { format!("
@@ -425,6 +425,35 @@ impl Library {
             let episode=if let Some(series)=series{Some((series,r.get(10)?,r.get(11)?,r.get(12)?))}else{None};
             Ok(PersonalItem{entry:Entry{channel_number:None,item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(14)?},episode,last_played:r.get(13)?})
         })?;rows.collect()
+    }
+    /// A persistent Watch Next opt-out is independent of playback and watched flags.
+    pub fn watch_next_hidden(&self, profile:i64, series:&str)->Result<bool>{
+        Ok(self.preference(profile,&format!("watch_next_hidden:{series}"))?.as_deref()==Some("1"))
+    }
+    pub fn set_watch_next_hidden(&self,profile:i64,series:&str,hidden:bool)->Result<()> {
+        self.set_preference(profile,&format!("watch_next_hidden:{series}"),if hidden {"1"} else {"0"})
+    }
+    /// Mark just the latest known episode and remember its position in the
+    /// ordered series. Older unwatched episodes remain available in details.
+    pub fn catch_up_watch_next(&mut self,profile:i64,series:&str)->Result<bool>{
+        let status=self.series_status(profile,series)?;
+        if !status.complete {return Ok(false);}
+        let Some(last)=status.episodes.last() else{return Ok(false);};
+        let tx=self.db.transaction()?;
+        tx.execute("INSERT INTO watch(profile,kind,id,position,duration,watched) VALUES(?1,'episode',?2,0,0,1)
+            ON CONFLICT(profile,kind,id) DO UPDATE SET watched=1",params![profile,last.episode.watch_id])?;
+        tx.execute("INSERT INTO profile_preferences VALUES(?1,?2,?3) ON CONFLICT(profile,key) DO UPDATE SET value=excluded.value",
+            params![profile,format!("watch_next_latest:{series}"),last.episode.watch_id])?;
+        tx.commit()?;
+        Ok(true)
+    }
+    pub fn watch_next_episode(&self,profile:i64,series:&str)->Result<Option<PersonalItem>>{
+        if self.watch_next_hidden(profile,series)? || !self.series_visible(profile,series)? {return Ok(None);}
+        let status=self.series_status(profile,series)?;
+        let marker=self.preference(profile,&format!("watch_next_latest:{series}"))?;
+        let start=marker.as_ref().and_then(|id|status.episodes.iter().position(|e|&e.episode.watch_id==id && e.watched)).map_or(0,|i|i+1);
+        let Some(e)=status.episodes.iter().skip(start).find(|e|!e.watched) else{return Ok(None);};
+        self.episode_item(profile,series,e).map(Some)
     }
     pub fn next_episode(&self,profile:i64,series:&str)->Result<Option<PersonalItem>>{
         if !self.series_visible(profile,series)?{return Ok(None);}
@@ -558,6 +587,27 @@ mod tests {
         assert!(db.next_episode(a,"s").unwrap().is_none());
         assert!(db.personal_items(a,PersonalView::Resume,20).unwrap().is_empty());
         assert_eq!(db.watch_state(a,"episode",&id).unwrap(),Some((45,false)));
+    }
+    #[test]
+    fn watch_next_opt_out_and_catch_up_are_independent_and_scoped(){
+        let (mut db,a,b)=fixture();
+        db.cache_series_nodes("portal","s",None,&[node("1","Season 1")]).unwrap();
+        db.cache_series_nodes("portal","s",Some("1"),&[node("1","One"),node("2","Two")]).unwrap();
+        let known:Vec<_>=db.series_status(a,"s").unwrap().episodes.into_iter().map(|e|e.episode).collect();
+        db.merge_series("portal","s",&known,true).unwrap();
+        assert!(db.catch_up_watch_next(a,"s").unwrap());
+        assert!(db.watch_next_episode(a,"s").unwrap().is_none());
+        assert!(!db.series_status(a,"s").unwrap().episodes[0].watched);
+        assert!(db.watch_next_episode(b,"s").unwrap().is_some());
+        db.cache_series_nodes("portal","s",Some("1"),&[node("1","One"),node("2","Two"),node("3","Three")]).unwrap();
+        assert_eq!(db.watch_next_episode(a,"s").unwrap().unwrap().episode.unwrap().2,"3");
+        db.set_watch_next_hidden(a,"s",true).unwrap();
+        assert!(db.personal_items(a,PersonalView::ContinueSeries,20).unwrap().is_empty());
+        assert!(db.watch_next_episode(a,"s").unwrap().is_none());
+        db.mark(a,"episode",&known[0].watch_id,true).unwrap();
+        assert!(db.watch_next_episode(a,"s").unwrap().is_none());
+        db.set_watch_next_hidden(a,"s",false).unwrap();
+        assert_eq!(db.watch_next_episode(a,"s").unwrap().unwrap().episode.unwrap().2,"3");
     }
     #[test]
     fn indexed_server_favorites_match_provider_video_ids_and_keep_scope() {
