@@ -216,8 +216,8 @@ test('server search, series and live guide are not fixture data', async ({ page 
   await expect(page.getByRole('heading', { name: 'All Channels (1)' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Test category', exact: true }).locator('small')).toHaveText('1');
   await expect(page.locator('.channel-number')).toHaveText('247');
-  const portalFavorite = page.getByRole('button', { name: 'Add Authorized test channel to profile favorites (portal favorite)' });
-  await expect(portalFavorite.locator('svg')).toHaveAttribute('fill', 'currentColor');
+  const portalFavorite = page.getByRole('button', { name: 'Add Authorized test channel to favorites' });
+  await expect(portalFavorite.locator('svg')).toHaveAttribute('fill', 'none');
   await expect(portalFavorite).toHaveAttribute('aria-pressed', 'false');
   const channel = page.getByRole('button', { name: 'Authorized test channel', exact: true });
   await expect(page.getByRole('button', { name: 'Playback settings' })).toHaveCount(0);
@@ -470,7 +470,7 @@ test('series navigation separates actions from seasons and episodes', async ({ p
   await expect(page.getByRole('button', { name: 'Download series', exact: true })).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Mark series watched', exact: true })).toBeEnabled();
   await play.focus();
-  for (const name of ['Add to collection', 'Download series', 'Mark series watched', 'Refresh episodes']) {
+  for (const name of ['Download series', 'Mark series watched', 'Remove from Watch Next', 'Mark latest as watched', 'Refresh episodes']) {
     await page.keyboard.press('ArrowRight');
     await expect(page.getByRole('button', { name, exact: true })).toBeFocused();
   }
@@ -664,19 +664,11 @@ test('profile menu opens on current profile and Down selects the next profile', 
   await expect(toggle).toBeFocused();
 });
 
-test('new collection dialog navigates from close to name before footer', async ({ page }) => {
+test('Favorites has one profile-owned list and no collection navigation', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('link', { name: 'Favorites', exact: true }).click();
-  await page.getByRole('button', { name: 'Collections', exact: true }).click();
-  await page.getByRole('button', { name: 'New collection' }).click();
-  const dialog = page.getByRole('dialog', { name: 'New collection' });
-  const close = dialog.getByRole('button', { name: 'Close', exact: true });
-  const name = dialog.getByRole('textbox', { name: 'Collection name', exact: true });
-  await close.focus();
-  await page.keyboard.press('ArrowDown');
-  await expect(name).toBeFocused();
-  await page.keyboard.press('ArrowUp');
-  await expect(close).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Favorites', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Collections', exact: true })).toHaveCount(0);
 });
 
 test('token connection can set and reset its password in Settings', async ({ page }) => {
