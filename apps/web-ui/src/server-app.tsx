@@ -428,7 +428,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     default: content = <><Heading title={route.page} /><Empty>Not available in A3.</Empty></>;
   }
   if (route.page === 'Player' && info.value) return <ViewEntry.Provider value={entry}>{content}</ViewEntry.Provider>;
-  return <div className={'shell page-' + route.page.toLowerCase().replace(/ /g, '-')}>
+  return <div className={'shell server-shell page-' + route.page.toLowerCase().replace(/ /g, '-')}>
     <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><div className="sidebar-brand"><span><Play fill="currentColor" /></span><strong>IPTV Desktop</strong>
       {bridge.platform === 'browser' && <IconButton ref={menuButton} className="mobile-menu" label={mobileOpen ? 'Close navigation' : 'Open navigation'}
         aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}>{mobileOpen ? <X /> : <Menu />}</IconButton>}
