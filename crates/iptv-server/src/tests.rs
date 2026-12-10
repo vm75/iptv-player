@@ -143,17 +143,8 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
     assert_eq!(request(&router, "PUT", "/api/v1/watch", Some(A),
         Some(json!({"kind":"series","id":"catalog-show","watched":false}))).await.0, StatusCode::OK);
     assert_eq!(request(&router, "GET", series, Some(A), None).await.1["episodes"][1]["watched"], false);
-    let (status, collection) = request(&router,"POST","/api/v1/collections",Some(A),Some(json!({"name":"My movies"}))).await;
-    assert_eq!(status, StatusCode::OK);
-    let collection_path = format!("/api/v1/collections/{}",collection["id"].as_i64().unwrap());
-    let item_path = format!("{collection_path}/items");
-    let add = json!({"kind":"movie","id":"same-id","action":"add"});
-    assert_eq!(request(&router,"PUT",&item_path,Some(B),Some(add.clone())).await.0,StatusCode::NOT_FOUND);
-    assert_eq!(request(&router,"PUT",&item_path,Some(A),Some(add)).await.0,StatusCode::OK);
-    assert_eq!(request(&router,"GET",&collection_path,Some(A),None).await.1[0]["title"],"One movie");
-    assert_eq!(request(&router,"GET",&collection_path,Some(B),None).await.0,StatusCode::NOT_FOUND);
-    assert_eq!(request(&router,"DELETE",&collection_path,Some(B),None).await.0,StatusCode::NOT_FOUND);
-    assert_eq!(request(&router,"DELETE",&collection_path,Some(A),None).await.0,StatusCode::OK);
+    // Collection management is retired in the production API.
+    assert_eq!(request(&router,"GET","/api/v1/collections",Some(A),None).await.0,StatusCode::NOT_FOUND);
     // A single connection may create additional profiles, without acquiring another
     // administrator-provisioned profile or any profile on another portal.
     let (status, child) = request(&router,"POST","/api/v1/profiles",Some(A),Some(json!({"name":"Guest"}))).await;
