@@ -31,7 +31,10 @@ export type YouTubeChannel = { id: string; title: string; artwork?: string | nul
 export type YouTubeVideo = { id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; favorite?: boolean; automatic_next?: boolean };
 export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
+export type ParentalStatus = { configured: boolean; unlocked: boolean; can_reset: boolean };
 export interface Transport {
+  getAdultSession?: () => string | undefined;
+  setAdultSession?: (value?: string) => void;
   artwork?: (path: string, signal: AbortSignal) => Promise<Blob>;
   request(method: Method, path: string, body?: object, idempotencyKey?: string): Promise<{ status: number; data: unknown }>;
 }
@@ -109,6 +112,25 @@ export class ServerApi {
   setYouTubeQueue(id: string, add: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/queue'), { id, add }); }
   setYouTubeWatched(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/watched'), { id, value }); }
   setYouTubeFavorite(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/favorite'), { id, value }); }
+  parentalStatus() { return this.call<ParentalStatus>('GET', endpoint('parental')); }
+  async setParentalPin(pin: string, current_pin?: string, password?: string, reset = false) {
+    const result = await this.call<ParentalStatus>('PUT', endpoint('parental'), {pin, current_pin, password, reset});
+    this.clearAdultSession();
+    return result;
+  }
+  async unlockAdult(pin: string) {
+    const result = await this.call<{session: string}>('POST', endpoint('parental/unlock'), {pin});
+    this.transport.setAdultSession?.(result.session);
+    this.invalidate();
+  }
+  async lockAdult() {
+    try { await this.call('DELETE', endpoint('parental/unlock')); } finally { this.clearAdultSession(); }
+  }
+  clearAdultSession() { this.transport.setAdultSession?.(); this.invalidate(); }
+  isAdultUnlocked() { return !!this.transport.getAdultSession?.(); }
+  adultOverride(target: 'category' | 'channel', id: string, protectedValue: boolean | null) {
+    return this.call<{updated: boolean}>('PUT', endpoint('parental/override'), {target, id, protected: protectedValue});
+  }
   passwordStatus() { return this.call<{ configured: boolean; can_reset: boolean }>('GET', endpoint('password')); }
   setPassword(password: string) { return this.call<{ configured: boolean; can_reset: boolean }>('PUT', endpoint('password'), { password }); }
   health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }
