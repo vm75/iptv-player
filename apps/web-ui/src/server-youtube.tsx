@@ -3,7 +3,7 @@ import { Heart, ListVideo } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import type { ServerApi, YouTubeChannel, YouTubeVideo, YouTubeStatus, YouTubePage } from './server-api';
 import type { SavedGrant, ServerBridge } from './server-bridge';
-import { Button, Card, Dialog, Empty, Filter, Heading } from './ui';
+import { ActionDialog, Button, Card, Dialog, Empty, Filter, Heading } from './ui';
 import { useBackLayer } from './navigation';
 
 type Props = { api: ServerApi; bridge: ServerBridge; grant: SavedGrant };
@@ -211,14 +211,24 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
     } catch (e) { setError(message(e)); }
     finally { setBusy(false); }
   }
-  return <Dialog className="youtube-video-dialog" title={video.title} close={close}><p>{video.channel} · YouTube</p>
-    <p className="muted">Opens YouTube externally and marks the video watched.</p>
-    {video.automatic_next && <p className="muted">Latest subscription upload.</p>}
-    {error && <p role="alert">{error}</p>}
-    <footer><Button onClick={close}>Back</Button>
-      <Button disabled={busy} onClick={() => { setBusy(true); void mark(!watched).catch(e => setError(message(e))).finally(() => setBusy(false)); }}>{watched ? 'Mark unwatched' : 'Mark watched'}</Button>
-      {queued && video.channel_id && <Button disabled={busy} onClick={() => { setBusy(true); void api.changeYouTubeWatchNext(video.channel_id!,'hide').then(() => { latest.current.queueChanged?.(); latest.current.close(); },e => setError(message(e))).finally(() => setBusy(false)); }}>Remove subscription from Watch Next</Button>}
-      {!video.automatic_next && !(queued && video.channel_id) && <Button disabled={busy || watched} onClick={() => { setBusy(true); void api.setYouTubeQueue(video.id,!inQueue).then(() => { setInQueue(!inQueue); latest.current.queueChanged?.(); }, e => setError(message(e))).finally(() => setBusy(false)); }}>{inQueue ? 'Remove from Watch Next' : 'Add to Watch Next'}</Button>}
-      <Button primary disabled={busy} onClick={() => void play()}>Play on YouTube</Button></footer>
-  </Dialog>;
+  const markAction = {
+    label: watched ? 'Mark as unwatched' : 'Mark as watched',
+    primary: queued,
+    run: () => { setBusy(true); setError(''); void mark(!watched).catch(e => setError(message(e))).finally(() => setBusy(false)); },
+  };
+  const playAction = {label:'Play on YouTube', primary: !queued, run: () => void play()};
+  return <ActionDialog title={video.title} subtitle={video.channel + ' · YouTube' + (queued ? ' · Watch Next' : '')}
+    note="Playing opens YouTube and marks the video watched." close={close} busy={busy} error={error}
+    actions={[
+      ...(queued ? [markAction] : [playAction, markAction]),
+      ...(queued && video.channel_id ? [{
+        label:'Remove subscription from Watch Next',
+        run: () => { setBusy(true); setError(''); void api.changeYouTubeWatchNext(video.channel_id!,'hide').then(() => { latest.current.queueChanged?.(); latest.current.close(); },e => setError(message(e))).finally(() => setBusy(false)); },
+      }] : []),
+      ...(!video.automatic_next && !(queued && video.channel_id) ? [{
+        label: inQueue ? 'Remove from Watch Next' : 'Add to Watch Next', disabled: watched,
+        run: () => { setBusy(true); setError(''); void api.setYouTubeQueue(video.id,!inQueue).then(() => { setInQueue(!inQueue); latest.current.queueChanged?.(); },e => setError(message(e))).finally(() => setBusy(false)); },
+      }] : []),
+      ...(queued ? [playAction] : []),
+    ]} />;
 }
