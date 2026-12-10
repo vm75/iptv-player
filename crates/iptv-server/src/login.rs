@@ -27,22 +27,25 @@ fn iterations() -> NonZeroU32 { NonZeroU32::new(ROUNDS).unwrap() }
 fn valid_password(password: &str) -> bool { (12..=256).contains(&password.len()) }
 
 #[derive(Clone)]
-struct Password { salt: [u8; 16], hash: Digest32 }
+pub(crate) struct Password { salt: [u8; 16], hash: Digest32 }
 impl Password {
-    fn parse(raw: &str) -> Option<Self> {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
         let mut parts = raw.split('$');
         if parts.next()? != "pbkdf2-sha256" || parts.next()? != "600000" { return None; }
         let result = Self { salt: decode(parts.next()?)?, hash: decode(parts.next()?)? };
         if parts.next().is_some() { return None; }
         Some(result)
     }
-    fn verify(&self, password: &str) -> bool {
+    pub(crate) fn verify(&self, password: &str) -> bool {
         pbkdf2::verify(PBKDF2_HMAC_SHA256, iterations(), &self.salt, password.as_bytes(), &self.hash).is_ok()
     }
 }
 
 pub fn hash_password(password: &str) -> std::result::Result<String, String> {
     if !valid_password(password) { return Err("Password must be 12–256 UTF-8 bytes".into()); }
+    hash_secret(password)
+}
+pub(crate) fn hash_secret(password:&str)->std::result::Result<String,String>{
     let mut salt = [0; 16];
     getrandom::fill(&mut salt).map_err(|_| "Cannot generate password salt")?;
     let mut hash = [0; 32];
@@ -145,7 +148,7 @@ impl Login {
 #[serde(deny_unknown_fields)]
 pub struct LoginRequest { client: String, password: String }
 
-fn check_origin(headers: &HeaderMap) -> Result<()> {
+pub(crate) fn check_origin(headers: &HeaderMap) -> Result<()> {
     // A browser login is same-origin; native clients send no Origin and enforce HTTPS.
     if let Some(origin) = headers.get(header::ORIGIN) {
         let host = headers.get(header::HOST).and_then(|h| h.to_str().ok())
@@ -168,6 +171,12 @@ pub async fn login(State(app): State<Shared>, headers: HeaderMap, Json(input): J
 #[serde(deny_unknown_fields)]
 pub struct PasswordRequest { password: String }
 
+/// Only an authenticated original provisioned token authorizes credential resets.
+pub(crate) fn verify_recovery_grant(grant: &Grant) -> Result<()> {
+    if grant.session_key.is_some() { return Err(Error::forbidden()); }
+    Ok(())
+}
+
 pub async fn password_status(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app, &headers).await?;
     let binding = app.password_binding(&grant.client).ok_or_else(Error::unauthorized)?;
@@ -180,9 +189,7 @@ pub async fn password_status(State(app): State<Shared>, headers: HeaderMap) -> R
 pub async fn set_password(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<PasswordRequest>) -> Result<Json<Value>> {
     check_origin(&headers)?;
     let grant = api::auth(&app, &headers).await?;
-    // Only the original server-provisioned bearer token can set/reset a
-    // password. A password-derived bearer session is deliberately insufficient.
-    if grant.session_key.is_some() { return Err(Error::forbidden()); }
+    verify_recovery_grant(&grant)?;
     if !valid_password(&input.password) { return Err(Error::invalid()); }
     let binding = app.password_binding(&grant.client).ok_or_else(Error::unauthorized)?;
     let permit = app.login.capacity.clone().try_acquire_owned().map_err(|_| Error::busy())?;
@@ -202,6 +209,7 @@ pub async fn set_password(State(app): State<Shared>, headers: HeaderMap, Json(in
 
 pub async fn logout(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant: Grant = api::auth(&app,&headers).await?;
+    app.parental.revoke_scope(&grant);
     let revoked = grant.session_key.as_ref().is_some_and(|key| app.login.revoke(key));
     Ok(Json(json!({"revoked":revoked})))
 }

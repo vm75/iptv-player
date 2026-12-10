@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useState, useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
-import { ChevronLeft, ChevronRight, Heart, Play, Search, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Film, Heart, Play, Search, Tv, X } from 'lucide-react';
 import { clock, type Media } from './catalog';
 
 export function Button({ primary, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; ref?: Ref<HTMLButtonElement> }) {
@@ -159,6 +159,15 @@ export function Shelf({ title, children }: { title: string; children: ReactNode 
   </div></div><div className="rail" ref={rail}>{children}</div></section>;
 }
 
+/** Reserve a consistent artwork slot, even while loading or on image failure. */
+export function RowArtwork({ src, fallback, kind }: { src?: string; fallback?: string; kind?: string }) {
+  const Glyph = kind === 'live' || kind === 'series' || kind === 'episode' ? Tv : kind === 'video' || kind === 'channel' ? Play : Film;
+  return <span className="row-artwork" aria-hidden="true">
+    <Glyph className="row-artwork-placeholder" size={20} />
+    <Thumbnail src={src} fallback={fallback} />
+  </span>;
+}
+
 export function Row({ title, detail, open, trailing, leading, onFocus }: { title: string; detail?: string; open?: (event: MouseEvent<HTMLButtonElement>) => void; trailing?: ReactNode; leading?: ReactNode; onFocus?: () => void }) {
   const content = <>{leading && <span className="row-leading">{leading}</span>}<span><strong>{title}</strong>{detail && <small>{detail}</small>}</span></>;
   return <div className="row">{open ? <button className="row-main" onClick={open} onFocus={onFocus}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
@@ -181,6 +190,26 @@ export function Dialog({ title, children, close, className = '', initialFocus }:
   return <dialog ref={dialog} className={className} aria-label={title} onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === dialog.current) close(); }}>
     <div className="dialog-inner"><header><h2>{title}</h2><IconButton label="Close" onClick={close}><X /></IconButton></header>{children}</div>
   </dialog>;
+}
+
+export type DialogAction = { label: string; run: () => void; disabled?: boolean; primary?: boolean };
+
+/** Common media action menu. Each action occupies its own row for consistent
+ * remote/keyboard traversal, regardless of title length or action count. */
+export function ActionDialog({ title, subtitle, actions, close, error, busy, note }: {
+  title: string; subtitle: string; actions: DialogAction[]; close: () => void;
+  error?: string; busy?: boolean; note?: string;
+}) {
+  const initialFocus = useRef<HTMLButtonElement>(null);
+  const preferred = actions.findIndex(action => action.primary && !action.disabled);
+  const first = preferred >= 0 ? preferred : actions.findIndex(action => !action.disabled);
+  return <Dialog className="media-action-dialog" title={title} close={() => { if (!busy) close(); }} initialFocus={initialFocus}>
+    <p className="media-action-subtitle">{subtitle}</p>
+    {note && <p className="media-action-note">{note}</p>}
+    {error && <p className="media-action-error" role="alert">{error}</p>}
+    <footer>{actions.map((action, i) => <Button key={i} ref={i === first ? initialFocus : undefined}
+      primary={action.primary} disabled={busy || action.disabled} onClick={action.run}>{action.label}</Button>)}</footer>
+  </Dialog>;
 }
 
 export function Empty({ children = 'No matches found' }: { children?: ReactNode }) {

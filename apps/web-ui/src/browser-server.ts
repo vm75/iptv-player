@@ -1,5 +1,5 @@
 import { ServerApi, type ServerEvent, type Transport } from './server-api';
-import type { SavedGrant, ServerBridge } from './server-bridge';
+import { adultSessionAccess, type SavedGrant, type ServerBridge } from './server-bridge';
 
 type Grant = SavedGrant & { token: string };
 const key = 'stalker-browser-grants';
@@ -69,17 +69,21 @@ export class BrowserServer implements ServerBridge {
   }
 
   transport(id: string, profileId?: number): Transport {
-    return this.authorized(this.grants().find(grant => grant.id === id)?.token, profileId);
+    return this.authorized(this.grants().find(grant => grant.id === id)?.token, profileId, id);
   }
 
-  private authorized(token?: string, profileId?: number): Transport {
+  private authorized(token?: string, profileId?: number, grantId?: string): Transport {
+    const session = grantId ? adultSessionAccess(grantId, profileId) : undefined;
     const authorizedHeaders = () => {
       const headers = new Headers();
       if (token) headers.set('Authorization', 'Bearer ' + token);
       if (profileId !== undefined) headers.set('X-Profile-ID', String(profileId));
+      const adult = session?.getAdultSession();
+      if (adult) headers.set('X-Adult-Session', adult);
       return headers;
     };
     return {
+      ...session,
       async artwork(path, signal) {
         const response = await fetch(path, { headers: authorizedHeaders(), signal,
           mode: 'same-origin', credentials: 'omit', redirect: 'error' });

@@ -17,6 +17,16 @@ export interface ServerBridge {
   subscribe(listener: (event: ServerEvent) => void): () => void;
 }
 
+// Unlock grants belong to this running app only, never saved with server credentials.
+const adultSessions = new Map<string, string>();
+export function adultSessionAccess(grantId: string, profileId?: number) {
+  const key = JSON.stringify([grantId, profileId ?? null]);
+  return {
+    getAdultSession: () => adultSessions.get(key),
+    setAdultSession: (value?: string) => { if (value) adultSessions.set(key, value); else adultSessions.delete(key); },
+  };
+}
+
 type Reply = { requestId?: string; value?: unknown; error?: string; event?: ServerEvent };
 type Pending = { resolve: (value: unknown) => void; reject: (reason: Error) => void; timer: number };
 
@@ -72,7 +82,9 @@ export class NativeServerBridge implements ServerBridge {
     return this.call<SavedGrant[]>({ type: 'mediaPolicy', grantId, allowHttpMedia });
   }
   transport(grantId: string, profileId?: number): Transport {
+    const session = adultSessionAccess(grantId, profileId);
     return {
+      ...session,
       async artwork(path, signal) {
         const id = new URL(path, location.origin).searchParams.get('id') ?? '';
         const query = new URLSearchParams({ grant: grantId, channel: id });
@@ -82,7 +94,7 @@ export class NativeServerBridge implements ServerBridge {
         return response.blob();
       },
       request: (method: Method, path: string, body?: object, idempotencyKey?: string) =>
-        this.call({ type: 'request', grantId, profileId, method, path, body, idempotencyKey }),
+        this.call({ type: 'request', grantId, profileId, method, path, body, idempotencyKey, adultSession: session.getAdultSession() }),
     };
   }
   connectEvents(grantId: string, profileId?: number) { return this.call<object>({ type: 'events', grantId, profileId }); }

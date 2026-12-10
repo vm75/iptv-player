@@ -19,13 +19,18 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/health", get(health))
         .route("/api/v1/login", post(crate::login::login).delete(crate::login::logout))
         .route("/api/v1/password", get(crate::login::password_status).put(crate::login::set_password))
+        .route("/api/v1/parental", get(crate::parental::status).put(crate::parental::set_pin))
+        .route("/api/v1/parental/unlock", post(crate::parental::unlock).delete(crate::parental::lock))
+        .route("/api/v1/parental/override", put(crate::parental::set_override))
         .route("/api/v1/youtube/status", get(crate::youtube::status))
         .route("/api/v1/youtube/connect", post(crate::youtube::connect).delete(crate::youtube::disconnect))
         .route("/api/v1/youtube/subscriptions", get(crate::youtube::subscriptions))
         .route("/api/v1/youtube/videos", get(crate::youtube::videos))
         .route("/api/v1/youtube/queue", get(crate::youtube::queue).put(crate::youtube::set_queue))
+        .route("/api/v1/youtube/watch-next", put(crate::youtube::change_watch_next))
         .route("/api/v1/youtube/watched", put(crate::youtube::watched))
         .route("/api/v1/youtube/favorite", put(crate::youtube::favorite))
+        .route("/api/v1/youtube/library", get(crate::youtube::library))
         .route("/api/v1/capabilities", get(capabilities))
         .route("/api/v1/portals", get(portals))
         .route("/api/v1/portals/{id}/connection", get(connection).post(connect))
@@ -37,10 +42,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/catalog/refresh", post(refresh))
         .route("/api/v1/catalog/sync", post(sync))
         .route("/api/v1/watch", get(watch).put(mark))
+        .route("/api/v1/watch-next", put(change_watch_next))
         .route("/api/v1/history", get(history))
-        .route("/api/v1/collections", get(collections).post(create_collection))
-        .route("/api/v1/collections/{id}", get(collection_items).put(rename_collection).delete(delete_collection))
-        .route("/api/v1/collections/{id}/items", put(change_collection_item))
         .route("/api/v1/events", get(events))
         .route("/api/v1/browser/events", get(browser_events))
         .route("/api/v1/browser/artwork", get(crate::artwork::get))
@@ -134,6 +137,9 @@ pub(crate) async fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
             grant.profile = profile.id;
             grant.profile_name = profile.name;
         }
+    }
+    if let Some(token)=headers.get("x-adult-session").and_then(|v|v.to_str().ok()){
+        grant.adult_session=app.parental.authorize(&grant,token);
     }
     Ok(grant)
 }
@@ -262,7 +268,8 @@ struct CategoryQuery { kind: String }
 async fn categories(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<CategoryQuery>) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
-    let rows = app.reads.run(move |db| db.cached_categories(grant.profile, kind))
+    let locked=grant.adult_session.is_none();
+    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db| db.cached_categories(grant.profile, kind)))
         .await.map_err(|_| Error::internal())?;
     Ok(Json(json!(rows.into_iter().map(|r| json!({"id": r.id, "name": r.name,
         "hidden": r.hidden})).collect::<Vec<_>>())))
@@ -271,7 +278,8 @@ async fn categories(State(app): State<Shared>, headers: HeaderMap, Query(query):
 async fn catalog_counts(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<CategoryQuery>) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
-    let counts = app.reads.run(move |db| db.catalog_counts(grant.profile, kind)).await.map_err(|_| Error::internal())?;
+    let locked=grant.adult_session.is_none();
+    let counts = app.reads.run(move |db| db.with_parental_lock(locked,|db| db.catalog_counts(grant.profile, kind))).await.map_err(|_| Error::internal())?;
     Ok(Json(json!({"all": counts.all, "favorites": counts.favorites, "categories": counts.categories})))
 }
 
@@ -284,8 +292,9 @@ async fn category_visibility(State(app): State<Shared>, headers: HeaderMap, Json
     let kind = kind_name(kind(&input.kind)?);
     if input.id == "*" || !identifier(&input.id) { return Err(Error::invalid()); }
     let events = app.events.clone();
+    let locked=grant.adult_session.is_none();
     let updated = app.store.run(move |db| {
-        if !db.cached_categories(grant.profile, kind)?.iter().any(|row| row.id == input.id) {
+        if !db.with_parental_lock(locked,|db|db.cached_categories(grant.profile, kind))?.iter().any(|row| row.id == input.id) {
             return Ok(false);
         }
         db.exclude(grant.profile, kind, &input.id, input.hidden)?;
@@ -332,8 +341,9 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
     let sort = browse_sort(query.sort.as_deref(),Some(kind))?;
     let pin = query.pin_favorites.unwrap_or(true);
     diagnostics::log(format_args!("catalog order sort={sort:?} pin_favorites={pin}"));
-    let rows = app.reads.run(move |db| db.server_catalog(grant.profile, kind, query.category.as_deref(),
-        &query.q, limit, query.offset, sort, pin)).await.map_err(|_| Error::internal())?;
+    let locked=grant.adult_session.is_none();
+    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db|db.server_catalog(grant.profile, kind, query.category.as_deref(),
+        &query.q, limit, query.offset, sort, pin))).await.map_err(|_| Error::internal())?;
     let portal = app.portal(&grant);
     diagnostics::log(format_args!("catalog result kind={kind} rows={}", rows.len()));
     let _trace = diagnostics::Span::new("catalog.serialize");
@@ -349,6 +359,13 @@ async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Jso
     let kind = kind(&input.kind)?;
     if input.category.as_ref().is_some_and(|c| c == "*" || !identifier(c)) {
         return Err(Error::invalid());
+    }
+    if grant.adult_session.is_none() && kind==Kind::Live {
+        if let Some(id)=input.category.clone(){
+            let visible=app.reads.run(move |db|db.with_parental_lock(true,|db|db.cached_categories(grant.profile,"live")))
+                .await.map_err(|_|Error::internal())?;
+            if !visible.iter().any(|row|row.id==id){return Err(Error::missing());}
+        }
     }
     let portal = app.portal(&grant);
     tokio::spawn(async move {
@@ -480,9 +497,38 @@ async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Quer
     let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
     if !identifier(&query.id) { return Err(Error::invalid()); }
-    let row = app.reads.run(move |db| db.entry(grant.profile, kind, &query.id))
-        .await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
-    Ok(Json(entry(&app, row, app.portal(&grant).artwork_base())))
+    let locked=grant.adult_session.is_none();
+    let (row,hidden) = app.reads.run(move |db| {
+        let Some(row)=db.with_parental_lock(locked,|db|db.entry(grant.profile,kind,&query.id))? else{return Ok::<_,rusqlite::Error>(None);};
+        let hidden=kind=="series" && db.watch_next_hidden(grant.profile,&crate::media::series_id(&row))?;
+        Ok(Some((row,hidden)))
+    }).await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
+    let mut value=entry(&app,row,app.portal(&grant).artwork_base());
+    value["watch_next_hidden"]=json!(hidden);
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WatchNextChange { id:String, action:String }
+async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(input):Json<WatchNextChange>)->Result<Json<Value>>{
+    let grant=auth(&app,&headers).await?;
+    if !identifier(&input.id) || !matches!(input.action.as_str(),"hide"|"restore"|"latest") {return Err(Error::invalid());}
+    let events=app.events.clone();
+    let changed=app.store.run(move |db|{
+        let Some(row)=db.entry(grant.profile,"series",&input.id)? else{return Ok::<_,rusqlite::Error>(false);};
+        let series=crate::media::series_id(&row);
+        match input.action.as_str(){
+            "hide"=>db.set_watch_next_hidden(grant.profile,&series,true)?,
+            "restore"=>db.set_watch_next_hidden(grant.profile,&series,false)?,
+            "latest"=>{if !db.catch_up_watch_next(grant.profile,&series)? {return Ok(false);}},
+            _=>unreachable!(),
+        }
+        events.publish(grant.account,Some(grant.profile),"watch");
+        Ok(true)
+    }).await.map_err(|_|Error::internal())?;
+    if !changed{return Err(Error::missing());}
+    Ok(Json(json!({"updated":true})))
 }
 
 #[derive(Deserialize)]
@@ -536,110 +582,6 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CollectionName { name: String }
-
-fn collection_name(name: &str) -> Result<String> {
-    let name = name.trim();
-    if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
-        return Err(Error::invalid());
-    }
-    Ok(name.to_owned())
-}
-
-async fn collections(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers).await?;
-    let rows = app.reads.run(move |db| db.collections(grant.profile)).await.map_err(|_| Error::internal())?;
-    Ok(Json(json!(rows.into_iter().map(|row| json!({"id":row.id,"name":row.name})).collect::<Vec<_>>())))
-}
-
-async fn create_collection(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<CollectionName>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers).await?;
-    let name = collection_name(&input.name)?;
-    let events = app.events.clone();
-    let row = app.store.run(move |db| {
-        if db.collections(grant.profile)?.iter().any(|row| row.name == name) { return Ok(None); }
-        let id = db.create_collection(grant.profile, &name)?;
-        events.publish(grant.account, Some(grant.profile), "collections");
-        Ok::<_,rusqlite::Error>(Some(json!({"id":id,"name":name})))
-    }).await.map_err(|_| Error::internal())?.ok_or_else(Error::conflict)?;
-    Ok(Json(row))
-}
-
-async fn collection_items(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers).await?;
-    let portal = app.portal(&grant);
-    let rows = app.reads.clone().run(move |db| {
-        if !db.collections(grant.profile)?.iter().any(|row| row.id == id) { return Ok(None); }
-        let rows = db.personal_items(grant.profile, PersonalView::Collection(id), 500)?;
-        Ok::<_,rusqlite::Error>(Some(rows.into_iter().map(|row| entry(&app, row.entry, portal.artwork_base())).collect::<Vec<_>>()))
-    }).await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
-    Ok(Json(json!(rows)))
-}
-
-async fn rename_collection(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<CollectionName>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers).await?;
-    let name = collection_name(&input.name)?;
-    let events = app.events.clone();
-    let changed = app.store.run(move |db| {
-        let rows = db.collections(grant.profile)?;
-        if !rows.iter().any(|row| row.id == id) { return Ok(0); }
-        if rows.iter().any(|row| row.id != id && row.name == name) { return Ok(1); }
-        db.rename_collection(grant.profile,id,&name)?;
-        events.publish(grant.account,Some(grant.profile),"collections");
-        Ok::<_,rusqlite::Error>(2)
-    }).await.map_err(|_| Error::internal())?;
-    match changed { 0 => Err(Error::missing()), 1 => Err(Error::conflict()), _ => Ok(Json(json!({"updated":true}))) }
-}
-
-async fn delete_collection(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers).await?;
-    let events = app.events.clone();
-    let deleted = app.store.run(move |db| {
-        if !db.collections(grant.profile)?.iter().any(|row| row.id == id) { return Ok(false); }
-        db.delete_collection(grant.profile,id)?;
-        events.publish(grant.account,Some(grant.profile),"collections");
-        Ok::<_,rusqlite::Error>(true)
-    }).await.map_err(|_| Error::internal())?;
-    if !deleted { return Err(Error::missing()); }
-    Ok(Json(json!({"updated":true})))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all="snake_case")]
-#[derive(Clone, Copy)]
-enum CollectionAction { Add, Remove, Up, Down }
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CollectionChange { kind: String, id: String, action: CollectionAction }
-
-async fn change_collection_item(State(app): State<Shared>, headers: HeaderMap, Path(collection): Path<i64>, Json(input): Json<CollectionChange>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers).await?;
-    kind(&input.kind)?;
-    if !identifier(&input.id) { return Err(Error::invalid()); }
-    let events = app.events.clone();
-    let updated = app.store.run(move |db| {
-        if !db.collections(grant.profile)?.iter().any(|row| row.id == collection) { return Ok(false); }
-        match input.action {
-            CollectionAction::Add => {
-                if db.entry(grant.profile,&input.kind,&input.id)?.is_none() { return Ok(false); }
-                db.set_collection_member(grant.profile,collection,&input.kind,&input.id,true)?;
-            }
-            CollectionAction::Remove => db.set_collection_member(grant.profile,collection,&input.kind,&input.id,false)?,
-            CollectionAction::Up | CollectionAction::Down => {
-                if !db.collection_member(grant.profile,collection,&input.kind,&input.id)? { return Ok(false); }
-                db.move_collection_item(grant.profile,collection,&input.kind,&input.id,matches!(input.action, CollectionAction::Up))?;
-            }
-        }
-        events.publish(grant.account,Some(grant.profile),"collections");
-        Ok::<_,rusqlite::Error>(true)
-    }).await.map_err(|_| Error::internal())?;
-    if !updated { return Err(Error::missing()); }
-    Ok(Json(json!({"updated":true})))
-}
-
-#[derive(Deserialize)]
 struct HistoryQuery { view: Option<String> }
 
 async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<HistoryQuery>) -> Result<Json<Value>> {
@@ -653,12 +595,13 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
     };
     let portal = app.portal(&grant);
     diagnostics::log(format_args!("history read view={}", query.view.as_deref().filter(|v| matches!(*v,"recent"|"live"|"resume"|"next")).unwrap_or("recent")));
-    let rows = app.history_reads.clone().run(move |db| {
+    let locked=grant.adult_session.is_none();
+    let rows = app.history_reads.clone().run(move |db| db.with_parental_lock(locked,|db|{
         let mut rows = Vec::new();
         for mut row in db.personal_items(grant.profile, view, 50)? {
             let mut known_catalog_id = None;
             if matches!(view, PersonalView::ContinueSeries) {
-                let Some(mut next) = db.next_episode(grant.profile, &crate::media::series_id(&row.entry))? else { continue; };
+                let Some(mut next) = db.watch_next_episode(grant.profile, &crate::media::series_id(&row.entry))? else { continue; };
                 if row.entry.item.kind == "series" { known_catalog_id = Some(row.entry.item.id.clone()); }
                 next.entry.item.title = format!("{} · {}", row.entry.item.title, next.entry.item.title);
                 next.entry.item.raw = row.entry.item.raw;
@@ -673,7 +616,7 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
                 "catalog_id": catalog_id, "last_played": row.last_played}));
         }
         Ok::<_, rusqlite::Error>(rows)
-    }).await.map_err(|_| Error::internal())?;
+    })).await.map_err(|_| Error::internal())?;
     Ok(Json(json!(rows)))
 }
 

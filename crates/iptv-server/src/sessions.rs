@@ -50,6 +50,20 @@ impl Relay {
     }
 }
 
+async fn selection_allowed(app:&App,grant:&Grant,selection:&Start)->bool {
+    if !app.session_current(grant) { return false; }
+    if grant.adult_session.is_some() { return true; }
+    if selection.kind == "saved" {
+        let Ok(id) = selection.id.parse::<i64>() else { return false; };
+        return crate::transfers::allow_saved(app,grant,id).await.is_ok();
+    }
+    if matches!(selection.kind.as_str(),"live"|"catchup") {
+        let (profile,id)=(grant.profile,selection.id.clone());
+        return app.reads.run(move|db|db.adult_channel(profile,&id)).await.is_ok_and(|adult|!adult);
+    }
+    true
+}
+
 pub async fn browser_stream(app: &App, client: &str, ticket: &str) -> Result<(reqwest::Url, String, Arc<Portal>, watch::Receiver<()>, OwnedSemaphorePermit, crate::browser_media::Resources)> {
     let mut bytes = [0; 32];
     if ticket.len() != bytes.len() * 2 || !ticket.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -60,6 +74,7 @@ pub async fn browser_stream(app: &App, client: &str, ticket: &str) -> Result<(re
     }
     let slot = app.sessions.get(client).ok_or_else(Error::missing)?.lock().await;
     let active = slot.as_ref().filter(|active| active.last.elapsed() < LEASE && app.session_current(&active.grant)).ok_or_else(Error::missing)?;
+    if !selection_allowed(app,&active.grant,&active.selection).await { return Err(Error::missing()); }
     let relay = active.relay.as_ref().filter(|relay| bool::from(relay.ticket.ct_eq(&bytes))).ok_or_else(Error::missing)?;
     let permit = relay.requests.clone().try_acquire_owned().map_err(|_| Error::busy())?;
     let playback = active.link.as_ref().ok_or_else(Error::missing)?.playback();
@@ -85,6 +100,7 @@ pub async fn saved_stream(app: &App, client: &str, ticket: &str) -> Result<(std:
     }
     let slot = app.sessions.get(client).ok_or_else(Error::missing)?.lock().await;
     let active = slot.as_ref().filter(|a| a.last.elapsed() < LEASE && app.session_current(&a.grant)).ok_or_else(Error::missing)?;
+    if !selection_allowed(app,&active.grant,&active.selection).await { return Err(Error::missing()); }
     let path = active.saved.as_ref().ok_or_else(Error::missing)?;
     let relay = active.relay.as_ref().filter(|r|bool::from(r.ticket.ct_eq(&bytes))).ok_or_else(Error::missing)?;
     let permit = relay.requests.clone().try_acquire_owned().map_err(|_|Error::busy())?;
@@ -132,8 +148,9 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         let _saved_guard = if q.kind == "saved" { Some(saved_portal.saved_media.lock().await) } else { None };
         let mut slot = app.sessions[&grant.client].try_lock().map_err(|_| Error::busy())?;
         if let Some(active)=slot.as_mut() {
-            if active.grant.profile == grant.profile && active.grant.session_key == grant.session_key && key.is_some() && active.request_key==key {
+            if active.grant.profile == grant.profile && active.grant.session_key == grant.session_key && active.grant.adult_session == grant.adult_session && key.is_some() && active.request_key==key {
                 if active.selection != q || active.browser != browser { return Err(Error::conflict()); }
+                if !selection_allowed(&app,&grant,&q).await { return Err(Error::missing()); }
                 active.last=Instant::now();
                 return Ok(active.descriptor.clone());
             }
@@ -145,6 +162,7 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         let portal = app.portal(&grant);
         if q.kind == "saved" {
             let transfer_id = q.id.parse::<i64>().ok().filter(|id| *id > 0).ok_or_else(Error::invalid)?;
+            crate::transfers::allow_saved(&app,&grant,transfer_id).await?;
             let worker = app.transfers.get(&grant.account).ok_or_else(Error::missing)?;
             let (saved,path) = worker.offline(portal.key.clone(),transfer_id).await.map_err(|_|Error::missing())?;
             let item = saved.entry.item;
@@ -238,6 +256,7 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         } else {
             json!({"id":id,"url":url,"user_agent":link.playback().media_user_agent,"resume":resume,"lease_seconds":LEASE.as_secs()})
         };
+        if !selection_allowed(&app,&grant,&selection).await { return Err(Error::missing()); }
         // Accept only after the durable watch session exists. Otherwise core releases the link.
         accept.send(()).map_err(|_|Error::portal())?;
         drop(connection);
@@ -273,7 +292,8 @@ pub async fn checkpoint(State(app):State<Shared>,headers:HeaderMap,Path(id):Path
     let grant=api::auth(&app,&headers).await?;
     if !p.valid(){return Err(Error::invalid());}
     let mut slot=app.sessions[&grant.client].lock().await;
-    let active=slot.as_mut().filter(|a|a.id==id && a.grant.profile==grant.profile && a.grant.session_key==grant.session_key).ok_or_else(Error::missing)?;
+    let active=slot.as_mut().filter(|a|a.id==id && a.grant.profile==grant.profile && a.grant.session_key==grant.session_key && a.grant.adult_session==grant.adult_session).ok_or_else(Error::missing)?;
+    if !selection_allowed(&app,&active.grant,&active.selection).await { return Err(Error::missing()); }
     if p.played<active.progress.played{return Err(Error::invalid());}
     active.progress=p;
     active.last=Instant::now();
@@ -289,6 +309,18 @@ pub async fn stop(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<i64>)
         release(&app,slot.take().unwrap()).await?;
         Ok(Json(json!({"closed":true})))
     }).await.map_err(|_|Error::internal())?
+}
+
+pub async fn close_revoked(app:&App) {
+    for slot in app.sessions.values() {
+        if let Ok(mut slot)=slot.try_lock() {
+            let revoked=match slot.as_ref() {
+                Some(active)=>!selection_allowed(app,&active.grant,&active.selection).await,
+                None=>false,
+            };
+            if revoked { let _=release(app,slot.take().unwrap()).await; }
+        }
+    }
 }
 
 pub async fn close_all(app:&App) {
@@ -308,7 +340,11 @@ pub async fn reap(app:Shared) {
             _=ticks.tick()=>{
                 for slot in app.sessions.values(){
                     if let Ok(mut slot)=slot.try_lock(){
-                        if slot.as_ref().is_some_and(|a|a.last.elapsed()>=LEASE || !app.session_current(&a.grant)){
+                        let expired=match slot.as_ref(){
+                            Some(a)=>a.last.elapsed()>=LEASE || !selection_allowed(&app,&a.grant,&a.selection).await,
+                            None=>false,
+                        };
+                        if expired{
                             let _=release(&app,slot.take().unwrap()).await;
                         }
                     }
@@ -321,6 +357,7 @@ pub async fn reap(app:Shared) {
 pub async fn describe(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<i64>) -> Result<impl IntoResponse> {
     let grant=api::auth(&app,&headers).await?;
     let slot=app.sessions[&grant.client].lock().await;
-    let active=slot.as_ref().filter(|a|a.id==id && a.grant.profile==grant.profile && a.grant.session_key==grant.session_key).ok_or_else(Error::missing)?;
+    let active=slot.as_ref().filter(|a|a.id==id && a.grant.profile==grant.profile && a.grant.session_key==grant.session_key && a.grant.adult_session==grant.adult_session).ok_or_else(Error::missing)?;
+    if !selection_allowed(&app,&active.grant,&active.selection).await { return Err(Error::missing()); }
     Ok(([(header::CACHE_CONTROL,"no-store")],Json(active.descriptor.clone())))
 }

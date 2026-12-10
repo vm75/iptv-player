@@ -8,11 +8,11 @@ export type ServerItem = {
   logo_available?: boolean;
   channel_number?: number | null;
   portal_favorite?: boolean;
+  watch_next_hidden?: boolean;
   catchup?: boolean;
 };
 export type ServerCategory = { id: string; name: string; hidden: boolean };
 export type CatalogCounts = { all: number; favorites: number; categories: Record<string, number> };
-export type ServerCollection = { id: number; name: string };
 export type Portal = { id: string; label: string };
 export type ServerProfile = { id: number; name: string; account: string; client: string; default?: boolean };
 export type Connection = { connected: boolean | null; busy?: boolean };
@@ -27,11 +27,15 @@ export type Checkpoint = { position: number; duration: number; played: number; f
 export type ServerEvent = { topic: string; account?: string; profile?: number; revision?: number };
 export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null };
 export type YouTubeStatus = { configured: boolean; connected: boolean; can_manage: boolean; pending: boolean };
-export type YouTubeChannel = { id: string; title: string; artwork?: string | null; favorite?: boolean };
-export type YouTubeVideo = { id: string; title: string; channel: string; published: string; artwork?: string | null; watched?: boolean; favorite?: boolean; automatic_next?: boolean };
-export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean };
+export type YouTubeChannel = { id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_hidden?: boolean; video_count?: number | null };
+export type YouTubeVideo = { id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; favorite?: boolean; automatic_next?: boolean };
+export type YouTubeLibraryItem = ({kind: 'video'; watched_at?: number | null} & YouTubeVideo) | ({kind: 'channel'} & YouTubeChannel);
+export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean; total?: number | null };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
+export type ParentalStatus = { configured: boolean; unlocked: boolean; can_reset: boolean };
 export interface Transport {
+  getAdultSession?: () => string | undefined;
+  setAdultSession?: (value?: string) => void;
   artwork?: (path: string, signal: AbortSignal) => Promise<Blob>;
   request(method: Method, path: string, body?: object, idempotencyKey?: string): Promise<{ status: number; data: unknown }>;
 }
@@ -104,10 +108,31 @@ export class ServerApi {
   youtubeVideos(channel?: string, q?: string, page?: string) {
     return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/videos', { ...(channel ? { channel } : {}), ...(q ? { q } : {}), ...(page ? { page } : {}) }));
   }
+  youtubeLibrary(view: 'favorites' | 'history', page?: string) { return this.call<YouTubePage<YouTubeLibraryItem>>('GET', endpoint('youtube/library', {view, ...(page ? {page} : {})})); }
   youtubeQueue() { return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/queue')); }
+  changeYouTubeWatchNext(id: string, action: 'hide' | 'restore' | 'latest') { return this.call<{updated: boolean}>('PUT', endpoint('youtube/watch-next'), {id, action}); }
   setYouTubeQueue(id: string, add: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/queue'), { id, add }); }
   setYouTubeWatched(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/watched'), { id, value }); }
   setYouTubeFavorite(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/favorite'), { id, value }); }
+  parentalStatus() { return this.call<ParentalStatus>('GET', endpoint('parental')); }
+  async setParentalPin(pin: string) {
+    const result = await this.call<ParentalStatus>('PUT', endpoint('parental'), {pin});
+    this.clearAdultSession();
+    return result;
+  }
+  async unlockAdult(pin: string) {
+    const result = await this.call<{session: string}>('POST', endpoint('parental/unlock'), {pin});
+    this.transport.setAdultSession?.(result.session);
+    this.invalidate();
+  }
+  async lockAdult() {
+    try { await this.call('DELETE', endpoint('parental/unlock')); } finally { this.clearAdultSession(); }
+  }
+  clearAdultSession() { this.transport.setAdultSession?.(); this.invalidate(); }
+  isAdultUnlocked() { return !!this.transport.getAdultSession?.(); }
+  adultOverride(target: 'category' | 'channel', id: string, protectedValue: boolean | null) {
+    return this.call<{updated: boolean}>('PUT', endpoint('parental/override'), {target, id, protected: protectedValue});
+  }
   passwordStatus() { return this.call<{ configured: boolean; can_reset: boolean }>('GET', endpoint('password')); }
   setPassword(password: string) { return this.call<{ configured: boolean; can_reset: boolean }>('PUT', endpoint('password'), { password }); }
   health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }
@@ -144,16 +169,9 @@ export class ServerApi {
   favorite(kind: ServerKind, id: string, value: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value });
   }
-  collections() { return this.call<ServerCollection[]>('GET', endpoint('collections')); }
-  collectionItems(id: number) { return this.call<ServerItem[]>('GET', endpoint('collections/' + id)); }
-  createCollection(name: string) { return this.call<ServerCollection>('POST', endpoint('collections'), { name }); }
-  renameCollection(id: number, name: string) { return this.call<{ updated: boolean }>('PUT', endpoint('collections/' + id), { name }); }
-  deleteCollection(id: number) { return this.call<{ updated: boolean }>('DELETE', endpoint('collections/' + id)); }
-  collectionAction(collection: number, kind: ServerKind, id: string, action: 'add' | 'remove' | 'up' | 'down') {
-    return this.call<{ updated: boolean }>('PUT', endpoint('collections/' + collection + '/items'), { kind, id, action });
-  }
   history(view: 'recent' | 'live' | 'resume' | 'next' = 'recent') { return this.call<HistoryRow[]>('GET', endpoint('history', { view })); }
   watch(kind: ServerKind, id: string) { return this.call<ServerItem>('GET', endpoint('watch', { kind, id })); }
+  changeWatchNext(id: string, action: 'hide' | 'restore' | 'latest') { return this.call<{updated: boolean}>('PUT', endpoint('watch-next'), {id, action}); }
   markMovie(id: string, watched: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'movie', id, watched }); }
   markEpisode(id: string, season: string, episode: string, watched: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'episode', id, season, episode, watched });

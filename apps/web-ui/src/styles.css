@@ -650,3 +650,198 @@ dialog::backdrop { background: #080a10a8; }
   .password-fields { padding: 12px; }
   .password-dialog footer .button { flex: 1; min-width: 0; }
 }
+
+/* A5.2a: consistent credential forms and unclipped action dialogs. */
+.media-action-dialog { width: min(560px, calc(100vw - 28px)); overflow-x: hidden; }
+.media-action-dialog .dialog-inner { display: grid; gap: 10px; min-width: 0; padding: clamp(16px, 3vw, 24px); }
+.media-action-dialog .dialog-inner > header { margin: 0; align-items: flex-start; }
+.media-action-dialog h2 { min-width: 0; font-size: 24px; line-height: 1.3; overflow-wrap: anywhere; }
+.media-action-dialog header .button { flex-shrink: 0; }
+.media-action-dialog p { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
+.media-action-subtitle, .media-action-note { color: var(--muted); font-size: 14px; }
+.media-action-error { color: var(--danger); }
+.media-action-dialog footer {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
+  margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--line);
+}
+.media-action-dialog footer .button, .media-action-dialog footer .selected {
+  width: 100%; min-width: 0; min-height: 48px; padding: 10px 14px;
+  white-space: normal; justify-content: flex-start; text-align: start; overflow-wrap: anywhere;
+}
+.pin-dialog { width: min(560px, calc(100vw - 28px)); }
+.portal-settings { display: grid; gap: 16px; min-width: 0; }
+.portal-setting { display: grid; gap: 12px; min-width: 0; padding: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.portal-setting h3 { margin: 0 0 7px; font-size: 19px; }
+.portal-setting p { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.portal-setting-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.portal-setting-actions > span { flex-basis: 100%; }
+.portal-setting-actions .button { min-width: 0; white-space: normal; text-align: center; justify-content: center; }
+.portal-policy { display: flex; gap: 10px; align-items: center; color: var(--muted); }
+.portal-policy input { flex: 0 0 auto; accent-color: var(--selected); }
+.settings-main > .portal-setting { margin-top: 18px; }
+@media (max-width: 420px) {
+  .portal-setting { padding: 12px; }
+}
+
+/* Profile-level parental access stays beside its owning profile. */
+.profile-rows .row { flex-wrap: wrap; padding: 10px 4px 10px 0; }
+.profile-row-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; max-width: 100%; }
+.profile-row-actions .button { white-space: normal; }
+@media (max-width: 520px) {
+  .profile-rows .row-main { flex-basis: 100%; }
+  .profile-row-actions { justify-content: flex-start; padding-left: 12px; }
+}
+
+
+/* Production YouTube browsing uses the same category surface and toolbar as IPTV. */
+:where(.server-shell) .youtube-browse { align-items: stretch; }
+:where(.server-shell) .youtube-browse .youtube-subscriptions { padding: 8px; min-width: 0; }
+:where(.server-shell) .youtube-subscriptions > header h3 { margin: 0; }
+:where(.server-shell) .youtube-browse .youtube-subscriptions > .button {
+  min-height: 48px; padding: 6px 11px; margin-top: 5px; border-color: transparent;
+}
+:where(.server-shell) .youtube-subscriptions .subscription-row {
+  display: flex; align-items: center; gap: 2px; min-width: 0; margin-top: 5px;
+  border-radius: var(--radius);
+}
+:where(.server-shell) .youtube-subscriptions .subscription-row.is-current { background: var(--selected); }
+:where(.server-shell) .youtube-subscriptions .subscription-row > .button:first-child {
+  flex: 1; min-width: 0; min-height: 48px; padding: 6px 8px 6px 11px;
+  border-color: transparent; background: transparent; justify-content: flex-start;
+}
+:where(.server-shell) .youtube-subscriptions .subscription-row > .button:first-child span {
+  display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: normal; overflow-wrap: anywhere;
+}
+:where(.server-shell) .youtube-subscriptions .subscription-count { flex: none; margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+:where(.server-shell) .youtube-subscriptions .subscription-row > .favorite {
+  flex: 0 0 32px; margin-right: 3px; background: transparent; border-color: transparent;
+}
+:where(.server-shell) .youtube-subscriptions .subscription-row.is-current .favorite.is-favorite { color: var(--text); }
+:where(.server-shell) .youtube-feed { min-width: 0; }
+:where(.server-shell) .youtube-feed-heading {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 10px 16px; min-height: 48px; margin-bottom: 12px;
+}
+:where(.server-shell) .youtube-feed-label { flex: 1 1 140px; min-width: 0; }
+:where(.server-shell) .youtube-feed-label h3 { margin: 0; overflow-wrap: anywhere; font-size: 20px; }
+:where(.server-shell) .youtube-feed-label small { display: block; margin-top: 4px; color: var(--muted); }
+:where(.server-shell) .youtube-feed-label .youtube-next-status { color: var(--accent); }
+:where(.server-shell) .youtube-channel-menu { flex: none; font-size: 14px; min-height: 40px; }
+:where(.server-shell) .youtube-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 10px; padding-bottom: 14px; margin-bottom: 16px; border-bottom: 1px solid var(--line);
+}
+:where(.server-shell) .youtube-search { display: flex; flex: 1 1 230px; min-width: 0; gap: 6px; align-items: center; }
+:where(.server-shell) .youtube-search .filter { flex: 1; width: auto; min-width: 0; height: 44px; }
+:where(.server-shell) .youtube-search > .button { flex: none; min-width: 0; font-size: 14px; }
+:where(.server-shell) .youtube-view-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+:where(.server-shell) .youtube-view-actions .button, :where(.server-shell) .youtube-view-actions select { min-height: 44px; font-size: 14px; }
+:where(.server-shell) .youtube-view-actions select { padding: 6px 10px; max-width: 100%; }
+:where(.server-shell) .youtube-browse .video-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 22px 14px; }
+@media (max-width: 650px) {
+  :where(.server-shell) .youtube-browse .youtube-subscriptions { padding: 6px; max-width: 100%; }
+  :where(.server-shell) .youtube-browse .youtube-subscriptions > .button { width: auto; min-height: 38px; margin: 0; }
+  :where(.server-shell) .youtube-subscriptions .subscription-row { flex: none; margin: 0; }
+  :where(.server-shell) .youtube-subscriptions .subscription-row > .button:first-child { min-height: 38px; max-width: 200px; }
+  :where(.server-shell) .youtube-feed-heading { margin-bottom: 10px; }
+  :where(.server-shell) .youtube-channel-menu { font-size: 13px; }
+  :where(.server-shell) .youtube-search { flex-basis: 100%; }
+  :where(.server-shell) .youtube-browse .video-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 10px; }
+}
+
+/* Shared global search and YouTube result lists. */
+.global-search-form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 15px; }
+.global-search-form .filter { flex: 1 1 200px; }
+.global-search-form .button { flex: none; }
+.youtube-list-section { margin-top: 20px; min-width: 0; }
+.youtube-list-section > h3 { margin-bottom: 12px; }
+.youtube-list-section > .rows { margin-top: 12px; }
+.youtube-list-section > .button { margin-top: 12px; }
+.youtube-list-section .row-main span { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 650px) {
+  .global-search-form .filter { flex-basis: 100%; }
+}
+
+/* Media list artwork has a fixed slot, independent of image availability. */
+.row-leading:has(> .row-artwork) { display: block; flex: 0 0 48px; width: 48px; height: 48px; }
+.row-artwork { display: grid; place-items: center; position: relative; width: 48px; height: 48px; overflow: hidden; border-radius: 6px; background: var(--panel); color: var(--muted); }
+.row-artwork > .thumbnail { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.row-artwork > .thumbnail:not(.is-loaded) { visibility: hidden; }
+.row-artwork > .thumbnail[hidden] { display: none; }
+.row-artwork:has(> .thumbnail.is-loaded:not([hidden])) > .row-artwork-placeholder { visibility: hidden; }
+.row-artwork > .thumbnail-observer { position: absolute; inset: 0; }
+.row-main:has(.row-artwork) > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+
+
+/* Side-by-side browse panels use the actual space below the toolbar.
+   Keep narrow/stacked layouts in normal document flow. */
+@media (min-width: 651px) {
+  :where(.server-shell):is(.page-movies, .page-tv-series, .page-youtube) > main,
+  :where(.server-shell):is(.page-movies, .page-tv-series, .page-youtube) > main > .route-view,
+  :where(.server-shell):is(.page-movies, .page-tv-series, .page-youtube) > main > .route-view > div {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  :where(.server-shell):is(.page-movies, .page-tv-series, .page-youtube) > main > .route-view,
+  :where(.server-shell):is(.page-movies, .page-tv-series, .page-youtube) > main > .route-view > div {
+    flex: 1;
+  }
+  :where(.server-shell):is(.page-movies, .page-tv-series, .page-youtube) .heading { flex: none; }
+  :where(.server-shell):is(.page-movies, .page-tv-series, .page-youtube) .browse-layout {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  :where(.server-shell):is(.page-movies, .page-tv-series, .page-youtube) .browse-layout > :is(.categories, section) {
+    height: auto;
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  :where(.server-shell):is(.page-movies, .page-tv-series, .page-youtube) .browse-layout > section {
+    padding: 4px 4px 6px;
+  }
+}
+@media (min-width: 901px) {
+  :where(.server-shell).page-live-tv > main,
+  :where(.server-shell).page-live-tv > main > .route-view,
+  :where(.server-shell).page-live-tv > main > .route-view > div {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  :where(.server-shell).page-live-tv > main > .route-view,
+  :where(.server-shell).page-live-tv > main > .route-view > div { flex: 1; }
+  :where(.server-shell).page-live-tv .heading { flex: none; }
+  :where(.server-shell).page-live-tv .live-layout {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  :where(.server-shell).page-live-tv .live-layout > :is(.categories, .channel-list, .live-preview) {
+    height: auto;
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}
+
+/* Keep the subscription panel bounded by the actual viewport, even for long feeds. */
+@media (min-width: 651px) {
+  .shell:where(.server-shell).page-youtube { grid-template-rows: minmax(0, 1fr); }
+  :where(.server-shell).page-youtube > main { height: 100%; }
+  :where(.server-shell).page-youtube .youtube-browse > .youtube-subscriptions { height: 100%; min-height: 0; max-height: none; align-self: stretch; overflow-y: auto; }
+  :where(.server-shell).page-youtube .youtube-browse { grid-template-columns: minmax(228px, 270px) minmax(0, 1fr); }
+}
+@media (min-width: 651px) and (max-width: 1220px) {
+  :where(.server-shell).page-youtube .youtube-browse { grid-template-columns: minmax(185px, 228px) minmax(0, 1fr); }
+}
+@media (max-width: 650px) {
+  :where(.server-shell) .youtube-subscriptions .subscription-row > .button:first-child span { white-space: nowrap; }
+  :where(.server-shell) .youtube-subscriptions .subscription-row .subscription-count { display: inline; }
+}

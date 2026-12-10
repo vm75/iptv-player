@@ -224,7 +224,12 @@ internal class TvServer(private val context: Context) {
                         require(method in setOf("GET", "POST", "PUT", "DELETE"))
                         val body = if (method == "POST" || method == "PUT")
                             command.getJSONObject("body").toString().toRequestBody("application/json".toMediaType()) else null
-                        val idem = command.optString("idempotencyKey")
+                        val adult = command.optString("adultSession")
+                if (adult.isNotEmpty()) {
+                    require(adult.matches(Regex("[a-f0-9]{64}"))) { "Invalid adult session" }
+                    builder.header("X-Adult-Session", adult)
+                }
+                val idem = command.optString("idempotencyKey")
                         if (idem.isNotEmpty()) {
                             require(idem.matches(Regex("[a-zA-Z0-9_-]{1,128}")))
                             builder.header("Idempotency-Key", idem)

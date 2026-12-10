@@ -83,7 +83,8 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
   await page.getByRole('button', { name: 'Forward 10 seconds' }).click();
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(10);
   const released = page.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(response.url()));
-  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.goBack();
+  await expect(page).toHaveURL(/#details$/);
   expect((await released).ok()).toBe(true);
   expect((await request.get(stream.pathname)).status()).toBe(404);
 
@@ -101,6 +102,46 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
     await episode.scrollIntoViewIfNeeded();
     await expect.poll(() => episode.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
   }
+});
+
+test('browser Back and Forward restore routes and catalog state without adding entries', async ({page}) => {
+  await signIn(page, 'b'.repeat(64));
+  await expect(page.getByRole('heading', {name:'Home',exact:true})).toBeVisible();
+  await expect(page).toHaveURL(/#home$/);
+  const startLength = await page.evaluate(()=>history.length);
+  await page.getByRole('link',{name:'Movies',exact:true}).click();
+  await expect(page).toHaveURL(/#movies$/);
+  await page.getByRole('checkbox',{name:'Pin favorites'}).uncheck();
+  const movie=page.getByRole('button',{name:'Movie',exact:true});
+  await movie.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading',{name:'Movie',exact:true}).first()).toBeVisible();
+  await expect(page).toHaveURL(/#details$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/#movies$/);
+  await expect(movie).toBeVisible();
+  await expect(movie).toBeFocused();
+  await expect(page.getByRole('checkbox',{name:'Pin favorites'})).not.toBeChecked();
+  await page.goForward();
+  await expect(page.getByRole('heading',{name:'Movie',exact:true}).first()).toBeVisible();
+  await page.goBack();
+  await page.goBack();
+  await expect(page.getByRole('heading',{name:'Home',exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>history.length)).toBe(startLength+2);
+  await page.goForward();
+  await expect(page.getByRole('link',{name:'Movies',exact:true})).toHaveAttribute('aria-current','page');
+  await page.getByRole('link',{name:'Search',exact:true}).click();
+  await expect(page).toHaveURL(/#search$/);
+  // A new navigation from an older entry replaces its forward branch.
+  expect(await page.evaluate(()=>history.length)).toBe(startLength+2);
+  await page.goBack();
+  await expect(page).toHaveURL(/#movies$/);
+  await page.goForward();
+  await expect(page.getByRole('searchbox')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading',{name:'Home',exact:true})).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading',{name:'Home',exact:true})).toBeVisible();
 });
 
 test('live preview expands and returns to the focused row with the same lease', async ({ page, request }) => {
@@ -162,6 +203,13 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   await page.getByRole('link', { name: 'YouTube', exact: true }).click();
   await expect(page.locator('.subscriptions')).toBeVisible();
   await expect(page.locator('.subscriptions input')).toHaveCount(0);
+  await expect(page.locator('.subscriptions')).toHaveClass(/categories/);
+  await expect(page.getByRole('searchbox',{name:'Search YouTube',exact:true})).toBeVisible();
+  for(const width of [1440,900,390]){
+    await page.setViewportSize({width,height:800});
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  }
+  await page.setViewportSize({width:1440,height:900});
   await page.getByRole('button', { name: /Browser YouTube upload/ }).first().click();
   const popup = page.waitForEvent('popup');
   const watchedUpdate = page.waitForResponse(response =>
@@ -176,6 +224,46 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   expect(watched).toBe(true);
 });
 
+test('Watch Next YouTube context menu fits desktop and narrow browser screens', async ({page}) => {
+  const channel = 'UC1234567890123456789012';
+  const video = {id:'abcdefghijk',title:'Browser YouTube upload',channel:'Channel',channel_id:channel,published:'2026-01-01',automatic_next:true};
+  let hidden=false;
+  await page.route('**/api/v1/youtube/**', async route=>{
+    const path=new URL(route.request().url()).pathname;
+    let data:unknown={items:[]};
+    if(path.endsWith('/status')) data={configured:true,connected:true,can_manage:true,pending:false};
+    if(path.endsWith('/queue')) data={items:hidden?[]:[video]};
+    if(path.endsWith('/watch-next')) {
+      expect(route.request().postDataJSON()).toEqual({id:channel,action:'hide'});
+      hidden=true;data={updated:true};
+    }
+    await route.fulfill({json:data});
+  });
+  await signIn(page);
+  const card=page.getByRole('region',{name:'Watch Next'}).getByRole('button',{name:/Browser YouTube upload/});
+  await expect(card).toBeVisible();
+  await card.click({button:'right'});
+  const dialog=page.getByRole('dialog',{name:video.title});
+  await expect(dialog).toBeVisible();
+  for(const width of [1440,390]){
+    await page.setViewportSize({width,height:800});
+    const fits=await dialog.evaluate(element=>{
+      const box=element.getBoundingClientRect();
+      const buttons=Array.from(element.querySelectorAll('footer button'));
+      const first=buttons[0].getBoundingClientRect();
+      return buttons.length===3 && buttons.every((button,i)=>{
+        const r=button.getBoundingClientRect();
+        return r.left>=box.left && r.right<=box.right && button.scrollWidth<=button.clientWidth+1 &&
+          Math.abs(r.left-first.left)<2 && Math.abs(r.width-first.width)<2 &&
+          (i===0 || r.top>=buttons[i-1].getBoundingClientRect().bottom);
+      });
+    });
+    expect(fits).toBe(true);
+  }
+  await dialog.getByRole('button',{name:'Remove subscription from Watch Next'}).click();
+  await expect(card).toHaveCount(0);
+});
+
 test('sets password from token-connected settings and signs in with the new password', async ({ page, request }) => {
   const originalToken = 'b'.repeat(64);
   const password = 'browser-fixture-password';
@@ -184,6 +272,7 @@ test('sets password from token-connected settings and signs in with the new pass
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: /^(Set|Reset) password$/ }).click();
   const dialog = page.getByRole('dialog', { name: /^(Set|Reset) password$/ });
+  await expect(dialog.getByLabel('Client token', { exact: true })).toHaveCount(0);
   await dialog.getByLabel('New password', { exact: true }).fill(password);
   await dialog.getByLabel('Confirm password', { exact: true }).fill(password);
   await dialog.getByRole('button', { name: 'Save password', exact: true }).click();
@@ -208,7 +297,6 @@ test('sets password from token-connected settings and signs in with the new pass
   await page.reload();
   await expect(page.getByText('Server connected')).toBeVisible();
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  await expect(page.getByText('To reset the password, connect using the original client token.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Reset password', exact: true })).toHaveCount(0);
   expect((await request.put('/api/v1/password', { headers: { Authorization: 'Bearer ' + session }, data: { password: 'unauthorized-reset' } })).status()).toBe(403);
   expect((await request.put('/api/v1/password', { headers: { Authorization: 'Bearer ' + originalToken }, data: { password: 'replacement-fixture-password' } })).status()).toBe(200);
