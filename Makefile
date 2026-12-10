@@ -1,4 +1,4 @@
-.PHONY: run-tui run-gtk test apk-dev apk-install
+.PHONY: run-tui run-gtk test regression apk-dev apk-install
 
 DEV_APK := apps/android-tv/app/build/outputs/apk/debug/app-debug.apk
 ADB := adb $(if $(strip $(DEVICE_SERIAL)),-s "$(DEVICE_SERIAL)")
@@ -11,6 +11,9 @@ run-gtk:
 
 test:
 	cargo test --locked --workspace
+
+regression:
+	bash scripts/regression.sh
 
 apk-dev:
 	npm --prefix apps/web-ui ci
