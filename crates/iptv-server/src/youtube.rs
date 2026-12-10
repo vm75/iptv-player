@@ -546,6 +546,12 @@ fn page(value: &Value, convert: impl Fn(&Value)->Option<Value>) -> Json<Value> {
     let items: Vec<_> = value["items"].as_array().into_iter().flatten().filter_map(convert).collect();
     Json(json!({"items":items,"next":value["nextPageToken"].as_str()}))
 }
+// Google returns channel statistics.videoCount as a decimal string.
+// Missing statistics are distinct from a genuine zero-video channel.
+fn public_video_count(row:&Value)->Option<u64>{
+    row["statistics"]["videoCount"].as_str().and_then(|count|count.parse().ok())
+        .or_else(||row["statistics"]["videoCount"].as_u64())
+}
 pub async fn subscriptions(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<Browse>) -> Result<Json<Value>> {
     let mut params = page_params(&query)?;
     params.extend([("mine","true"),("order","alphabetical")]);
@@ -553,10 +559,30 @@ pub async fn subscriptions(State(app): State<Shared>, headers: HeaderMap, Query(
     let grant = api::auth(&app,&headers).await?;
     let favorites = profile_ids(&app,grant.profile,FAVORITES_KEY).await?;
     let hidden=profile_ids(&app,grant.profile,HIDDEN_KEY).await?;
-    Ok(page(&value, |row| {
+    let mut ids:Vec<_>=value["items"].as_array().into_iter().flatten()
+        .filter_map(|row|row["snippet"]["resourceId"]["channelId"].as_str().filter(|id|valid_channel(id))).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    // One cached statistics request per subscription page, not one per channel.
+    // A statistics failure must not prevent browsing the subscriptions themselves.
+    let mut counts=HashMap::new();
+    for chunk in ids.chunks(50){
+        let joined=chunk.join(",");
+        if let Ok(stats)=data(&app,&headers,"channels",&[("part","statistics"),("id",&joined)]).await{
+            for row in stats["items"].as_array().into_iter().flatten(){
+                if let (Some(id),Some(count))=(row["id"].as_str().filter(|id|valid_channel(id)),public_video_count(row)){
+                    counts.insert(id.to_owned(),count);
+                }
+            }
+        }
+    }
+    let mut response=page(&value, |row| {
         let s = &row["snippet"]; let id = s["resourceId"]["channelId"].as_str().filter(|s| valid_channel(s))?;
-        Some(json!({"id":id,"title":text(s,"title"),"artwork":thumbnail(s),"favorite":favorites.contains(id),"watch_next_hidden":hidden.contains(id)}))
-    }))
+        Some(json!({"id":id,"title":text(s,"title"),"artwork":thumbnail(s),"favorite":favorites.contains(id),
+            "watch_next_hidden":hidden.contains(id),"video_count":counts.get(id)}))
+    });
+    response.0["total"]=json!(value["pageInfo"]["totalResults"].as_u64());
+    Ok(response)
 }
 #[derive(Deserialize)]
 pub struct LibraryQuery { view:String, page:Option<String> }
@@ -834,6 +860,13 @@ mod tests {
         assert_eq!(library_ids(&ids,&times,true),vec![recent.clone(),old.clone()]);
         assert_eq!(library_ids(&ids,&HashMap::new(),false),vec![channel,old,recent]);
         assert!(video_row(&json!({"id":"abcdefghijk","snippet":{"title":"Saved video"}})).is_some());
+    }
+    #[test]
+    fn channel_video_counts_distinguish_zero_and_missing(){
+        assert_eq!(public_video_count(&json!({"statistics":{"videoCount":"12345"}})),Some(12345));
+        assert_eq!(public_video_count(&json!({"statistics":{"videoCount":"0"}})),Some(0));
+        assert_eq!(public_video_count(&json!({"statistics":{}})),None);
+        assert_eq!(public_video_count(&json!({"statistics":{"videoCount":"unknown"}})),None);
     }
     #[test]
     fn profile_flags_and_upload_dates() {
