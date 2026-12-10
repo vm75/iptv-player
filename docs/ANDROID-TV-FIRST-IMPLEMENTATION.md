@@ -263,7 +263,7 @@ Implement the following subphases in order, using the shared React UI and platfo
 
 #### A5.2a — Parental controls, Watch Next and unified favorites
 
-- Store one global hashed 4-digit parental PIN. Setup uses the connection password; existing PIN authorizes changes; the original provisioned token authorizes recovery. Unlock only the active profile and app session; relock on restart, logout, profile switch or PIN reset, with no inactivity timeout.
+- Store one global hashed 4-digit parental PIN. Setup uses the connection password; existing PIN authorizes changes; explicit entry of the original provisioned token authorizes recovery. Unlock only the active profile and app session; relock on restart, logout, profile switch or PIN reset, with no inactivity timeout.
 - Detect and allow manual overrides of adult live-channel categories and individual channels. Enforce locked visibility, playback and saved recording access on the server.
 - Persist a profile-level Watch Next opt-out for each series or YouTube subscription, independent of watch flags. Restore from details. Marking the latest episode/upload watched is separate and allows later content to reappear.
 - Replace production collections and portal favorite indicators with profile-owned favorites; portal synchronization reconciles the union and retries failures. Migrate existing collections without reimporting removed favorites.
