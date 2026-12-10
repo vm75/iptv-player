@@ -172,6 +172,12 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .actions { display: flex; flex-wrap: wrap; gap: 11px; margin-top: 16px; }
 .actions .button { min-width: 150px; }
 .actions .button:first-child { min-width: 173px; }
+.detail-actions .icon-button { width: 46px; min-width: 46px; height: 46px; padding: 0; }
+.detail-actions .icon-button:first-child { min-width: 46px; }
+.detail-actions .favorite { color: inherit; }
+.detail-actions .favorite.is-favorite { color: var(--accent); }
+.detail-icon-action { position: relative; }
+.detail-icon-action:focus-visible::after, .detail-icon-action:hover::after { content: attr(aria-label); position: absolute; z-index: 8; left: 50%; bottom: calc(100% + 7px); transform: translateX(-50%); width: max-content; max-width: min(250px, 75vw); padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); font-size: 12px; font-weight: 500; line-height: 1.3; text-align: center; white-space: normal; pointer-events: none; }
 .actions .button:nth-child(3) svg, .episode svg, .episode-list header svg { color: var(--accent); }
 .title-details { max-width: 730px; margin-top: 24px; border-top: 1px solid var(--line); padding-top: 20px; }
 .title-details h3 { font-size: 17px; }
@@ -183,6 +189,9 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .episode-layout { display: grid; grid-template-columns: 310px minmax(0, 1fr); gap: 16px; margin-top: 13px; }
 .episode-layout .panel { padding: 8px; min-height: 310px; }
 .season-list h4, .episode-list h4 { padding: 5px 6px 14px; }
+.season-list > header { display: flex; justify-content: space-between; align-items: start; }
+.season-list > header .icon-button, .season-actions .icon-button, .episode > .icon-button { width: 42px; min-width: 42px; min-height: 42px; }
+.season-list > header h4 { padding-bottom: 8px; }
 .season-list button { width: 100%; min-height: 58px; border-color: transparent; }
 .season-list button span { margin-left: 18px; }
 .episode-list header { flex-wrap: wrap; gap: 8px; min-height: 45px; display: flex; justify-content: space-between; align-items: start; }
@@ -194,6 +203,8 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .episode > .button:not(.selected) { background: var(--bg); min-height: 28px; font-size: 13px; }
 .episode > .button { white-space: nowrap; }
 .episode > .button svg { margin-left: 0; }
+.episode > .icon-button { flex: none; background: var(--bg); }
+.live-channel-actions .icon-button { width: 46px; min-width: 46px; min-height: 46px; }
 .details-extra { margin-top: 18px; padding: 20px; }
 
 .list-page { max-width: 1050px; }
@@ -303,7 +314,9 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .download-row:last-child { border-bottom: 0; }
 .download-row small { display: block; margin-top: 5px; }
 .download-row .meter { margin: 8px 0; }
-.download-row > .button { border: 0; justify-self: end; min-width: 120px; }
+.download-actions { display: flex; justify-content: flex-end; align-items: center; gap: 4px; }
+.download-actions > .button { border: 0; }
+.download-actions > .button:first-child { min-width: 120px; }
 .download-icon { background: var(--bg); color: var(--accent); border-radius: 6px; padding: 14px; display: grid; place-items: center; }
 .download-icon svg { width: 24px; height: 24px; }
 
@@ -396,6 +409,14 @@ dialog::backdrop { background: #080a10a8; }
 .dialog-box { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 22px 0 16px; }
 .dialog-box p, .dialog-box small { margin-top: 10px; display: block; }
 .dialog-box input, .checkbox-list input { accent-color: var(--selected); width: 20px; height: 20px; margin: 0 8px 0 0; vertical-align: middle; }
+.media-action-dialog { width: min(560px, calc(100vw - 28px)); overflow-x: hidden; }
+.media-action-dialog .dialog-inner { display: grid; gap: 10px; min-width: 0; padding: clamp(16px, 3vw, 24px); }
+.media-action-dialog .dialog-inner > header { margin: 0; align-items: flex-start; }
+.media-action-dialog h2 { min-width: 0; font-size: 24px; line-height: 1.3; overflow-wrap: anywhere; }
+.media-action-dialog p { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
+.media-action-subtitle { color: var(--muted); font-size: 14px; }
+.media-action-dialog footer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--line); }
+.media-action-dialog footer .button, .media-action-dialog footer .selected { width: 100%; min-width: 0; min-height: 48px; padding: 10px 14px; white-space: normal; justify-content: flex-start; text-align: start; overflow-wrap: anywhere; }
 .download-dialog .dialog-inner { min-height: 364px; }
 .download-dialog .dialog-box { min-height: 88px; }
 .download-dialog footer { margin-top: 34px; }
@@ -463,7 +484,7 @@ dialog::backdrop { background: #080a10a8; }
   .catch-layout, .pair-layout { grid-template-columns: minmax(0, 1fr); }
   .catch-layout > .panel { min-height: auto; }
   .download-row { grid-template-columns: 38px 1fr minmax(100px, 30%) auto; gap: 7px; }
-  .download-row > .button { min-width: auto; }
+  .download-actions > .button:first-child { min-width: auto; }
   .detail-hero { grid-template-columns: 145px 1fr; gap: 17px; }
   .detail-hero .artwork { height: 218px; }
   .player.youtube-player.with-queue .player-content { grid-template-columns: minmax(0, 1fr) 270px; }

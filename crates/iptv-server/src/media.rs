@@ -31,17 +31,18 @@ pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
     let (account, kind, id) = (portal.key.clone(), row.item.kind.clone(), row.item.id.clone());
     let cached = app.store.run(move |db| db.fresh_metadata(&account, &kind, &id))
         .await.map_err(|_| Error::internal())?;
+    let artwork_base = portal.artwork_base();
     if let Some(raw) = cached {
         if let Ok(data) = serde_json::from_str::<Value>(&raw) {
-            let artwork = api::entry_artwork(&raw, portal.artwork_base())
-                .or_else(|| api::entry_artwork(&row.item.raw, portal.artwork_base()));
+            let artwork = api::entry_artwork(&raw, &artwork_base)
+                .or_else(|| api::entry_artwork(&row.item.raw, &artwork_base));
             return Ok(Json(json!({"details": iptv_core::format_details(&data), "artwork": artwork})));
         }
     }
     tokio::spawn(async move {
         let kind = row.item.kind.clone();
         let id = row.item.id.clone();
-        let catalog_artwork = api::entry_artwork(&row.item.raw, portal.artwork_base());
+        let catalog_artwork = api::entry_artwork(&row.item.raw, &artwork_base);
         let mut connection = portal.try_lock().ok_or_else(Error::busy)?;
         // Existing worker can serve cached metadata even after connection failure.
         let _ = portal.connect(&mut connection, grant.profile).await;
@@ -52,7 +53,7 @@ pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
         let account = portal.key.clone();
         let cached = app.store.run(move |db| db.cached_metadata(&account, &kind, &id))
             .await.map_err(|_| Error::internal())?;
-        let artwork = cached.and_then(|raw| api::entry_artwork(&raw, portal.artwork_base())).or(catalog_artwork);
+        let artwork = cached.and_then(|raw| api::entry_artwork(&raw, &artwork_base)).or(catalog_artwork);
         Ok(Json(json!({"details":text, "artwork":artwork})))
     }).await.map_err(|_| Error::internal())?
 }
@@ -171,7 +172,8 @@ pub async fn search(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
     let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db|db.search(grant.profile, &q.q, limit, q.offset)))
         .await.map_err(|_| Error::internal())?;
     let portal = app.portal(&grant);
-    Ok(Json(json!({"items":rows.into_iter().map(|row| api::entry(&app, row, portal.artwork_base())).collect::<Vec<_>>(),"limit":limit})))
+    let artwork_base = portal.artwork_base();
+    Ok(Json(json!({"items":rows.into_iter().map(|row| api::entry(&app, row, &artwork_base)).collect::<Vec<_>>(),"limit":limit})))
 }
 
 #[derive(Deserialize)]
@@ -191,10 +193,20 @@ pub async fn favorites(State(app): State<Shared>, headers: HeaderMap, Query(q): 
     iptv_core::diagnostics::log(format_args!("favorites read kind={} limit={limit} offset={}", q.kind.as_deref().unwrap_or("all"),q.offset));
     let sort = api::browse_sort(q.sort.as_deref(),q.kind.as_deref())?;
     let locked=grant.adult_session.is_none();
-    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db|db.server_favorite_entries_sorted(grant.profile, q.kind.as_deref(), false, limit, q.offset, sort)))
-        .await.map_err(|_| Error::internal())?;
+    let account = portal.key.clone();
+    let (rows, progresses, season_counts) = app.reads.run(move |db| {
+        let rows = db.with_parental_lock(locked,|db|db.server_favorite_entries_sorted(grant.profile, q.kind.as_deref(), false, limit, q.offset, sort))?;
+        let progresses = db.resume_progresses(grant.profile, q.kind.as_deref())?;
+        let season_counts = db.cached_season_counts(&account)?;
+        Ok::<_, rusqlite::Error>((rows, progresses, season_counts))
+    }).await.map_err(|_| Error::internal())?;
     iptv_core::diagnostics::log(format_args!("favorites result rows={}",rows.len()));
-    Ok(Json(json!(rows.into_iter().map(|r| api::entry(&app, r, portal.artwork_base())).collect::<Vec<_>>())))
+    let artwork_base = portal.artwork_base();
+    Ok(Json(json!(rows.into_iter().map(|r| {
+        let progress = progresses.get(&(r.item.kind.clone(), r.item.id.clone())).copied();
+        let seasons = if r.item.kind == "series" { season_counts.get(&series_id(&r)).copied() } else { None };
+        api::entry_with_extras(&app, r, &artwork_base, progress, seasons)
+    }).collect::<Vec<_>>())))
 }
 
 #[derive(Deserialize)]
@@ -225,7 +237,8 @@ pub async fn portal_favorites(State(app): State<Shared>, headers: HeaderMap) -> 
     let rows=app.reads.run(move |db| db.with_parental_lock(locked,|db|db.server_favorite_entries(grant.profile,None,true,200,0)))
         .await.map_err(|_|Error::internal())?;
     let portal = app.portal(&grant);
-    Ok(Json(json!(rows.into_iter().map(|r| api::entry(&app, r, portal.artwork_base())).collect::<Vec<_>>())))
+    let artwork_base = portal.artwork_base();
+    Ok(Json(json!(rows.into_iter().map(|r| api::entry(&app, r, &artwork_base)).collect::<Vec<_>>())))
 }
 
 #[derive(Deserialize)]

@@ -155,6 +155,12 @@ impl PortalSettings {
         }
     }
 
+    /// Persist settings directly as owner-only JSON without consulting the desktop keyring.
+    pub fn save_plain(&self, path: &Path) -> Result<(), String> {
+        let data = serde_json::to_vec(self).map_err(|error| error.to_string())?;
+        write_private_file(path, &data).map_err(|error| error.to_string())
+    }
+
     /// Save settings using the desktop keyring when available. Existing keyring
     /// references are never replaced by plaintext when keyring writes fail.
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -223,7 +229,7 @@ impl PortalSettings {
     }
 }
 
-fn write_private_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub fn write_private_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
     let temporary = parent.join(format!(".portal-{}.tmp", new_uuid()?));

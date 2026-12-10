@@ -1,39 +1,52 @@
 import { useState } from 'react';
-import { Heart, Smartphone } from 'lucide-react';
+import { Grid2X2, Heart, List, ListVideo, RefreshCw, Smartphone } from 'lucide-react';
+import { BrowseOrderControls, type BrowseSort } from './browse-order';
 import { subscriptions, videos } from './catalog';
-import { useCards } from './library';
+import { MediaActionRow, useCards } from './library';
 import { matches, useSession } from './session';
-import { browsePageSize, Button, Empty, Filter, Heading, BrowseLoadMarker } from './ui';
+import { browsePageSize, Button, Empty, Filter, Heading, BrowseLoadMarker, Row, IconButton } from './ui';
 
 export function YouTube() {
   const { route, go, state, profile, setModal } = useSession();
   const card = useCards();
   const channel = route[1] ?? '';
+  const favorites = videos.filter(item => profile.favorites.includes(item.id) || profile.channelFavorites.includes(item.category));
   const [text, setText] = useState('');
-  const [favoritesOnly, setFavoritesOnly] = useState(false);
-  const [oldest, setOldest] = useState(false);
+  const [sort, setSort] = useState<BrowseSort>('name');
+  const [pinFavorites, setPinFavorites] = useState(true);
+  const [list, setList] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [pageSize, setPageSize] = useState(browsePageSize);
-  const filtered = videos.filter(item => matches(item.title, text) &&
-    (!channel || item.category === channel) &&
-    (!favoritesOnly || profile.favorites.includes(item.id) || profile.channelFavorites.includes(item.category)));
-  if (oldest) filtered.reverse();
+  const filtered = videos.filter(item => matches(item.title, text) && (!channel || (channel === 'Favorites'
+    ? profile.favorites.includes(item.id) || profile.channelFavorites.includes(item.category)
+    : item.category === channel)))
+    .sort((a, b) => {
+      if (pinFavorites) {
+        const pinned = Number(profile.favorites.includes(b.id)) - Number(profile.favorites.includes(a.id));
+        if (pinned) return pinned;
+      }
+      return sort === 'updated' ? videos.indexOf(a) - videos.indexOf(b) : a.title.localeCompare(b.title) * (sort === 'name_desc' ? -1 : 1);
+    });
   return <><Heading title="YouTube" browseToolbar="results">{state.google && <>
     <Filter label="Search videos..." value={text} change={value => { setText(value); setPageSize(browsePageSize); }} />
     <div className="browse-actions" role="group" aria-label="Video controls">
-      <Button primary={favoritesOnly} aria-pressed={favoritesOnly} onClick={() => { setFavoritesOnly(!favoritesOnly); setPageSize(browsePageSize); }}><Heart />Favorites</Button>
-      <select aria-label="Sort videos" value={oldest ? 'old' : 'new'} onChange={event => { setOldest(event.target.value === 'old'); setPageSize(browsePageSize); }}>
-        <option value="new">Newest first</option><option value="old">Oldest first</option>
-      </select>
+      <IconButton label={refreshing ? 'Refreshing…' : 'Refresh'} aria-busy={refreshing} onClick={() => { setRefreshing(true); window.setTimeout(() => setRefreshing(false), 650); }}><RefreshCw /></IconButton>
+      <IconButton label="List view" aria-pressed={list} onClick={() => setList(true)}><List /></IconButton>
+      <IconButton label="Grid view" aria-pressed={!list} onClick={() => setList(false)}><Grid2X2 /></IconButton>
+      <BrowseOrderControls kind="movie" sort={sort} pinFavorites={pinFavorites} favoritesOnly={false}
+        changeSort={value => { setSort(value); setPageSize(browsePageSize); }}
+        changePin={value => { setPinFavorites(value); setPageSize(browsePageSize); }} />
     </div>
   </>}</Heading>
     {!state.google ? <section className="panel connection-empty"><h2>Connect YouTube</h2><p>Sign in with one Google account to load your subscriptions.</p><Button primary onClick={() => setModal({ type: 'google' })}>Connect Google</Button></section> :
       <div className="browse-layout">
         <aside className="panel categories subscriptions" data-browse-pane="subscriptions"><header><h3>Subscriptions (42)</h3></header>
-        {['', ...subscriptions].map(name => <Button key={name} primary={channel === name} aria-pressed={channel === name} onClick={() => { setPageSize(browsePageSize); go(name ? `youtube/${name}` : 'youtube'); }}>
-            <strong>{name || 'All subscriptions'}</strong><small>{name ? ({ Veritasium: 3, 'Technology Connections': 2, 'Linus Tech Tips': 5, 'Marques Brownlee': 1, '3Blue1Brown': 1, 'Smarter Every Day': 2, Computerphile: 4, 'Tom Scott': 0 } as Record<string, number>)[name] : 42}</small>
+        {['', 'Favorites', ...subscriptions].map(name => <Button key={name} primary={channel === name} aria-pressed={channel === name} onClick={() => { setPageSize(browsePageSize); go(name ? `youtube/${name}` : 'youtube'); }}>
+            {name === '' ? <ListVideo size={16} /> : name === 'Favorites' ? <Heart size={16} /> : null}<strong>{name || 'All subscriptions'}</strong><small>{name === 'Favorites' ? favorites.length : name ? ({ Veritasium: 3, 'Technology Connections': 2, 'Linus Tech Tips': 5, 'Marques Brownlee': 1, '3Blue1Brown': 1, 'Smarter Every Day': 2, Computerphile: 4, 'Tom Scott': 0 } as Record<string, number>)[name] : 42}</small>
         </Button>)}</aside>
         <section className="youtube-feed" data-browse-pane="results" aria-label="YouTube videos">
-        {filtered.length ? <div className="poster-grid video-grid">{filtered.slice(0, pageSize).map(item => card(item, { favorite: true, caption: `${item.category} · ${item.meta}` }))}</div> : <Empty />}
+        {filtered.length ? list ? filtered.slice(0, pageSize).map(item => <MediaActionRow key={item.id} item={item} detail={`${item.category} · ${item.meta}`} open={() => go(`youtube-player/${item.id}`)} subtitle={`YouTube · ${item.category}`} />)
+          : <div className="poster-grid video-grid">{filtered.slice(0, pageSize).map(item => card(item, { favorite: true, caption: `${item.category} · ${item.meta}` }))}</div> : <Empty />}
         <BrowseLoadMarker shown={pageSize} total={filtered.length} loadMore={() => setPageSize(current => current + browsePageSize)} />
         </section>
       </div>}

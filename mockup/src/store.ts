@@ -4,6 +4,7 @@ import { excludedDefaults, type Section } from './catalog';
 export interface Profile {
   name: string;
   favorites: string[];
+  watchNext?: string[];
   progress: Record<string, number>;
   history: string[];
   recentChannels?: string[];

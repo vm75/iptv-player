@@ -1,9 +1,7 @@
-use iptv_core::portal_settings::PortalSettings;
-use iptv_providers::stalker::Config as PortalConfig;
 use serde::Deserialize;
 use std::{fs::File, io::Read, net::SocketAddr, path::{Path, PathBuf}};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub listen: SocketAddr,
@@ -13,7 +11,7 @@ pub struct Config {
     pub clients: Vec<Client>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Account {
     pub id: String,
@@ -23,7 +21,7 @@ pub struct Account {
     pub browser_media_origins: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Client {
     pub id: String,
@@ -65,15 +63,6 @@ impl Config {
             account.settings = base.join(&account.settings);
         }
         Ok(config)
-    }
-}
-
-impl Account {
-    pub fn portal(&self) -> Result<PortalConfig, String> {
-        // Use the existing settings format and conversion; never invoke the
-        // desktop keyring or expose a stored credential to an API client.
-        let settings: PortalSettings = private_json(&self.settings)?;
-        settings.config().map_err(|_| "Invalid portal configuration".into())
     }
 }
 

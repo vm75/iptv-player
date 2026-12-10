@@ -6,6 +6,29 @@ export function Button({ primary, ...props }: ButtonHTMLAttributes<HTMLButtonEle
   return <button type="button" {...props} className={`button ${primary ? 'selected' : ''} ${props.className ?? ''}`} />;
 }
 
+export function HoldButton({ children, onHold, onClick, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & {
+  onHold: () => void; ref?: Ref<HTMLButtonElement>;
+}) {
+  const timer = useRef<number | undefined>(undefined);
+  const held = useRef(false);
+  const begin = () => {
+    window.clearTimeout(timer.current);
+    held.current = false;
+    timer.current = window.setTimeout(() => { timer.current = undefined; held.current = true; onHold(); }, 550);
+  };
+  const end = () => { window.clearTimeout(timer.current); timer.current = undefined; };
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  return <Button {...props} onClick={event => {
+    if (held.current) { held.current = false; event.preventDefault(); return; }
+    onClick?.(event);
+  }} onPointerDown={event => { props.onPointerDown?.(event); if (event.button === 0) begin(); }}
+    onPointerUp={event => { props.onPointerUp?.(event); end(); }} onPointerCancel={event => { props.onPointerCancel?.(event); end(); }}
+    onPointerLeave={event => { props.onPointerLeave?.(event); end(); }} onContextMenu={event => {
+      event.preventDefault(); props.onContextMenu?.(event); held.current = true; onHold();
+    }} onKeyDown={event => { props.onKeyDown?.(event); if (event.key === 'Enter' && !event.repeat) begin(); }}
+    onKeyUp={event => { props.onKeyUp?.(event); if (event.key === 'Enter') end(); }}>{children}</Button>;
+}
+
 export function IconButton({ label, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; ref?: Ref<HTMLButtonElement> }) {
   return <Button {...props} className={`icon-button ${props.className ?? ''}`} aria-label={label} title={label}>{children}</Button>;
 }
@@ -107,9 +130,9 @@ export function Shelf({ title, children }: { title: string; children: ReactNode 
   </div></div><div className="rail" ref={rail}>{children}</div></section>;
 }
 
-export function Row({ title, detail, open, trailing, leading }: { title: string; detail?: string; open?: () => void; trailing?: ReactNode; leading?: ReactNode }) {
+export function Row({ title, detail, open, onHold, trailing, leading }: { title: string; detail?: string; open?: () => void; onHold?: () => void; trailing?: ReactNode; leading?: ReactNode }) {
   const content = <>{leading && <span className="row-leading">{leading}</span>}<span><strong>{title}</strong>{detail && <small>{detail}</small>}</span></>;
-  return <div className="row">{open ? <button className="row-main" onClick={open}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
+  return <div className="row">{open ? onHold ? <HoldButton className="row-main" onHold={onHold} onClick={open}>{content}</HoldButton> : <button className="row-main" onClick={open}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
 }
 
 export function Dialog({ title, children, close, className = '' }: { title: string; children: ReactNode; close: () => void; className?: string }) {
@@ -126,6 +149,21 @@ export function Dialog({ title, children, close, className = '' }: { title: stri
   return <dialog ref={dialog} className={className} aria-label={title} onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === dialog.current) close(); }}>
     <div className="dialog-inner"><header><h2>{title}</h2><IconButton label="Close" onClick={close}><X /></IconButton></header>{children}</div>
   </dialog>;
+}
+
+export type DialogAction = { label: string; run: () => void; disabled?: boolean; primary?: boolean };
+
+export function ActionDialog({ title, subtitle, actions, close }: {
+  title: string; subtitle: string; actions: DialogAction[]; close: () => void;
+}) {
+  const initialFocus = useRef<HTMLButtonElement>(null);
+  const preferred = actions.findIndex(action => action.primary && !action.disabled);
+  const first = preferred >= 0 ? preferred : actions.findIndex(action => !action.disabled);
+  return <Dialog className="media-action-dialog" title={title} close={close}>
+    <p className="media-action-subtitle">{subtitle}</p>
+    <footer>{actions.map((action, index) => <Button key={index} ref={index === first ? initialFocus : undefined}
+      primary={action.primary} disabled={action.disabled} onClick={action.run}>{action.label}</Button>)}</footer>
+  </Dialog>;
 }
 
 export const browsePageSize = 8;

@@ -30,6 +30,12 @@ test('serves the real application, authenticates events and keeps the grant on t
   await expect(page.getByText('Server connected')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
   await expect(page.locator('.sidebar-brand strong')).toHaveText('Media Hub');
+  await expect.poll(() => page.locator('.sidebar-brand .brand-logo').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+  const iconUrl = await page.locator('link[rel="icon"]').getAttribute('href');
+  expect(iconUrl).toMatch(/^\.?\/assets\/logo-.*\.png$/);
+  const iconResponse = await request.get(new URL(iconUrl!, page.url()).pathname);
+  expect(iconResponse.status()).toBe(200);
+  expect(iconResponse.headers()['content-type']).toBe('image/png');
   expect(await page.evaluate(secret => JSON.stringify(localStorage).includes(secret), token)).toBe(false);
   const closeCode = await page.evaluate(async () => {
     const socket = new WebSocket('ws://' + location.host + '/api/v1/browser/events');
@@ -73,7 +79,7 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
   await expect(movie).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Movie', exact: true }).first()).toBeVisible();
-  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  await page.getByRole('button', { name: 'Play movie', exact: true }).click();
   const video = page.locator('video');
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0);
   const stream = new URL(await video.evaluate(element => element.currentSrc));
@@ -91,9 +97,9 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
   expect((await released).ok()).toBe(true);
   expect((await request.get(stream.pathname)).status()).toBe(404);
 
-  await page.getByRole('link', { name: 'TV Series' }).click();
+  await page.getByRole('link', { name: 'TV Shows' }).click();
   await page.getByRole('button', { name: 'Series', exact: true }).click();
-  await page.getByRole('button', { name: /Episode 7/ }).click();
+  await page.getByRole('button', { name: 'Episode 7', exact: true }).click();
   // A positive stored position makes the episode eligible for Continue Watching.
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(1.2);
   const episodeReleased = page.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(response.url()));
@@ -168,10 +174,19 @@ test('live preview expands and returns to the focused row with the same lease', 
   expect((await conflict.json()).error.code).toBe('playback_active');
   const stream = await video.evaluate(element => element.currentSrc);
   const previewControls = page.locator('.live-title');
-  await expect(previewControls.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Exit fullscreen' })).toHaveCount(0);
-  const unmute = previewControls.getByRole('button', { name: 'Unmute', exact: true });
-  const mute = previewControls.getByRole('button', { name: 'Mute', exact: true });
+  await expect(previewControls.getByRole('button', { name: 'Play channel', exact: true })).toBeVisible();
+  for (const name of ['Pause', 'Play preview', 'Mute', 'Unmute']) {
+    await expect(previewControls.getByRole('button', { name, exact: true })).toHaveCount(0);
+  }
+  await expect(page.getByRole('button', { name: 'Pause live TV' })).toHaveCount(0);
+  await channel.click();
+  await expect(previewControls.getByRole('button', { name: 'Play channel', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Pause live TV' })).toHaveCount(0);
+  await previewControls.getByRole('button', { name: 'Play channel', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Pause live TV' })).toBeVisible();
+  const overlay = page.locator('.player-overlay');
+  const unmute = overlay.getByRole('button', { name: 'Unmute', exact: true });
+  const mute = overlay.getByRole('button', { name: 'Mute', exact: true });
   if (await video.evaluate(element => element.muted)) {
     await unmute.click();
   }
@@ -181,11 +196,9 @@ test('live preview expands and returns to the focused row with the same lease', 
   await unmute.click();
   await expect.poll(() => video.evaluate(element => element.muted)).toBe(false);
   expect(await video.evaluate(element => element.currentSrc)).toBe(stream);
-  await channel.click();
-  await expect(page.getByRole('button', { name: 'Exit fullscreen' })).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(channel).toBeFocused();
-  await expect(page.getByRole('button', { name: 'Exit fullscreen' })).toHaveCount(0);
+  await expect(previewControls.getByRole('button', { name: 'Play channel', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Pause live TV' })).toHaveCount(0);
   expect(await video.evaluate(element => element.currentSrc)).toBe(stream);
   const released = page.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(response.url()));
   await page.getByRole('link', { name: 'Home' }).click();
@@ -220,7 +233,7 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   await expect(page.locator('.subscriptions')).toBeVisible();
   await expect(page.locator('.subscriptions input')).toHaveCount(0);
   await expect(page.locator('.subscriptions')).toHaveClass(/categories/);
-  await expect(page.getByRole('searchbox',{name:'Search YouTube',exact:true})).toBeVisible();
+  await expect(page.getByRole('searchbox',{name:'Search videos',exact:true})).toBeVisible();
   for(const width of [390,900,1440]){
     await page.setViewportSize({width,height:900});
     await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width);
@@ -259,7 +272,7 @@ test('Watch Next YouTube context menu fits desktop and narrow browser screens', 
     await route.fulfill({json:data});
   });
   await signIn(page);
-  const card=page.getByRole('region',{name:'Watch Next'}).getByRole('button',{name:/Browser YouTube upload/});
+  const card=page.getByRole('region',{name:'Watch Next'}).locator('.card-link', { hasText: 'Browser YouTube upload' });
   await expect(card).toBeVisible();
   await card.click({button:'right'});
   const dialog=page.getByRole('dialog',{name:video.title});
@@ -296,6 +309,7 @@ test('sets password from token-connected settings and signs in with the new pass
   await dialog.getByLabel('Confirm password', { exact: true }).fill(password);
   await dialog.getByRole('button', { name: 'Save password', exact: true }).click();
   await expect(page.getByText('Password saved. Existing password sessions have been signed out.')).toBeVisible();
+  await page.locator('.profile-control > button').click();
   await page.getByRole('button', { name: 'Choose connection', exact: true }).click();
   await page.getByLabel('Use legacy client token').uncheck();
   await page.getByLabel('Connection label').fill('Password grant');
@@ -316,9 +330,43 @@ test('sets password from token-connected settings and signs in with the new pass
   await page.reload();
   await expect(page.getByText('Server connected')).toBeVisible();
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await expect(page.getByRole('button', { name: '+ Add Portal', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Reset password', exact: true })).toHaveCount(0);
   expect((await request.put('/api/v1/password', { headers: { Authorization: 'Bearer ' + session }, data: { password: 'unauthorized-reset' } })).status()).toBe(403);
+  expect((await request.post('/api/v1/portals', { headers: { Authorization: 'Bearer ' + session }, data: { label: 'Bad', url: 'https://bad.example', mac: '02:00:00:00:00:33' } })).status()).toBe(403);
   expect((await request.put('/api/v1/password', { headers: { Authorization: 'Bearer ' + originalToken }, data: { password: 'replacement-fixture-password' } })).status()).toBe(200);
   expect((await request.get('/api/v1/portals', { headers: { Authorization: 'Bearer ' + session } })).status()).toBe(401);
   expect((await request.get('/api/v1/portals', { headers: { Authorization: 'Bearer ' + originalToken } })).status()).toBe(200);
+});
+
+test('adds, edits and deletes server-backed portals without exposing secrets to the browser', async ({ page }) => {
+  await signIn(page, token);
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await expect(page.locator('.portal-list .panel.portal')).toHaveCount(1);
+  await page.getByRole('button', { name: '+ Add Portal', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add portal', exact: true });
+  await dialog.getByLabel('Name', { exact: true }).fill('Second portal');
+  await dialog.getByLabel('Portal URL', { exact: true }).fill('https://second.example/stalker_portal');
+  await dialog.getByLabel('MAC address', { exact: true }).fill('02:00:00:00:00:44');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const card = page.locator('.portal-list .panel.portal').filter({ hasText: 'Second portal' });
+  await expect(card).toBeVisible();
+  await card.getByRole('button', { name: 'Edit Second portal', exact: true }).click();
+  const editDialog = page.getByRole('dialog', { name: 'Edit portal', exact: true });
+  await editDialog.getByLabel('Name', { exact: true }).fill('Second portal edited');
+  await editDialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(editDialog).toHaveCount(0);
+  await page.reload();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  const editedCard = page.locator('.portal-list .panel.portal').filter({ hasText: 'Second portal edited' });
+  await expect(editedCard).toBeVisible();
+  await editedCard.getByRole('button', { name: 'Edit Second portal edited', exact: true }).click();
+  const settingsDialog = page.getByRole('dialog', { name: 'Edit portal', exact: true });
+  await settingsDialog.getByRole('button', { name: 'Delete portal', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Delete portal?', exact: true })).toBeVisible();
+  const deletionResponse = page.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/portals\//.test(response.url()));
+  await page.getByRole('dialog', { name: 'Delete portal?', exact: true }).getByRole('button', { name: 'Delete portal', exact: true }).click();
+  await expect(deletionResponse).resolves.toBeTruthy();
+  await expect(page.locator('.portal-list .panel.portal')).toHaveCount(1);
 });

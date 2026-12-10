@@ -1,6 +1,6 @@
 use crate::{config::{self, Config}, portals::Portal};
 use iptv_core::Store;
-use iptv_library::{portal_account_key, Library};
+use iptv_library::Library;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{collections::{HashMap, HashSet}, sync::{Arc, atomic::{AtomicU64, Ordering}}};
@@ -99,17 +99,15 @@ impl App {
                 account.label.len() > 128 || accounts.contains_key(&account.id) {
                 return Err("Invalid or duplicate account".into());
             }
-            let portal = account.portal()?;
-            let endpoint = portal.portal_endpoint().map_err(|_| "Invalid portal endpoint")?;
-            let key = portal_account_key(endpoint.as_str(), &portal.mac);
-            // Reject duplicate credentials/identity rather than create competing sessions.
-            if !keys.insert(key.clone()) {
-                return Err("Duplicate portal identity".into());
+            let (account_key, active_id, managed_file, entries) = crate::portals::load_account_entries(
+                account.id.clone(), account.label, &account.settings, &account.browser_media_origins,
+            )?;
+            for entry in &entries {
+                if !keys.insert(entry.identity.clone()) {
+                    return Err("Duplicate portal identity".into());
+                }
             }
-            iptv_providers::stalker::Stalker::new(portal.clone())
-                .map_err(|_| "Invalid portal device configuration")?;
-            let origins = crate::browser_media::origins(&endpoint, &account.browser_media_origins)?;
-            accounts.insert(account.id, (key, account.label, portal, origins));
+            accounts.insert(account.id, (account_key, account.settings, managed_file, account.browser_media_origins, active_id, entries));
         }
 
         let mut seen_clients = HashSet::new();
@@ -164,8 +162,8 @@ impl App {
         let reads = reads.unwrap_or_else(|| store.clone());
         let history_reads = history_reads.unwrap_or_else(|| store.clone());
         drop(readers);
-        let portals: HashMap<_,_> = accounts.into_iter().map(|(id, (key, label, config, origins))|
-            (id, Arc::new(Portal::new(key, label, config, origins, store.clone())))).collect();
+        let portals: HashMap<_,_> = accounts.into_iter().map(|(id, (key, settings_path, managed_path, allowed_origins, active_id, entries))|
+            (id.clone(), Arc::new(Portal::new(key, id, settings_path, managed_path, allowed_origins, active_id, entries, store.clone())))).collect();
         let mut transfers = HashMap::new();
         let mut transfer_root_lock = None;
         if let Some(root) = download_dir {
@@ -244,6 +242,14 @@ impl App {
 
     pub fn portal(&self, grant: &Grant) -> Arc<Portal> {
         self.portals[&grant.account].clone()
+    }
+
+    pub(crate) fn other_portal_identities(&self, account_id: &str, exclude_entry: Option<&str>) -> HashSet<String> {
+        let mut identities = HashSet::new();
+        for (id, portal) in &self.portals {
+            identities.extend(portal.identities(if id == account_id { exclude_entry } else { None }));
+        }
+        identities
     }
 
     pub async fn stop(&self) {

@@ -599,3 +599,98 @@ async fn parental_pin_is_global_but_unlock_is_profile_and_client_scoped(){
     assert_eq!(adult_request(&router,"GET",catalog,Some(A),None,body["session"].as_str(),None).await.1["items"].as_array().unwrap().len(),1);
     drop(router);
 }
+
+#[tokio::test]
+async fn portals_can_be_added_edited_switched_and_persisted_without_exposing_secrets() {
+    let fixture = Fixture::new();
+    let cfg = fixture.config("http://127.0.0.1:9");
+    let app = App::new_for_test(cfg.clone(), None).unwrap();
+    let key = app.portals["one"].key.clone();
+    let router = api::router(app.clone());
+
+    assert_eq!(request(&router, "PUT", "/api/v1/password", Some(A), Some(json!({"password":"portal-admin-password"}))).await.0, StatusCode::OK);
+    let (_, pw) = request(&router, "POST", "/api/v1/login", None, Some(json!({"client":"a","password":"portal-admin-password"}))).await;
+    let pw_token = pw["token"].as_str().unwrap();
+
+    // Password-authenticated sessions cannot inspect secrets metadata, add, or edit portals.
+    let (status, list) = request(&router, "GET", "/api/v1/portals", Some(pw_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list[0]["can_manage"], false);
+    assert_eq!(request(&router, "GET", "/api/v1/portals/one", Some(pw_token), None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(request(&router, "POST", "/api/v1/portals", Some(pw_token), Some(json!({
+        "label":"Second","url":"https://second.example/stalker_portal","mac":"02:00:00:00:00:10"
+    }))).await.0, StatusCode::FORBIDDEN);
+
+    // Cross-account isolation remains enforced.
+    assert_eq!(request(&router, "GET", "/api/v1/portals/two", Some(A), None).await.0, StatusCode::FORBIDDEN);
+
+    // Add a MAG520 portal via recovery token and validate required fields.
+    assert_eq!(request(&router, "POST", "/api/v1/portals", Some(A), Some(json!({
+        "label":"Bad MAG","url":"https://mag.example","mac":"02:00:00:00:00:22","mag520":true
+    }))).await.0, StatusCode::BAD_REQUEST);
+    let (status, created) = request(&router, "POST", "/api/v1/portals", Some(A), Some(json!({
+        "label":"Backup MAG","url":"https://mag.example","mac":"02:00:00:00:00:22","mag520":true,
+        "serial":"SERIALNUMBER1","device_id":"a".repeat(64),"device_id2":"SECRET_ID2",
+        "signature":"SECRET_SIG","prehash":"b".repeat(40),"hw_version_2":"HW2","adid":"SECRET_ADID",
+        "timezone":"UTC","user_agent":"CustomAgent/1.0"
+    }))).await;
+    assert_eq!(status, StatusCode::OK);
+    let created_id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["active"], false);
+    assert_eq!(created["connected"], false);
+
+    // Inspect never exposes raw secret strings.
+    let (status, inspected) = request(&router, "GET", &format!("/api/v1/portals/{created_id}"), Some(A), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let serialized = inspected.to_string();
+    for secret in ["SERIALNUMBER1", "SECRET_ID2", "SECRET_SIG", "SECRET_ADID"] {
+        assert!(!serialized.contains(secret));
+    }
+    assert_eq!(inspected["configured"]["serial"], true);
+    assert_eq!(inspected["configured"]["signature"], true);
+
+    // Reject duplicate identity (URL + MAC).
+    assert_eq!(request(&router, "POST", "/api/v1/portals", Some(A), Some(json!({
+        "label":"Duplicate","url":"https://mag.example","mac":"02:00:00:00:00:22"
+    }))).await.0, StatusCode::CONFLICT);
+
+    // Edit portal omitting secrets keeps stored secrets intact and updates URL/label/overrides.
+    let (status, updated) = request(&router, "PUT", &format!("/api/v1/portals/{created_id}"), Some(A), Some(json!({
+        "label":"Backup MAG Renamed","url":"https://mag2.example","mac":"02:00:00:00:00:22","mag520":true,
+        "timezone":"America/New_York"
+    }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["label"], "Backup MAG Renamed");
+    assert_eq!(updated["url"], "https://mag2.example");
+
+    // Edit primary portal URL/label and disconnect active session.
+    let (status, edited_primary) = request(&router, "PUT", "/api/v1/portals/one", Some(A), Some(json!({
+        "label":"Primary Updated","url":"http://127.0.0.1:99","mac":"02:00:00:00:00:01","mag520":false
+    }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(edited_primary["label"], "Primary Updated");
+    assert_eq!(request(&router, "DELETE", "/api/v1/portals/one/connection", Some(A), None).await.0, StatusCode::OK);
+
+    drop(router);
+    app.stop().await;
+
+    // Reload from disk and verify portals, preserved account_key (client password), and 0600 file permissions.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let managed = fixture.dir.join("one.json.managed.json");
+        assert_eq!(fs::metadata(&managed).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let reloaded = App::new_for_test(cfg, None).unwrap();
+    assert_eq!(reloaded.portals["one"].key, key);
+    let reloaded_router = api::router(reloaded.clone());
+    let (status, list) = request(&reloaded_router, "GET", "/api/v1/portals", Some(A), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let items = list.as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().any(|p| p["id"] == "one" && p["label"] == "Primary Updated" && p["url"] == "http://127.0.0.1:99"));
+    assert!(items.iter().any(|p| p["id"] == created_id && p["label"] == "Backup MAG Renamed" && p["url"] == "https://mag2.example"));
+    assert_eq!(request(&reloaded_router, "POST", "/api/v1/login", None, Some(json!({"client":"a","password":"portal-admin-password"}))).await.0, StatusCode::OK);
+    drop(reloaded_router);
+    reloaded.stop().await;
+}

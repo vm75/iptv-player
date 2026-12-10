@@ -235,8 +235,9 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         drop(resolving);
         let source = &link.playback().url;
         let playlist = source.path().to_ascii_lowercase().ends_with(".m3u8");
+        let origins = portal.browser_media_origins();
         let relay = if !browser { None }
-            else if crate::browser_media::allowed(source, &portal.browser_media_origins) || crate::browser_media::public_target(source, source) { Some(Relay::new()?) }
+            else if crate::browser_media::allowed(source, &origins) || crate::browser_media::public_target(source, source) { Some(Relay::new()?) }
             else { return Err(Error::media_origin()); };
         let profile = grant.profile;
         let (id,resume) = app.store.run(move |db| {

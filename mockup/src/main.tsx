@@ -179,7 +179,7 @@ function App() {
       const entry = { id, mediaId: item.id, detail, status: 'Queued' as const, percent: 0, size: 'Waiting' };
       return { ...current, downloads: existing ? current.downloads.map(row => row.id === id ? entry : row) : [...current.downloads, entry] };
     });
-    setNotice(`${item.title} · Open Downloads to view transfer`);
+    setNotice(`${item.title} added to Downloads`);
   }
 
   let content;

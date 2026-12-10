@@ -10,6 +10,7 @@ Android TV and browser are the production clients, sharing one UI and Rust serve
 - Show thumbnails, channel logos, movie/show information and episode details. Cache images asynchronously and use an unambiguous iptv-org logo match when the portal has no usable channel artwork.
 - Recently watched, resume movies/episodes, next unwatched episode across seasons. Record live history separately.
 - Mark movie, episode, season, series watched/unwatched; marking a series affects known episodes only. Newly discovered episodes make it no longer caught up. Support mark through episode.
+- Details actions and series resume priority follow the [Android TV behavior guide](ANDROID-TV.md#movie-and-series-details-actions) and are shared by Android TV and browser.
 - Profiles share a portal account, catalog and server favorites, but own history, resume, exclusions, preferences and named custom collections. Collections do not mutate portal favorites. Legacy clients retain their reference-specific local favorites.
 - Android TV and browser share playback UI with embedded video, fullscreen, tracks and navigation, subject to platform capabilities. Android TV uses Media3; browser uses HTML video/HLS.
 - YouTube uses device authorization and external playback. The external app handles SponsorBlock where it supports it. Separate YouTube account connections per IPTV profile and password login are planned for A5.2. Browser playback, artwork and concurrent playback investigations are scheduled for A5.7 hardening; see [known issues](KNOWN-ISSUES.md).

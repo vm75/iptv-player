@@ -98,14 +98,30 @@ export function SettingsPage() {
 export function Portals() {
   const { state, setState, setModal } = useSession();
   const [menu, setMenu] = useState(-1);
+  const [deleting, setDeleting] = useState<Portal | null>(null);
+  function removePortal(portal: Portal) {
+    const index = state.portals.indexOf(portal);
+    if (index < 0) return;
+    setState(current => {
+      const portals = current.portals.filter((_, row) => row !== index);
+      const active = current.portal === index ? (portals.length ? 0 : -1)
+        : current.portal > index ? current.portal - 1 : current.portal;
+      return { ...current, portals, portal: active };
+    });
+    setDeleting(null);
+  }
   return <div className="list-page"><ManagementHeading title="Portal Management" subtitle="Manage IPTV portals (Stalker / Ministra)."><Button primary onClick={() => setModal({ type: 'portal' })}>+ Add Portal</Button></ManagementHeading>
     <div className="portal-list">{state.portals.map((portal, index) => <div className="panel portal" key={index}>
       <div><h3>{portal.name}</h3><p className="muted">{portal.url}</p><small className={state.portal === index ? 'good' : 'muted'}>● {state.portal === index ? 'Connected' : 'Disconnected'}</small></div>
-      <div className="tools">{menu === index && <Button onClick={() => { setState(current => ({ ...current, portal: current.portal === index ? -1 : index })); setMenu(-1); }}>{state.portal === index ? 'Disconnect' : 'Connect'}</Button>}
+      <div className="tools">{menu === index && <><Button onClick={() => { setState(current => ({ ...current, portal: current.portal === index ? -1 : index })); setMenu(-1); }}>{state.portal === index ? 'Disconnect' : 'Connect'}</Button><Button onClick={() => { setMenu(-1); setDeleting(portal); }}>Delete</Button></>}
         <IconButton label={`Edit ${portal.name}`} onClick={() => setModal({ type: 'portal', index })}><Edit3 /></IconButton>
         <IconButton label={`Actions for ${portal.name}`} onClick={() => setMenu(menu === index ? -1 : index)}><MoreHorizontal /></IconButton></div>
     </div>)}</div>
     <PortalCredentials />
+    {deleting && <Dialog title="Delete portal?" close={() => setDeleting(null)}>
+      <p>Delete {deleting.name}? Its saved portal settings will be removed from this mockup.</p>
+      <footer><Button onClick={() => setDeleting(null)}>Cancel</Button><Button primary onClick={() => removePortal(deleting)}>Delete portal</Button></footer>
+    </Dialog>}
   </div>;
 }
 
@@ -252,10 +268,11 @@ export function Downloads() {
     <div className="panel download-list">{items.length ? items.map(item => <div className="download-row" key={item.id}>
       <span className="download-icon"><ArrowDown /></span><div><strong>{getMedia(item.mediaId).title}</strong><small>{item.detail}</small></div>
       <div><span className="accent">{item.status}</span><Meter value={item.percent / 100} /><small>{item.size}</small></div>
-      <Button onClick={() => {
+      <div className="download-actions"><Button onClick={() => {
         if (item.status === 'Completed') { start(getMedia(item.mediaId)); return; }
         setState(current => ({ ...current, downloads: item.status === 'Queued' ? current.downloads.filter(entry => entry.id !== item.id) : current.downloads.map(entry => entry.id === item.id ? { ...entry, status: next[item.status] ?? item.status } : entry) }));
       }}>{({ Downloading: 'Ⅱ Pause', Completed: '▶ Play', Queued: '× Cancel', Failed: '⟳ Retry', Paused: '▶ Resume' })[item.status]}</Button>
+      <IconButton label={`Delete ${getMedia(item.mediaId).title} download`} onClick={() => setState(current => ({ ...current, downloads: current.downloads.filter(entry => entry.id !== item.id) }))}><Trash2 /></IconButton></div>
     </div>) : <Empty>No downloads in this view</Empty>}</div>
   </div>;
 }
@@ -366,11 +383,13 @@ export function ModalView({ modal }: { modal: Modal }) {
   }
   if (modal.type === 'download') {
     const item = getMedia(modal.id);
-    return <Dialog title="Download season" className="download-dialog" close={close}>
-      <h3>{item.title} · Season {modal.season}</h3><p className="muted">{modal.season % 2 ? 8 : 9} episodes · Estimated 14.2 GB</p>
+    const series = modal.scope === 'series';
+    const episodeTotal = Number.parseInt(item.meta) || 1;
+    return <Dialog title={series ? 'Download series' : 'Download season'} className="download-dialog" close={close}>
+      <h3>{item.title}{series ? '' : ` · Season ${modal.season}`}</h3><p className="muted">{series ? `${episodeTotal} seasons · Estimated 142 GB` : `${modal.season! % 2 ? 8 : 9} episodes · Estimated 14.2 GB`}</p>
       <div className="dialog-box"><label><input type="checkbox" checked={skip} onChange={event => setSkip(event.target.checked)} /> Skip episodes already downloaded</label><p className="muted">Save to media server · Shared library</p></div>
       <p className="muted">Downloads continue even when this client is closed.</p>
-      {footer('Start download', () => { download(item, `${item.id}-s${modal.season}`, `Season ${modal.season} · ${modal.season % 2 ? 8 : 9} episodes${skip ? '' : ' · Redownload all'}`); close(); })}
+      {footer('Start download', () => { download(item, series ? `${item.id}-series` : `${item.id}-s${modal.season}`, series ? `Series · ${episodeTotal} seasons${skip ? '' : ' · Redownload all'}` : `Season ${modal.season} · ${modal.season! % 2 ? 8 : 9} episodes${skip ? '' : ' · Redownload all'}`); close(); })}
     </Dialog>;
   }
   if (modal.type === 'google') return <Dialog title="Connect YouTube" className="google-dialog" close={close}>

@@ -49,7 +49,7 @@ class TvActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(15, 18, 24)) }
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(10, 13, 20)) }
         setContentView(root)
         hideBars()
 

@@ -3,7 +3,7 @@ import { Circle, ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, 
 import { channels, clock, getMedia, recorded, times, type Media } from './catalog';
 import { Categories, useBrowse } from './library';
 import { useSession } from './session';
-import { Artwork, Button, Empty, Favorite, Heading, IconButton, Meter, Row } from './ui';
+import { ActionDialog, Artwork, Button, Empty, Favorite, Heading, HoldButton, IconButton, Meter, Row } from './ui';
 
 function isTvLayout() {
   return new URLSearchParams(window.location.search).get('layout') === 'tv';
@@ -170,6 +170,7 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
   const [muted, setMuted] = useState(false);
   const [captions, setCaptions] = useState(false);
   const [full, setFull] = useState(false);
+  const [actionChannel, setActionChannel] = useState<Media | null>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const restoring = useRef(false);
   const channelList = useRef<HTMLElement>(null);
@@ -198,9 +199,9 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
       <Categories section="Live TV" value={category} change={setCategory} />
       <section ref={channelList} data-browse-pane="channels" className={`panel channel-list ${list ? 'compact-channels' : ''}`}><h3>{category} {category === 'All Channels' && '(684)'}</h3>
         {available.length ? available.map(item => <div key={item.id} className={`channel-row ${channel.id === item.id ? 'selected' : ''}`}>
-          <button onFocus={() => open(item)} onClick={event => { opener.current = event.currentTarget; open(item); setPlaying(true); setFull(true); }}>
+          <HoldButton onHold={() => setActionChannel(item)} onClick={() => open(item)}>
             <small>{String(channels.indexOf(item) + 1).padStart(3, '0')}</small><b>{item.logo}</b><span>{item.title}{item.catchup && <small className="accent">⌁ Catch-up</small>}</span>
-          </button><Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />
+          </HoldButton><Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />
         </div>) : <Empty />}
         {more}
       </section>
@@ -226,9 +227,9 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
           />
         </div> : <div className="live-video"><span className="live-badge">LIVE</span></div>}
         <div className="live-title"><h2>{channel.title}</h2><div className="live-channel-actions">
-          <Button primary onClick={event => { opener.current = event.currentTarget; setPlaying(true); setFull(true); }}><Play fill="currentColor" />Play</Button>
-          {channel.catchup && <Button onClick={() => go(`catchup/${channel.id}`)}><History />Catch-up</Button>}
-          <Button onClick={() => { download(channel, `recording-${channel.id}`, 'Live TV recording'); go('downloads'); }}><Circle fill="currentColor" />Record</Button>
+          <IconButton className="detail-icon-action" label="Play channel" onClick={event => { opener.current = event.currentTarget; setPlaying(true); setFull(true); }}><Play fill="currentColor" /></IconButton>
+          {channel.catchup && <IconButton className="detail-icon-action" label="Open catch-up" onClick={() => go(`catchup/${channel.id}`)}><History /></IconButton>}
+          <IconButton className="detail-icon-action" label="Record channel" onClick={() => { download(channel, `recording-${channel.id}`, 'Live TV recording'); go('downloads'); }}><Circle fill="currentColor" /></IconButton>
         </div></div>
         <p className="muted">{channel.id === 'sky' ? 'Premier League: Man City vs Liverpool' : 'Now playing · Live programming'}</p>
         <div className="epg-progress"><span>14:00 – 16:00</span><Meter value={.68} /><span className="accent">Live</span></div>
@@ -236,6 +237,9 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
         {['Premier League Highlights', 'Football Today', 'EFL: Leicester vs Leeds', 'The Locker Room'].map((name, i) => <div className="epg-row" key={name}><span>{['16:00 – 17:00', '17:00 – 18:00', '18:00 – 20:00', '20:00 – 21:00'][i]}</span>{channel.id === 'sky' ? name : ['Afternoon update', 'Today on TV', 'Evening program', 'Late edition'][i]}</div>)}
       </section>
     </div>
+    {actionChannel && <ActionDialog title={actionChannel.title} subtitle="Live TV · Channel" close={() => setActionChannel(null)} actions={[
+      { label: profile.favorites.includes(actionChannel.id) ? 'Remove from favorites' : 'Add to favorites', primary: true, run: () => { favorite(actionChannel.id); setActionChannel(null); } },
+    ]} />}
   </div>;
 }
 

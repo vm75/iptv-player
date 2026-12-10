@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useState, useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
-import { ChevronLeft, ChevronRight, Film, Heart, Play, Search, Tv, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Clapperboard, Film, Heart, Play, Search, Tv, X } from 'lucide-react';
 import { clock, type Media } from './catalog';
 
 export function Button({ primary, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; ref?: Ref<HTMLButtonElement> }) {
@@ -7,18 +7,18 @@ export function Button({ primary, ...props }: ButtonHTMLAttributes<HTMLButtonEle
 }
 
 export function IconButton({ label, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; ref?: Ref<HTMLButtonElement> }) {
-  return <Button {...props} className={`icon-button ${props.className ?? ''}`} aria-label={label} title={label}>{children}</Button>;
+  return <Button {...props} className={`icon-button ${props.className ?? ''}`} aria-label={label} title={label} data-action-label={label}>{children}</Button>;
 }
 
 export function Filter({ label, value, change }: { label: string; value: string; change: (value: string) => void }) {
   return <label className="filter"><Search size={16} /><input aria-label={label.replace(/…|\.\.\./g, '')} type="search" placeholder={label} value={value} onChange={event => change(event.target.value)} /></label>;
 }
 
-export function Heading({ title, children, back, subtitle }: { title: string; children?: ReactNode; back?: () => void; subtitle?: string }) {
-  return <header className={`heading ${back ? 'with-back' : ''}`}><div>
+export function Heading({ title, children, back, subtitle, browseToolbar }: { title: string; children?: ReactNode; back?: () => void; subtitle?: string; browseToolbar?: boolean | 'results' | 'heading' }) {
+  return <header className={`heading ${back ? 'with-back' : ''}`} data-browse-toolbar={browseToolbar === 'heading' ? '' : undefined}><div>
     <h1>{back && <IconButton label="Back" onClick={back}><ChevronLeft /></IconButton>}{title}</h1>
     {subtitle && <p className="muted">{subtitle}</p>}
-  </div>{children && <div className="tools">{children}</div>}</header>;
+  </div>{children && <div className="tools" data-browse-toolbar={browseToolbar === true ? '' : browseToolbar === 'results' ? 'results' : undefined}>{children}</div>}</header>;
 }
 
 export function Tabs({ options, value, change }: { options: readonly (string | [string, string])[]; value: string; change: (value: string) => void }) {
@@ -32,10 +32,11 @@ export function Meter({ value }: { value: number }) {
   return <div className="meter" aria-hidden="true"><span style={{ width: `${Math.max(0, Math.min(value, 1)) * 100}%` }} /></div>;
 }
 
-export function Artwork({ item, progress, badge }: { item: Media; progress?: number; badge?: boolean }) {
+export function Artwork({ item, progress, badge, watched }: { item: Media; progress?: number; badge?: boolean; watched?: boolean }) {
   return <div className="artwork" style={{ '--art': item.color } as CSSProperties}>
     <Thumbnail src={item.artwork} />
     {badge && item.kind === 'YouTube' && <><span className="brand-badge"><Play size={12} fill="currentColor" /> YouTube</span>{item.seconds !== undefined && <span className="duration">{clock(item.seconds)}</span>}</>}
+    {watched && <span className="watched-badge">Watched</span>}
     {progress !== undefined && <Meter value={progress} />}
   </div>;
 }
@@ -96,9 +97,9 @@ export function Favorite({ title, active, portal, action }: { title: string; act
   return <IconButton tabIndex={-1} className={`favorite ${highlighted ? 'is-favorite' : ''}`} label={label} aria-pressed={active} onClick={action}><Heart fill={highlighted ? 'currentColor' : 'none'} /></IconButton>;
 }
 
-export function Card({ item, open, favorite, active, portalFavorite, progress, caption, onHold, passiveFavorite }: {
+export function Card({ item, open, favorite, active, portalFavorite, progress, caption, watched, onHold, passiveFavorite }: {
   item: Media; open: () => void; favorite?: () => void; active?: boolean; portalFavorite?: boolean;
-  progress?: number; caption?: string; onHold?: () => void; passiveFavorite?: boolean;
+  progress?: number; caption?: string | null; watched?: boolean; onHold?: () => void; passiveFavorite?: boolean;
 }) {
   const holdTimer = useRef<number | undefined>(undefined);
   const held = useRef(false);
@@ -140,9 +141,9 @@ export function Card({ item, open, favorite, active, portalFavorite, progress, c
         event.preventDefault();
         if (event.button === 2 || (event.button === 0 && event.detail === 0)) onHold();
       })}>
-      {item.kind === 'Live TV' ? <div className="channel-art" aria-hidden="true"><Thumbnail src={item.artwork} fallback={item.fallbackArtwork} /><span>{item.meta}</span></div> : <Artwork item={item} progress={progress} badge />}
+      {item.kind === 'Live TV' ? <div className="channel-art" aria-hidden="true"><Thumbnail src={item.artwork} fallback={item.fallbackArtwork} /><span>{item.meta}</span></div> : <Artwork item={item} progress={progress} watched={watched} badge />}
       <strong>{item.title}</strong>
-      {item.kind !== 'Live TV' && <small>{caption ?? item.meta}</small>}
+      {item.kind !== 'Live TV' && caption !== null && <small>{caption ?? item.meta}</small>}
     </button>
     {passiveFavorite ? <span className={`favorite favorite-indicator ${active || portalFavorite ? 'is-favorite' : ''}`} aria-hidden="true"><Heart fill={active || portalFavorite ? 'currentColor' : 'none'} /></span> : favorite && <Favorite title={item.title} active={!!active} portal={portalFavorite} action={favorite} />}
   </article>;
@@ -154,23 +155,36 @@ export function Shelf({ title, children }: { title: string; children: ReactNode 
     rail.current?.scrollBy({ left: direction * rail.current.clientWidth * .7, behavior: 'smooth' });
   }
   return <section className="shelf" aria-label={title}><div className="shelf-heading"><h2>{title}</h2><div>
-    <IconButton label={`Previous ${title}`} onClick={() => scroll(-1)}><ChevronLeft /></IconButton>
-    <IconButton label={`More ${title}`} onClick={() => scroll(1)}><ChevronRight /></IconButton>
+    <IconButton tabIndex={-1} label={`Previous ${title}`} onClick={() => scroll(-1)}><ChevronLeft /></IconButton>
+    <IconButton tabIndex={-1} label={`More ${title}`} onClick={() => scroll(1)}><ChevronRight /></IconButton>
   </div></div><div className="rail" ref={rail}>{children}</div></section>;
 }
 
 /** Reserve a consistent artwork slot, even while loading or on image failure. */
 export function RowArtwork({ src, fallback, kind }: { src?: string; fallback?: string; kind?: string }) {
-  const Glyph = kind === 'live' || kind === 'series' || kind === 'episode' ? Tv : kind === 'video' || kind === 'channel' ? Play : Film;
+  const Glyph = kind === 'live' ? Tv : kind === 'series' || kind === 'episode' ? Clapperboard : kind === 'video' || kind === 'channel' ? Play : Film;
   return <span className="row-artwork" aria-hidden="true">
     <Glyph className="row-artwork-placeholder" size={20} />
     <Thumbnail src={src} fallback={fallback} />
   </span>;
 }
 
-export function Row({ title, detail, open, trailing, leading, onFocus }: { title: string; detail?: string; open?: (event: MouseEvent<HTMLButtonElement>) => void; trailing?: ReactNode; leading?: ReactNode; onFocus?: () => void }) {
+export function Row({ title, detail, open, trailing, leading, onFocus, onHold }: { title: string; detail?: string; open?: (event: MouseEvent<HTMLButtonElement>) => void; trailing?: ReactNode; leading?: ReactNode; onFocus?: () => void; onHold?: () => void }) {
+  const timer = useRef<number | undefined>(undefined);
+  const held = useRef(false);
+  const clear = () => { window.clearTimeout(timer.current); timer.current = undefined; };
+  const holdHandlers = onHold ? {
+    onPointerDown: () => { held.current = false; clear(); timer.current = window.setTimeout(() => { held.current = true; onHold(); }, 550); },
+    onPointerUp: clear,
+    onPointerLeave: clear,
+    onContextMenu: (event: React.MouseEvent) => { event.preventDefault(); held.current = true; clear(); onHold(); },
+  } : {};
+  const activate = (event: MouseEvent<HTMLButtonElement>) => {
+    if (held.current) { event.preventDefault(); held.current = false; return; }
+    open?.(event);
+  };
   const content = <>{leading && <span className="row-leading">{leading}</span>}<span><strong>{title}</strong>{detail && <small>{detail}</small>}</span></>;
-  return <div className="row">{open ? <button className="row-main" onClick={open} onFocus={onFocus}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
+  return <div className="row">{open ? <button className="row-main" {...holdHandlers} onClick={activate} onFocus={onFocus}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
 }
 
 export function Dialog({ title, children, close, className = '', initialFocus }: {
@@ -210,6 +224,24 @@ export function ActionDialog({ title, subtitle, actions, close, error, busy, not
     <footer>{actions.map((action, i) => <Button key={i} ref={i === first ? initialFocus : undefined}
       primary={action.primary} disabled={busy || action.disabled} onClick={action.run}>{action.label}</Button>)}</footer>
   </Dialog>;
+}
+
+export const browsePageSize = 40;
+
+export function BrowseLoadMarker({ shown, total, loadMore }: { shown: number; total?: number; loadMore: () => void }) {
+  const marker = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = marker.current;
+    if (!element) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      loadMore();
+    }, { rootMargin: '120px' });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [shown, total, loadMore]);
+  return total === undefined || shown < total ? <div ref={marker} className="browse-load-marker" aria-hidden="true" /> : null;
 }
 
 export function Empty({ children = 'No matches found' }: { children?: ReactNode }) {

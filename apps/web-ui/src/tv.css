@@ -15,13 +15,13 @@
 .tv body { background: var(--bg); }
 .tv body:has(.native-video) { background: transparent; }
 .tv .native-video { background: transparent; }
-.tv .player:has(.native-video) { background: transparent; }
+.tv .player:has(.native-video), .tv .player-overlay:has(.native-video) { background: transparent; }
 .tv .player:has(.native-video) > :is(header, footer) { background: var(--bg); }
 .tv :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .tv .button.favorite:not(.is-favorite) { color: var(--muted); }
 .tv .button.is-favorite { color: var(--accent); }
 .tv .rail { scroll-padding-inline: 8px; }
-.tv-status { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); padding: 10px 16px; border-radius: var(--radius); background: #101219e8; text-align: center; white-space: normal; width: max-content; max-width: 90%; }
+.tv-status { position: absolute; top: 50%; left: 50%; z-index: 2; transform: translate(-50%, -50%); padding: 10px 16px; border-radius: var(--radius); background: #101219e8; text-align: center; white-space: normal; width: max-content; max-width: 90%; }
 .tv-status button { margin-left: 12px; }
 .live-video > .tv-status { position: absolute; inset: 50% auto auto 50%; display: block; }
 .tv-player-options { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
@@ -30,21 +30,22 @@
 .tv-fullscreen { position: fixed; inset: 0; z-index: 10; border-radius: 0; height: 100dvh; }
 :is(.tv, .browser-client) .shell:has(.live-video.tv-fullscreen) { visibility: hidden; }
 :is(.tv, .browser-client) .live-video.tv-fullscreen { visibility: visible; }
-.tv-fullscreen.live-video > div:not(.tv-status) { inset: auto 0 0; padding: 18px 28px; background: linear-gradient(transparent, #000d); }
-.tv-fullscreen.live-video > div.tv-player-options { inset: auto 0 66px; }
-:is(.tv, .browser-client) .player.tv-fullscreen .player-content { position: absolute; inset: 0; }
-:is(.tv, .browser-client) .player.tv-fullscreen > header { position: absolute; inset: 0 0 auto; height: 76px; z-index: 1; background: linear-gradient(#000d, transparent); }
-:is(.tv, .browser-client) .player.tv-fullscreen > footer { position: absolute; inset: auto 0 0; z-index: 1; background: linear-gradient(transparent, #000d); }
-:is(.tv, .browser-client) .player:has(.tv-player-options) { grid-template-rows: 76px minmax(0, 1fr) 174px; }
-.tv .catch-player:has(.tv-player-options) { grid-template-rows: 92px minmax(0, 1fr) 194px; }
+.tv-fullscreen.live-video:not(.player-overlay) > div:not(.tv-status) { inset: auto 0 0; padding: 18px 28px; background: linear-gradient(transparent, #000d); }
+.tv-fullscreen.live-video:not(.player-overlay) > div.tv-player-options { inset: auto 0 66px; }
+:is(.tv, .browser-client) .player.tv-fullscreen:not(.player-overlay) .player-content { position: absolute; inset: 0; }
+:is(.tv, .browser-client) .player.tv-fullscreen:not(.player-overlay) > header { position: absolute; inset: 0 0 auto; height: 76px; z-index: 1; background: linear-gradient(#000d, transparent); }
+:is(.tv, .browser-client) .player.tv-fullscreen:not(.player-overlay) > footer { position: absolute; inset: auto 0 0; z-index: 1; background: linear-gradient(transparent, #000d); }
+:is(.tv, .browser-client) .player:not(.player-overlay):has(.tv-player-options) { grid-template-rows: 76px minmax(0, 1fr) 174px; }
+.tv .catch-player:not(.player-overlay):has(.tv-player-options) { grid-template-rows: 92px minmax(0, 1fr) 194px; }
 .tv-player-options { margin-top: 6px; }
 .tv .button:disabled { opacity: .45; }
 .tv-player-options-row { display: flex; align-items: center; gap: 16px; }
 .undo-segment { position: fixed; right: 38px; bottom: 182px; background: var(--panel); }
-.live-video > .live-options { inset: auto 10px 52px; padding: 8px 12px; border-radius: var(--radius); background: #101219eb; }
-.live-video > .live-options > :last-child { margin-left: 0; }
-.tv-fullscreen.live-video > .live-options { inset: auto auto 75px 24px; background: #101219eb; }
+.live-video:not(.player-overlay) > .live-options { inset: auto 10px 52px; padding: 8px 12px; border-radius: var(--radius); background: #101219eb; }
+.live-video:not(.player-overlay) > .live-options > :last-child { margin-left: 0; }
+.tv-fullscreen.live-video:not(.player-overlay) > .live-options { inset: auto auto 75px 24px; background: #101219eb; }
 
 .browser-client .native-video { background: #000; }
+.browser-client .player-overlay:has(.native-video) { background: #000; }
 .browser-client .native-video > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .browser-client .native-video > .live-badge { z-index: 1; }

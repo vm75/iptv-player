@@ -3,7 +3,7 @@ import type { Media, Section } from './catalog';
 import type { Profile, State } from './store';
 
 export type Modal = { type: 'categories'; section: Section } |
-  { type: 'download'; id: string; season: number } |
+  { type: 'download'; id: string; scope: 'series' | 'season'; season?: number } |
   { type: 'google' } |
   { type: 'profile' | 'portal'; index?: number };
 

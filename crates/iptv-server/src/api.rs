@@ -32,8 +32,9 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/youtube/favorite", put(crate::youtube::favorite))
         .route("/api/v1/youtube/library", get(crate::youtube::library))
         .route("/api/v1/capabilities", get(capabilities))
-        .route("/api/v1/portals", get(portals))
-        .route("/api/v1/portals/{id}/connection", get(connection).post(connect))
+        .route("/api/v1/portals", get(portals).post(create_portal))
+        .route("/api/v1/portals/{id}", get(portal_details).put(update_portal).delete(delete_portal))
+        .route("/api/v1/portals/{id}/connection", get(connection).post(connect).delete(disconnect))
         .route("/api/v1/profiles", get(profiles).post(create_profile))
         .route("/api/v1/profiles/{id}", put(rename_profile))
         .route("/api/v1/categories", get(categories).put(category_visibility))
@@ -93,7 +94,7 @@ async fn log_slow_request(request: Request, next: Next) -> Response {
     response
 }
 
-pub(crate) struct Error(StatusCode, &'static str, &'static str, bool);
+pub(crate) struct Error(StatusCode, &'static str, std::borrow::Cow<'static, str>, bool);
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
 impl IntoResponse for Error {
@@ -103,17 +104,30 @@ impl IntoResponse for Error {
 }
 
 impl Error {
-    pub(crate) fn unauthorized() -> Self { Self(StatusCode::UNAUTHORIZED, "unauthorized", "Valid client token required", false) }
-    pub(crate) fn forbidden() -> Self { Self(StatusCode::FORBIDDEN, "forbidden", "Scope is not authorized", false) }
-    pub(crate) fn invalid() -> Self { Self(StatusCode::BAD_REQUEST, "invalid_request", "Invalid request", false) }
-    pub(crate) fn internal() -> Self { Self(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Library operation failed", true) }
-    pub(crate) fn playing() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "playback_active", "An existing playback session is using this account", false) }
-    pub(crate) fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "portal_busy", "Portal operation in progress", true) }
-    pub(crate) fn portal() -> Self { Self(StatusCode::BAD_GATEWAY, "portal_error", "Portal operation failed", true) }
-    pub(crate) fn conflict() -> Self { Self(StatusCode::CONFLICT, "idempotency_conflict", "Idempotency key was already used for another selection", false) }
-    pub(crate) fn media_origin() -> Self { Self(StatusCode::FORBIDDEN, "browser_media_origin", "Provider media uses a destination that requires explicit approval", false) }
-    pub(crate) fn media_format() -> Self { Self(StatusCode::UNSUPPORTED_MEDIA_TYPE, "browser_media_format", "Provider media format requires direct playback", false) }
-    pub(crate) fn missing() -> Self { Self(StatusCode::NOT_FOUND, "not_found", "Item not found in this profile", false) }
+    pub(crate) fn unauthorized() -> Self { Self(StatusCode::UNAUTHORIZED, "unauthorized", "Valid client token required".into(), false) }
+    pub(crate) fn forbidden() -> Self { Self(StatusCode::FORBIDDEN, "forbidden", "Scope is not authorized".into(), false) }
+    pub(crate) fn invalid() -> Self { Self(StatusCode::BAD_REQUEST, "invalid_request", "Invalid request".into(), false) }
+    pub(crate) fn internal() -> Self { Self(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Library operation failed".into(), true) }
+    pub(crate) fn playing() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "playback_active", "An existing playback session is using this account".into(), false) }
+    pub(crate) fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "portal_busy", "Portal operation in progress".into(), true) }
+    pub(crate) fn portal() -> Self { Self(StatusCode::BAD_GATEWAY, "portal_error", "Portal operation failed".into(), true) }
+    pub(crate) fn conflict() -> Self { Self(StatusCode::CONFLICT, "idempotency_conflict", "Idempotency key was already used for another selection".into(), false) }
+    pub(crate) fn media_origin() -> Self { Self(StatusCode::FORBIDDEN, "browser_media_origin", "Provider media uses a destination that requires explicit approval".into(), false) }
+    pub(crate) fn media_format() -> Self { Self(StatusCode::UNSUPPORTED_MEDIA_TYPE, "browser_media_format", "Provider media format requires direct playback".into(), false) }
+    pub(crate) fn missing() -> Self { Self(StatusCode::NOT_FOUND, "not_found", "Item not found in this profile".into(), false) }
+}
+
+fn map_portal_error(error: crate::portals::PortalConfigError) -> Error {
+    use crate::portals::PortalConfigError as E;
+    match error {
+        E::Invalid(code, msg) => Error(StatusCode::BAD_REQUEST, code, msg.into(), false),
+        E::Duplicate => Error(StatusCode::CONFLICT, "duplicate_portal", "A portal with this URL and MAC address already exists.".into(), false),
+        E::Limit => Error(StatusCode::CONFLICT, "portal_limit", "Portal limit reached.".into(), false),
+        E::Busy => Error::busy(),
+        E::Forbidden => Error::forbidden(),
+        E::Storage => Error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Cannot save portal configuration.".into(), false),
+        E::Portal => Error::portal(),
+    }
 }
 
 pub(crate) async fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
@@ -146,7 +160,7 @@ pub(crate) async fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
 
 async fn scoped(app: &Shared, headers: &HeaderMap, id: &str) -> Result<Grant> {
     let grant = auth(app, headers).await?;
-    if grant.account != id { return Err(Error::forbidden()); }
+    if !app.portal(&grant).has_entry(id) { return Err(Error::forbidden()); }
     Ok(grant)
 }
 
@@ -169,9 +183,25 @@ pub(crate) fn entry(app: &Shared, row: Entry, artwork_base: &str) -> Value {
     let artwork = resolve_entry_artwork(&raw, artwork_base);
     let logo_available = row.item.kind == "live" && app.channel_logos.find(&row.item.title, &raw).is_some();
     let catchup = row.item.kind == "live" && iptv_providers::stalker::archive_enabled(&raw);
-    json!({"id": row.item.id, "kind": row.item.kind, "parent": row.item.parent,
+    let year = iptv_providers::stalker::field(&raw, &["year"]);
+    let mut obj = json!({"id": row.item.id, "kind": row.item.kind, "parent": row.item.parent,
         "title": row.item.title, "channel_number": row.channel_number, "added": row.item.added, "favorite": row.favorite, "portal_favorite": row.portal_favorite,
-        "watched": row.watched, "position": row.position, "artwork": artwork, "logo_available": logo_available,"catchup":catchup})
+        "watched": row.watched, "position": row.position, "artwork": artwork, "logo_available": logo_available,"catchup":catchup});
+    if let Some(year) = year { obj["year"] = json!(year); }
+    obj
+}
+
+pub(crate) fn entry_with_extras(
+    app: &Shared,
+    row: Entry,
+    artwork_base: &str,
+    progress: Option<f32>,
+    seasons: Option<usize>,
+) -> Value {
+    let mut obj = entry(app, row, artwork_base);
+    if let Some(progress) = progress { obj["progress"] = json!(progress); }
+    if let Some(seasons) = seasons { obj["seasons"] = json!(seasons); }
+    obj
 }
 
 pub(crate) fn entry_artwork(raw: &str, base: &str) -> Option<String> {
@@ -197,7 +227,45 @@ async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<J
 async fn portals(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
     let portal = app.portal(&grant);
-    Ok(Json(json!([{"id": grant.account, "label": portal.label}])))
+    Ok(Json(json!(portal.list_summaries(grant.session_key.is_none()))))
+}
+
+async fn create_portal(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<crate::portals::PortalInput>) -> Result<Json<Value>> {
+    crate::login::check_origin(&headers)?;
+    let grant = auth(&app, &headers).await?;
+    crate::login::verify_recovery_grant(&grant)?;
+    let portal = app.portal(&grant);
+    let others = app.other_portal_identities(&grant.account, None);
+    let entry = portal.create_entry(input, &others).map_err(map_portal_error)?;
+    app.events.publish(grant.account, None, "portals");
+    Ok(Json(entry))
+}
+
+async fn portal_details(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
+    let grant = scoped(&app, &headers, &id).await?;
+    crate::login::verify_recovery_grant(&grant)?;
+    let details = app.portal(&grant).inspect(&id).ok_or_else(Error::forbidden)?;
+    Ok(Json(details))
+}
+
+async fn update_portal(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>, Json(input): Json<crate::portals::PortalInput>) -> Result<Json<Value>> {
+    crate::login::check_origin(&headers)?;
+    let grant = scoped(&app, &headers, &id).await?;
+    crate::login::verify_recovery_grant(&grant)?;
+    let portal = app.portal(&grant);
+    let others = app.other_portal_identities(&grant.account, Some(&id));
+    let entry = portal.update_entry(&id, input, &others).map_err(map_portal_error)?;
+    app.events.publish(grant.account, None, "portals");
+    Ok(Json(entry))
+}
+
+async fn delete_portal(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
+    crate::login::check_origin(&headers)?;
+    let grant = scoped(&app, &headers, &id).await?;
+    crate::login::verify_recovery_grant(&grant)?;
+    app.portal(&grant).remove_entry(&id).map_err(map_portal_error)?;
+    app.events.publish(grant.account, None, "portals");
+    Ok(Json(json!({"updated": true})))
 }
 
 fn profile_json(grant: &Grant, profile: iptv_library::Named) -> Value {
@@ -225,7 +293,7 @@ async fn create_profile(State(app): State<Shared>, headers: HeaderMap, Json(inpu
     let (account, client, base) = (app.portal(&grant).key.clone(), grant.client.clone(), grant.base_profile);
     let profile = app.store.run(move |db| db.create_connection_profile(&account, &client, base, &input.name))
         .await.map_err(|_| Error::internal())?
-        .ok_or_else(|| Error(StatusCode::CONFLICT, "profile_unavailable", "Profile name unavailable or limit reached", false))?;
+        .ok_or_else(|| Error(StatusCode::CONFLICT, "profile_unavailable", "Profile name unavailable or limit reached".into(), false))?;
     Ok(Json(profile_json(&grant, profile)))
 }
 
@@ -237,29 +305,36 @@ async fn rename_profile(State(app): State<Shared>, headers: HeaderMap, Path(id):
     let (account, client, base) = (app.portal(&grant).key.clone(), grant.client.clone(), grant.base_profile);
     let updated = app.store.run(move |db| db.rename_connection_profile(&account, &client, base, id, &input.name))
         .await.map_err(|_| Error::internal())?;
-    if !updated { return Err(Error(StatusCode::CONFLICT, "profile_unavailable", "Profile cannot be renamed or name unavailable", false)); }
+    if !updated { return Err(Error(StatusCode::CONFLICT, "profile_unavailable", "Profile cannot be renamed or name unavailable".into(), false)); }
     Ok(Json(json!({"updated":true})))
 }
 
 async fn connection(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
     let grant = scoped(&app, &headers, &id).await?;
-    let portal = app.portal(&grant);
-    let connected = portal.try_lock().map(|state| state.connected);
-    Ok(Json(json!({"connected": connected, "busy": connected.is_none()})))
+    let value = app.portal(&grant).entry_connection(&id).ok_or_else(Error::forbidden)?;
+    Ok(Json(value))
 }
 
 async fn connect(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
+    crate::login::check_origin(&headers)?;
     let grant = scoped(&app, &headers, &id).await?;
     let portal = app.portal(&grant);
     // Own the operation independently of the HTTP response; a disconnect
     // cannot leave an unconsumed Connect event for the next request.
     tokio::spawn(async move {
-        let mut state = portal.try_lock().ok_or_else(Error::busy)?;
-        portal.connect(&mut state, grant.profile).await.map_err(|_| Error::portal())?;
+        portal.connect_entry(&id, grant.profile).await.map_err(map_portal_error)?;
         // Connection and background catalog sync are separate operations.
         // Explicit refresh clients must not race an unsolicited sync.
         Ok(Json(json!({"connected": true})))
     }).await.map_err(|_| Error::internal())?
+}
+
+async fn disconnect(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
+    crate::login::check_origin(&headers)?;
+    let grant = scoped(&app, &headers, &id).await?;
+    let portal = app.portal(&grant);
+    let connected = portal.disconnect_entry(&id).await.map_err(map_portal_error)?;
+    Ok(Json(json!({"connected": connected})))
 }
 
 #[derive(Deserialize)]
@@ -342,12 +417,23 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
     let pin = query.pin_favorites.unwrap_or(true);
     diagnostics::log(format_args!("catalog order sort={sort:?} pin_favorites={pin}"));
     let locked=grant.adult_session.is_none();
-    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db|db.server_catalog(grant.profile, kind, query.category.as_deref(),
-        &query.q, limit, query.offset, sort, pin))).await.map_err(|_| Error::internal())?;
     let portal = app.portal(&grant);
+    let account = portal.key.clone();
+    let (rows, progresses, season_counts) = app.reads.run(move |db| {
+        let rows = db.with_parental_lock(locked,|db|db.server_catalog(grant.profile, kind, query.category.as_deref(),
+            &query.q, limit, query.offset, sort, pin))?;
+        let progresses = if kind == "movie" { db.resume_progresses(grant.profile, Some("movie"))? } else { Default::default() };
+        let season_counts = if kind == "series" { db.cached_season_counts(&account)? } else { Default::default() };
+        Ok::<_, rusqlite::Error>((rows, progresses, season_counts))
+    }).await.map_err(|_| Error::internal())?;
+    let artwork_base = portal.artwork_base();
     diagnostics::log(format_args!("catalog result kind={kind} rows={}", rows.len()));
     let _trace = diagnostics::Span::new("catalog.serialize");
-    Ok(Json(json!({"items": rows.into_iter().map(|row| entry(&app, row, portal.artwork_base())).collect::<Vec<_>>(), "limit": limit})))
+    Ok(Json(json!({"items": rows.into_iter().map(|row| {
+        let progress = progresses.get(&(row.item.kind.clone(), row.item.id.clone())).copied();
+        let seasons = if row.item.kind == "series" { season_counts.get(&crate::media::series_id(&row)).copied() } else { None };
+        entry_with_extras(&app, row, &artwork_base, progress, seasons)
+    }).collect::<Vec<_>>(), "limit": limit})))
 }
 
 #[derive(Deserialize)]
@@ -498,13 +584,15 @@ async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Quer
     let kind = kind_name(kind(&query.kind)?);
     if !identifier(&query.id) { return Err(Error::invalid()); }
     let locked=grant.adult_session.is_none();
-    let (row,hidden,tracked) = app.reads.run(move |db| {
+    let (row,hidden,tracked,progress) = app.reads.run(move |db| {
         let Some(row)=db.with_parental_lock(locked,|db|db.entry(grant.profile,kind,&query.id))? else{return Ok::<_,rusqlite::Error>(None);};
         let hidden=kind=="series" && db.watch_next_hidden(grant.profile,&crate::media::series_id(&row))?;
         let tracked=kind=="series" && db.watch_next_tracked(grant.profile,&crate::media::series_id(&row))?;
-        Ok(Some((row,hidden,tracked)))
+        let progress=db.resume_progress(grant.profile,kind,&query.id)?;
+        Ok(Some((row,hidden,tracked,progress)))
     }).await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
-    let mut value=entry(&app,row,app.portal(&grant).artwork_base());
+    let artwork_base = app.portal(&grant).artwork_base();
+    let mut value=entry_with_extras(&app,row,&artwork_base,progress,None);
     value["watch_next_hidden"]=json!(hidden);
     value["watch_next_tracked"]=json!(tracked);
     Ok(Json(value))
@@ -615,7 +703,9 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
                 (None, Some(e)) => db.series_catalog_id(grant.profile, &e.0)?,
                 (None, None) => None,
             };
-            rows.push(json!({"item": entry(&app, row.entry, portal.artwork_base()), "episode": row.episode,
+            let progress = db.resume_progress(grant.profile, &row.entry.item.kind, &row.entry.item.id)?;
+            let artwork_base = portal.artwork_base();
+            rows.push(json!({"item": entry_with_extras(&app, row.entry, &artwork_base, progress, None), "episode": row.episode,
                 "catalog_id": catalog_id, "last_played": row.last_played}));
         }
         Ok::<_, rusqlite::Error>(rows)

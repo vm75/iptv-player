@@ -140,11 +140,13 @@ pub async fn get(
         } else {
             None
         };
+        let artwork_base = portal.artwork_base();
+        let origins = portal.browser_media_origins();
         let source = detail
-            .and_then(|raw| api::entry_artwork(&raw, portal.artwork_base()))
-            .or_else(|| api::entry_artwork(&row.item.raw, portal.artwork_base()));
+            .and_then(|raw| api::entry_artwork(&raw, &artwork_base))
+            .or_else(|| api::entry_artwork(&row.item.raw, &artwork_base));
         if let Some(url) = source.and_then(|source| Url::parse(&source).ok()) {
-            match app.artwork.load(&url, &portal.browser_media_origins).await {
+            match app.artwork.load(&url, &origins).await {
                 Ok(response) => return Ok(response),
                 Err(error) => provider_error = error,
             }

@@ -107,6 +107,46 @@ impl Library {
             },
         ).optional()
     }
+    pub fn resume_progresses(&self, profile: i64, kind: Option<&str>) -> Result<std::collections::HashMap<(String, String), f32>> {
+        let mut map = std::collections::HashMap::new();
+        let sql = if kind.is_some() {
+            "SELECT kind, id, position, duration FROM watch WHERE profile=?1 AND kind=?2 AND duration>0 AND position>0"
+        } else {
+            "SELECT kind, id, position, duration FROM watch WHERE profile=?1 AND duration>0 AND position>0"
+        };
+        let mut stmt = self.db.prepare_cached(sql)?;
+        let parse = |row: &rusqlite::Row<'_>| -> rusqlite::Result<((String, String), f32)> {
+            let k: String = row.get(0)?;
+            let id: String = row.get(1)?;
+            let pos: i64 = row.get(2)?;
+            let dur: i64 = row.get(3)?;
+            Ok(((k, id), (pos as f32 / dur as f32).clamp(0.0, 1.0)))
+        };
+        let rows = if let Some(kind) = kind {
+            stmt.query_map(params![profile, kind], parse)?
+        } else {
+            stmt.query_map(params![profile], parse)?
+        };
+        for row in rows {
+            let (key, value) = row?;
+            map.insert(key, value);
+        }
+        Ok(map)
+    }
+    pub fn cached_season_counts(&self, account: &str) -> Result<std::collections::HashMap<String, usize>> {
+        let mut map = std::collections::HashMap::new();
+        let mut stmt = self.db.prepare_cached(
+            "SELECT series, COUNT(DISTINCT id) FROM series_nodes WHERE account=?1 AND season IS NULL GROUP BY series",
+        )?;
+        let rows = stmt.query_map(params![account], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?.max(0) as usize))
+        })?;
+        for row in rows {
+            let (series, count) = row?;
+            if count > 0 { map.insert(series, count); }
+        }
+        Ok(map)
+    }
     pub fn preference(&self,profile:i64,key:&str)->Result<Option<String>> {
         self.db.query_row("SELECT value FROM profile_preferences WHERE profile=?1 AND key=?2",params![profile,key],|r|r.get(0)).optional()
     }

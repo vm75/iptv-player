@@ -294,8 +294,9 @@ pub async fn stream(
     } else {
         None
     };
+    let origins = portal.browser_media_origins();
     let (mut upstream, public_only) = tokio::select! {
-        response = browser.fetch_stream(url, &root, &portal.browser_media_origins, &user_agent, range, public_only) => response?,
+        response = browser.fetch_stream(url, &root, &origins, &user_agent, range, public_only) => response?,
         _ = closed.changed() => return Err(Error::missing()),
     };
     let status = upstream.status();
@@ -335,7 +336,7 @@ pub async fn stream(
             upstream.url(),
             &root,
             public_only,
-            &portal.browser_media_origins,
+            &origins,
             &path,
             &resources,
         )?;
