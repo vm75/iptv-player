@@ -18,7 +18,7 @@ test.beforeEach(async ({ page }) => {
     let watchedMovie = false;
     let passwordConfigured = false;
     let ytWatched = false, ytConnected = false, ytFail = false, ytQueued = false;
-    const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', published: '2026-01-01', watched: ytWatched });
+    const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', channel_id: 'UC1234567890123456789012', published: '2026-01-01', watched: ytWatched });
     let watchedEpisode = false;
     let watchNextHidden = false;
     const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: false, favorite,
@@ -69,7 +69,7 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true };
       else if (path === 'collections') data = [];
       else if (path === 'password') {
-        if (request.method === 'PUT') passwordConfigured = true;
+        if (request.method === 'PUT') { if (request.body.token !== 'a'.repeat(64)) status = 403; else passwordConfigured = true; }
         data = { configured: passwordConfigured, can_reset: true };
       }
       else if (path === 'portals') data = [{ id: 'test', label: 'Test portal' }];
@@ -611,7 +611,16 @@ test('latest YouTube subscription upload appears in Watch Next without a manual 
   await page.evaluate(() => (window as any).a3Test.event('youtube'));
   const next = page.getByRole('region', { name: 'Watch Next' });
   await expect(next.getByRole('button', { name: /Test YouTube upload/ })).toBeVisible();
-  await next.getByRole('button', { name: /Test YouTube upload/ }).click();
+  const card = next.getByRole('button', { name: /Test YouTube upload/ });
+  await card.focus();
+  await page.keyboard.down('Enter');
+  const menu = page.getByRole('dialog', { name: 'Test YouTube upload' });
+  await expect(menu).toBeVisible();
+  await page.keyboard.up('Enter');
+  await menu.getByRole('button', { name: 'Close', exact: true }).click();
+  await card.click({button:'right'});
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('button', { name: 'Remove subscription from Watch Next' })).toBeVisible();
   const dialog = page.getByRole('dialog', { name: 'Test YouTube upload' });
   await expect(dialog.getByText(/automatically in Watch Next/)).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Remove from Watch Next' })).toHaveCount(0);
@@ -687,6 +696,7 @@ test('token connection can set and reset its password in Settings', async ({ pag
   const set = page.getByRole('button', { name: 'Set password', exact: true });
   await set.click();
   const dialog = page.getByRole('dialog', { name: 'Set password', exact: true });
+  await dialog.getByLabel('Client token', { exact: true }).fill('a'.repeat(64));
   await dialog.getByLabel('New password', { exact: true }).fill('initial-test-password');
   await dialog.getByLabel('Confirm password', { exact: true }).fill('different-password');
   await expect(dialog.getByRole('button', { name: 'Save password' })).toBeDisabled();
@@ -708,11 +718,15 @@ test('token connection can set and reset its password in Settings', async ({ pag
   expect(second.y).toBeGreaterThan(first.y + first.height);
   await reset.getByRole('button', { name: 'Close', exact: true }).focus();
   await page.keyboard.press('ArrowDown');
+  await expect(reset.getByLabel('Client token', { exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   await expect(newPassword).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(confirmPassword).toBeFocused();
   await reset.getByLabel('New password', { exact: true }).fill('replacement-test-password');
   await reset.getByLabel('Confirm password', { exact: true }).fill('replacement-test-password');
+  await expect(reset.getByRole('button', { name: 'Save password' })).toBeDisabled();
+  await reset.getByLabel('Client token', { exact: true }).fill('a'.repeat(64));
   await reset.getByRole('button', { name: 'Save password' }).click();
   await expect(reset).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.filter(
