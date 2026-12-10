@@ -9,8 +9,9 @@ use tokio::sync::oneshot;
 
 pub async fn visible(app: &Shared, grant: &Grant, kind: &str, id: &str) -> Result<Entry> {
     if !api::identifier(id) { return Err(Error::invalid()); }
+    let locked=grant.adult_session.is_none();
     let (profile, kind, id) = (grant.profile, kind.to_owned(), id.to_owned());
-    app.reads.run(move |db| db.entry(profile, &kind, &id))
+    app.reads.run(move |db| db.with_parental_lock(locked,|db|db.entry(profile, &kind, &id)))
         .await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)
 }
 
@@ -166,7 +167,8 @@ pub async fn search(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
     let grant = api::auth(&app, &headers).await?;
     let limit = q.limit.unwrap_or(50);
     if !(1..=200).contains(&limit) || q.q.len()>512 {return Err(Error::invalid());}
-    let rows = app.reads.run(move |db| db.search(grant.profile, &q.q, limit, q.offset))
+    let locked=grant.adult_session.is_none();
+    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db|db.search(grant.profile, &q.q, limit, q.offset)))
         .await.map_err(|_| Error::internal())?;
     let portal = app.portal(&grant);
     Ok(Json(json!({"items":rows.into_iter().map(|row| api::entry(&app, row, portal.artwork_base())).collect::<Vec<_>>(),"limit":limit})))
@@ -188,7 +190,8 @@ pub async fn favorites(State(app): State<Shared>, headers: HeaderMap, Query(q): 
     let portal = app.portal(&grant);
     iptv_core::diagnostics::log(format_args!("favorites read kind={} limit={limit} offset={}", q.kind.as_deref().unwrap_or("all"),q.offset));
     let sort = api::browse_sort(q.sort.as_deref(),q.kind.as_deref())?;
-    let rows = app.reads.run(move |db| db.server_favorite_entries_sorted(grant.profile, q.kind.as_deref(), false, limit, q.offset, sort))
+    let locked=grant.adult_session.is_none();
+    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db|db.server_favorite_entries_sorted(grant.profile, q.kind.as_deref(), false, limit, q.offset, sort)))
         .await.map_err(|_| Error::internal())?;
     iptv_core::diagnostics::log(format_args!("favorites result rows={}",rows.len()));
     Ok(Json(json!(rows.into_iter().map(|r| api::entry(&app, r, portal.artwork_base())).collect::<Vec<_>>())))
@@ -204,8 +207,9 @@ pub async fn favorite(State(app): State<Shared>, headers: HeaderMap, Json(q): Js
     if !api::identifier(&q.id) {return Err(Error::invalid());}
     let events = app.events.clone();
     let portal = app.portal(&grant);
+    let locked=grant.adult_session.is_none();
     let changed = app.store.run(move |db| {
-        if db.entry(grant.profile,kind,&q.id)?.is_none(){return Ok(false);}
+        if db.with_parental_lock(locked,|db|db.entry(grant.profile,kind,&q.id))?.is_none(){return Ok(false);}
         db.favorite(grant.profile,kind,&q.id,q.value)?;
         events.publish(grant.account,Some(grant.profile),"favorites");
         Ok::<_,rusqlite::Error>(true)
@@ -217,7 +221,8 @@ pub async fn favorite(State(app): State<Shared>, headers: HeaderMap, Json(q): Js
 
 pub async fn portal_favorites(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant=api::auth(&app,&headers).await?;
-    let rows=app.reads.run(move |db| db.server_favorite_entries(grant.profile,None,true,200,0))
+    let locked=grant.adult_session.is_none();
+    let rows=app.reads.run(move |db| db.with_parental_lock(locked,|db|db.server_favorite_entries(grant.profile,None,true,200,0)))
         .await.map_err(|_|Error::internal())?;
     let portal = app.portal(&grant);
     Ok(Json(json!(rows.into_iter().map(|r| api::entry(&app, r, portal.artwork_base())).collect::<Vec<_>>())))
