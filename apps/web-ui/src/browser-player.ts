@@ -32,11 +32,16 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
     });
   };
 
-  function play(video: BrowserVideo) {
+  function play(video: BrowserVideo, allowMutedFallback = false) {
     const generation = active;
     playWhenReady = true;
     void video.play().catch((failure: DOMException) => {
       if (active !== generation || failure.name === 'AbortError') return;
+      if (failure.name === 'NotAllowedError' && allowMutedFallback && !video.muted) {
+        video.muted = true;
+        play(video);
+        return;
+      }
       playWhenReady = false;
       if (failure.name === 'NotAllowedError') status = 'paused';
       else {
@@ -53,7 +58,7 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
     status = 'loading';
     error = undefined;
     playWhenReady = true;
-    video.muted = !media.onDemand;
+    video.muted = false;
     video.style.objectFit = 'contain';
     aspect = 'fit';
 
@@ -99,7 +104,7 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
           error = 'The browser could not play this HLS stream (' + failure.details + ').';
           update('error')();
         });
-        hls.on(Hls.Events.MANIFEST_PARSED, () => play(video));
+        hls.on(Hls.Events.MANIFEST_PARSED, () => play(video, !media.onDemand));
         hls.loadSource(media.url);
         hls.attachMedia(video);
       }).catch(() => {
@@ -109,7 +114,7 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
       });
     } else {
       video.src = media.url;
-      play(video);
+      play(video, !media.onDemand);
     }
   }
 
