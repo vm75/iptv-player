@@ -258,7 +258,7 @@ Implement the following subphases in order, using the shared React UI and platfo
 
 - Finish personalization, collections, watch workflows, catch-up where supported, downloads, recordings and applicable Settings.
 - Support one independently managed YouTube connection per IPTV profile, including profiles with no connected account. Scope authorization, subscription feeds, Watch Next, favorites and watched state to the active profile. Profile switching must work on Android TV and browsers without requiring reauthorization; connect/disconnect and background refresh must not affect other profiles. Securely store credentials server-side, enforce profile isolation, and provide a safe migration from the existing shared connection without silently sharing credentials across profiles. Preserve A5.1 external playback and watched-on-launch behavior. Verify with two profiles connected to different Google accounts and a disconnected profile, including restart, switching, disconnect and isolation.
-- Replace manually entered server tokens with password-based login. Playback compatibility, artwork and concurrent playback investigation are deferred to A5.5a.
+- Replace manually entered server tokens with password-based login. Playback compatibility, artwork and concurrent playback investigation are scheduled for A5.3.
 - Inventory shared UI and navigation defects as features are exercised; defer broad UI polish.
 
 #### A5.2a — Parental controls, Watch Next and unified favorites
@@ -269,9 +269,8 @@ Implement the following subphases in order, using the shared React UI and platfo
 - Replace production collections and portal favorite indicators with profile-owned favorites; portal synchronization reconciles the union and retries failures. Migrate existing collections without reimporting removed favorites.
 - Verify both clients and the regression suite before acceptance. See [A5.2a verification](A5.2a-VERIFICATION.md).
 
-#### A5.3 — Consolidation, configuration, deployment and Media Hub rebrand
+#### A5.3 — Rebranding, refresh, Stalker configuration, containerization and playback hardening
 
-- Retain the original UI consolidation scope: resolve remaining identified mockup, focus/navigation, browser history, channel-art and artwork layout issues using shared components; verify browser and physical remote behavior. Leave the deeper playback and missing-source artwork investigations in A5.5a.
 - Fix client refresh behavior: reproduce and trace the reported periodic refresh. Playback sends a checkpoint every 20 seconds; the server publishes a watch event and the shared UI increments a global revision. Keep lease heartbeats and progress persistence, but use topic- and scope-specific invalidation, suppress redundant reloads, and preserve focus, scroll, selection and playback. Keep EPG clock updates local and YouTube authorization polling limited to pending sign-in; poll transfer progress only while needed. Refresh provider catalogs/subscriptions independently on the server with appropriate caching and quota limits. Preserve reconnect/resync and cross-client updates.
 - Full Stalker configuration: inventory supported portal/device/request-profile options against the provider implementation and reference clients; expose all applicable options in the shared administrative settings, including validation, secure server-side storage, existing configuration migration and connection testing. Do not expose secrets to unprivileged clients or logs.
 - Container deployment and native development:
@@ -282,23 +281,25 @@ Implement the following subphases in order, using the shared React UI and platfo
   - Provide persistent config/database/cache/media volumes, health/readiness checks, non-root application execution, and documented secrets, backup/restore, upgrades and restart behavior. Verify fresh deployment and migration from an existing installation without data loss.
   - Acceptance: verify native `cargo run` and regression tests without a container runtime; verify automatic `.env` loading and equivalent settings in both execution modes, Docker Compose and Podman Compose including rootless operation, build/start/stop/restart, writable persistent volumes, data retention and absence of secrets in images/logs. Record any platform-specific prerequisites or limitations.
 - Rebrand as Media Hub (project/repository slug `media-hub`): inventory and update user-visible names, repository references, build/package/image names, documentation and CI where applicable. Preserve existing user data, credentials, configuration, database and media paths via compatible defaults or documented/tested migration. Avoid changing Android application identity in a way that unintentionally prevents upgrades. Coordinate the actual GitHub repository rename and update remote URLs and deployment instructions.
-- Acceptance: pass `make regression` and CI; verify both production clients, including idle/active playback refresh behavior and cross-client synchronization, complete portal configuration and secret isolation, container restart/upgrade/persistence and rebrand compatibility with existing installations. Record results and remaining limitations before acceptance.
+- Investigate browser playback compatibility, missing artwork and authorized multi-client/provider concurrency limits. Keep the current single-stream guard until verified. Resolve or document findings before deciding whether a desktop wrapper is needed.
+- Acceptance: pass `make regression` and CI; verify both production clients, including idle/active playback refresh behavior and cross-client synchronization, complete portal configuration and secret isolation, container restart/upgrade/persistence rebrand compatibility with existing installations, and playback hardening findings (browser compatibility, artwork sources/relay/cache, authorized concurrency and real-device playback). Record results and remaining limitations before acceptance.
 
-#### A5.3a — Authenticated MCP server
-
-- Separate milestone following A5.3, with independent implementation and acceptance. MCP is not required for A5.3 acceptance.
-- MCP: provide an authenticated server-side Model Context Protocol interface reusing existing application services for catalog browsing/search, favorites, watch history, watched/Watch Next actions and supported playback controls. Enforce account/profile scope, parental restrictions, and existing playback lease limits; distinguish read-only operations from explicit mutations. Do not expose provider secrets, raw tokens or unauthorized media URLs. Document supported tools, configuration and client setup; do not introduce a second media library or player.
-- Acceptance: verify authorized tool discovery and operations, rejected unauthenticated and out-of-scope requests, parental restrictions, profile isolation, playback lease enforcement, and regression tests. Document setup and remaining limitations.
-
-#### A5.4 — Local Library (last planned feature)
+#### A5.4 — Local Library
 
 - Support server-local Jellyfin-organized folders, multiple user-configured libraries, existing per-folder metadata and artwork, and incremental scans. Do not require a Jellyfin server. Support authorized playback on both clients; preserve user files.
 
-#### A5.5a — Hardening
+#### A5.5 — UI and navigation fixes
 
-- Investigate browser playback compatibility, missing artwork and authorized multi-client/provider concurrency limits. Keep the current single-stream guard until verified. Resolve or document findings before deciding whether a desktop wrapper is needed.
+- Resolve remaining identified mockup, focus/navigation, browser history, channel-art and artwork layout issues using shared components; verify browser and physical remote behavior. Use A5.3 hardening findings for missing artwork; avoid reopening resolved issues.
+- Acceptance: verify responsive layouts, focus/Back/Forward, scroll restoration, dialogs, artwork fallbacks and remote navigation on both production clients; pass applicable regression tests.
 
-#### A5.5 — Conditional desktop wrapper (last implementation step)
+#### A5.6 — Authenticated MCP server
+
+- Separate milestone following A5.5, with independent implementation and acceptance.
+- MCP: provide an authenticated server-side Model Context Protocol interface reusing existing application services for catalog browsing/search, favorites, watch history, watched/Watch Next actions and supported playback controls. Enforce account/profile scope, parental restrictions, and existing playback lease limits; distinguish read-only operations from explicit mutations. Do not expose provider secrets, raw tokens or unauthorized media URLs. Document supported tools, configuration and client setup; do not introduce a second media library or player.
+- Acceptance: verify authorized tool discovery and operations, rejected unauthenticated and out-of-scope requests, parental restrictions, profile isolation, playback lease enforcement, and regression tests. Document setup and remaining limitations.
+
+#### A5.7 — Conditional desktop wrapper (last implementation step)
 
 - Only if browser playback investigation demonstrates an unresolved limitation, evaluate a minimal wrapper with a suitable media adapter. Reuse the same UI and server; do not revive separate native desktop development. Skip if browser playback suffices.
 
