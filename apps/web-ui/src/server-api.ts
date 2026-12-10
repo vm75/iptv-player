@@ -13,7 +13,6 @@ export type ServerItem = {
 };
 export type ServerCategory = { id: string; name: string; hidden: boolean };
 export type CatalogCounts = { all: number; favorites: number; categories: Record<string, number> };
-export type ServerCollection = { id: number; name: string };
 export type Portal = { id: string; label: string };
 export type ServerProfile = { id: number; name: string; account: string; client: string; default?: boolean };
 export type Connection = { connected: boolean | null; busy?: boolean };
@@ -145,14 +144,6 @@ export class ServerApi {
   }
   favorite(kind: ServerKind, id: string, value: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value });
-  }
-  collections() { return this.call<ServerCollection[]>('GET', endpoint('collections')); }
-  collectionItems(id: number) { return this.call<ServerItem[]>('GET', endpoint('collections/' + id)); }
-  createCollection(name: string) { return this.call<ServerCollection>('POST', endpoint('collections'), { name }); }
-  renameCollection(id: number, name: string) { return this.call<{ updated: boolean }>('PUT', endpoint('collections/' + id), { name }); }
-  deleteCollection(id: number) { return this.call<{ updated: boolean }>('DELETE', endpoint('collections/' + id)); }
-  collectionAction(collection: number, kind: ServerKind, id: string, action: 'add' | 'remove' | 'up' | 'down') {
-    return this.call<{ updated: boolean }>('PUT', endpoint('collections/' + collection + '/items'), { kind, id, action });
   }
   history(view: 'recent' | 'live' | 'resume' | 'next' = 'recent') { return this.call<HistoryRow[]>('GET', endpoint('history', { view })); }
   watch(kind: ServerKind, id: string) { return this.call<ServerItem>('GET', endpoint('watch', { kind, id })); }
