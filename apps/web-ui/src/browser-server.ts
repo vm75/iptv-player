@@ -95,6 +95,11 @@ export class BrowserServer implements ServerBridge {
           response = await fetch(path, {
             method, headers, keepalive: method === 'DELETE', body: body ? JSON.stringify(body) : undefined,
             mode: 'same-origin', credentials: 'omit', redirect: 'error', cache: 'no-store',
+            // Firefox follows the document's no-referrer policy by sending
+            // Origin: null on same-origin writes. Auth endpoints reject that.
+            // Override only these same-origin requests; never forward referrers
+            // to external sites or relax the server's origin validation.
+            referrerPolicy: 'same-origin',
             signal: AbortSignal.timeout(120_000),
           });
         } catch {
