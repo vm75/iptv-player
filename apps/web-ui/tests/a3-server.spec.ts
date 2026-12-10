@@ -926,3 +926,32 @@ test('global YouTube search, favorites and watch history share profile video act
   await results.getByRole('button',{name:'Remove Test YouTube upload from favorites',exact:true}).click();
   await expect(video).toHaveCount(0);
 });
+
+
+test('media list artwork slots align loaded, missing and failed images', async ({page}) => {
+  await page.route('**/artwork?**', route=>route.fulfill({
+    contentType:'image/svg+xml',
+    body:'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="60"><rect width="40" height="60" fill="blue"/></svg>',
+  }));
+  await page.goto('/');
+  await page.getByRole('link',{name:'Search',exact:true}).click();
+  await page.getByRole('searchbox',{name:'Search all media'}).fill('authorized');
+  const movie=page.locator('.row').filter({hasText:'Authorized test movie'});
+  const series=page.locator('.row').filter({hasText:'Authorized test series'});
+  const channel=page.locator('.row').filter({hasText:'Authorized test channel'});
+  await expect(movie.locator('.row-artwork .thumbnail')).toHaveClass(/is-loaded/);
+  await expect(series.locator('.row-artwork-placeholder')).toBeVisible();
+  for(const row of [movie,series,channel]) await expect(row.locator('.row-artwork')).toBeVisible();
+  for(const width of [1440,1024,390]){
+    await page.setViewportSize({width,height:900});
+    const titles=await Promise.all([movie,series,channel].map(row=>row.locator('.row-main strong').boundingBox()));
+    const slots=await Promise.all([movie,series,channel].map(row=>row.locator('.row-artwork').boundingBox()));
+    expect(titles.every(t=>t && Math.abs(t.x-titles[0]!.x)<2)).toBe(true);
+    expect(slots.every(t=>t && t.width===48 && t.height===48)).toBe(true);
+  }
+  await movie.locator('.row-artwork .thumbnail').dispatchEvent('error');
+  await expect(movie.locator('.row-artwork-placeholder')).toBeVisible();
+  const failed=await movie.locator('.row-main strong').boundingBox();
+  const missing=await series.locator('.row-main strong').boundingBox();
+  expect(Math.abs(failed!.x-missing!.x)).toBeLessThan(2);
+});
