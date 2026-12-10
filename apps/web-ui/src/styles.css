@@ -650,3 +650,31 @@ dialog::backdrop { background: #080a10a8; }
   .password-fields { padding: 12px; }
   .password-dialog footer .button { flex: 1; min-width: 0; }
 }
+
+/* A5.2a: consistent credential forms and unclipped action dialogs. */
+.youtube-video-dialog { width: min(680px, calc(100vw - 28px)); }
+.youtube-video-dialog .dialog-inner { display: grid; gap: 10px; min-width: 0; }
+.youtube-video-dialog .dialog-inner > header { margin-bottom: 0; align-items: flex-start; }
+.youtube-video-dialog h2 { min-width: 0; overflow-wrap: anywhere; }
+.youtube-video-dialog header .button { flex-shrink: 0; }
+.youtube-video-dialog p { margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.youtube-video-dialog footer { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--line); }
+.youtube-video-dialog footer .button, .youtube-video-dialog footer .selected {
+  min-width: 0; width: 100%; min-height: 48px; white-space: normal; justify-content: center; text-align: center; overflow-wrap: anywhere;
+}
+.youtube-video-dialog footer .button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.pin-dialog { width: min(560px, calc(100vw - 28px)); }
+.portal-settings { display: grid; gap: 16px; min-width: 0; }
+.portal-setting { display: grid; gap: 12px; min-width: 0; padding: 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.portal-setting h3 { margin: 0 0 7px; font-size: 19px; }
+.portal-setting p { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.portal-setting-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.portal-setting-actions > span { flex-basis: 100%; }
+.portal-setting-actions .button { min-width: 0; white-space: normal; text-align: center; justify-content: center; }
+.portal-policy { display: flex; gap: 10px; align-items: center; color: var(--muted); }
+.portal-policy input { flex: 0 0 auto; accent-color: var(--selected); }
+.settings-main > .portal-setting { margin-top: 18px; }
+@media (max-width: 420px) {
+  .youtube-video-dialog footer { grid-template-columns: minmax(0,1fr); }
+  .portal-setting { padding: 12px; }
+}
