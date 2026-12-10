@@ -17,6 +17,7 @@ function catalog(kind: Kind, rows: [string, string, string, string, string, numb
 }
 
 export const movies = catalog('Movies', [
+  ['all-pass', 'All Pass', '694639', '2026', 'Drama'],
   ['oppenheimer', 'Oppenheimer', 'a34a12', '2023', 'Drama', 10800],
   ['dune2', 'Dune: Part Two', 'b45616', '2024', 'Sci-Fi', 9960],
   ['inception', 'Inception', '164052', '2010', 'Action', 8880],
@@ -101,3 +102,26 @@ export function clock(seconds: number) {
   const suffix = String(whole % 60).padStart(2, '0');
   return minutes < 60 ? `${minutes}:${suffix}` : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}:${suffix}`;
 }
+
+export const titleDetails: Record<string, { synopsis: string; director?: string; cast?: string; year?: string }> = {
+  'all-pass': {
+    synopsis: 'Three families from different parts of North Chennai come together through circumstances and, despite financial struggles, decide to live under one roof in Sathya Nagar. Their friendship grows into a close-knit bond, with the three families living like one. But when a conflict threatens this unity and puts their relationships at risk, they must face its consequences and decide whether their bond can survive.',
+    director: 'Mydeen Pakkir Mydeen',
+    cast: 'Dushyanth Jayaprakash, Janany Kunaseelan, Jayaprakash, Senthikumari, Subramaniam Siva, Vinodhini Vaidyanathan, Prasanna Balachandran, Sharath Lohitashwa',
+  },
+  oppenheimer: {
+    synopsis: 'The story of J. Robert Oppenheimer and the development of the atomic bomb during World War II.',
+    director: 'Christopher Nolan',
+    cast: 'Cillian Murphy, Emily Blunt, Matt Damon',
+  },
+  breaking: {
+    synopsis: "When Walter White, a New Mexico chemistry teacher, is diagnosed with Stage III cancer and given a prognosis of only two years left to live. He becomes filled with a sense of fearlessness and an unrelenting desire to secure his family's financial future at any cost as he enters the dangerous world of drugs and crime.",
+    year: '2013',
+    cast: 'Bryan Cranston, Aaron Paul, Anna Gunn, Dean Norris, Jonathan Banks, Bob Odenkirk, Betsy Brandt, RJ Mitte',
+  },
+  stranger: {
+    synopsis: 'When a young boy vanishes, a small town uncovers a mystery involving secret experiments, supernatural forces and a strange girl.',
+    year: '2016',
+    cast: 'Millie Bobby Brown, Finn Wolfhard, Winona Ryder, David Harbour',
+  },
+};

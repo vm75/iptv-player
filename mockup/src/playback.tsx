@@ -1,54 +1,235 @@
-import { useEffect, useRef, useState } from 'react';
-import { Captions, ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Settings, Volume2, VolumeX } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Circle, ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Settings, Volume2, VolumeX } from 'lucide-react';
 import { channels, clock, getMedia, recorded, times, type Media } from './catalog';
 import { Categories, useBrowse } from './library';
-import { matches, useSession } from './session';
-import { Artwork, Button, Empty, Favorite, Filter, Heading, IconButton, Meter, Row } from './ui';
+import { useSession } from './session';
+import { Artwork, Button, Empty, Favorite, Heading, IconButton, Meter, Row } from './ui';
 
-function fullscreen(element: HTMLElement | null) {
+function isTvLayout() {
+  return new URLSearchParams(window.location.search).get('layout') === 'tv';
+}
+
+function toggleBrowserFullscreen(element: HTMLElement | null) {
   if (document.fullscreenElement) void document.exitFullscreen()?.catch(() => {});
   else void element?.requestFullscreen?.().catch(() => {});
 }
 
-export function Live() {
-  const { route, go, open, profile, favorite } = useSession();
-  const { tools, category, setCategory, items: available, list } = useBrowse('Live TV');
+function useFullscreenState() {
+  const [active, setActive] = useState(() => !!document.fullscreenElement);
+  useEffect(() => {
+    const sync = () => setActive(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', sync);
+    return () => document.removeEventListener('fullscreenchange', sync);
+  }, []);
+  return active;
+}
+
+interface OverlayProps {
+  title: string;
+  episode?: string;
+  subtitle?: ReactNode;
+  headerRight?: ReactNode;
+  footerTitle?: string;
+  surfaceColor: string;
+  playing: boolean;
+  playLabel?: string;
+  onTogglePlay: () => void;
+  muted: boolean;
+  onToggleMute: () => void;
+  onBack: () => void;
+  seekable?: boolean;
+  position?: number;
+  duration?: number;
+  onSeekTo?: (value: number) => void;
+  onSeekBy?: (delta: number) => void;
+  captions: boolean;
+  onToggleCaptions: () => void;
+  speed?: number;
+  onChangeSpeed?: (value: number) => void;
+  onFullscreen?: () => void;
+  isFullscreen?: boolean;
+  isTv: boolean;
+  autoFocusPlay?: boolean;
+}
+
+function PlaybackOverlay({
+  title, episode, subtitle, headerRight, footerTitle, surfaceColor,
+  playing, playLabel, onTogglePlay, muted, onToggleMute, onBack,
+  seekable, position = 0, duration = 0, onSeekTo, onSeekBy,
+  captions, onToggleCaptions, speed, onChangeSpeed,
+  onFullscreen, isFullscreen, isTv, autoFocusPlay,
+}: OverlayProps) {
+  const [options, setOptions] = useState(false);
+  const [audioTrack, setAudioTrack] = useState('auto');
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const playButton = useRef<HTMLButtonElement>(null);
+  const settingsButton = useRef<HTMLButtonElement>(null);
+  const hideTimer = useRef<number | undefined>(undefined);
+
+  function scheduleHide() {
+    window.clearTimeout(hideTimer.current);
+    if (!playing || options) return;
+    hideTimer.current = window.setTimeout(() => setControlsVisible(false), 3000);
+  }
+
+  function wakeControls() {
+    setControlsVisible(true);
+    scheduleHide();
+  }
+
+  useEffect(() => {
+    if (!playing || options) {
+      window.clearTimeout(hideTimer.current);
+      setControlsVisible(true);
+      return;
+    }
+    scheduleHide();
+    return () => window.clearTimeout(hideTimer.current);
+  }, [playing, options]);
+
+  useEffect(() => {
+    if (autoFocusPlay) playButton.current?.focus({ preventScroll: true });
+  }, [autoFocusPlay]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented || document.fullscreenElement) return;
+      event.preventDefault();
+      if (options) {
+        setOptions(false);
+        settingsButton.current?.focus({ preventScroll: true });
+      } else {
+        onBack();
+      }
+    }
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [options, onBack]);
+
+  const progress = duration > 0 ? (position / duration) * 100 : 0;
+
+  return <>
+    <div className="video-surface" style={{ backgroundColor: surfaceColor }}>
+      {captions && <span className="caption">[Simulated playback]</span>}
+    </div>
+    <div className={`overlay-chrome ${controlsVisible ? '' : 'is-hidden'}`}
+      onPointerMove={wakeControls} onPointerDown={wakeControls} onKeyDown={wakeControls} onFocus={wakeControls}>
+    <header className="overlay-header">
+      <div>
+        <h1><IconButton label="Back" onClick={onBack}><ChevronLeft /></IconButton>{title}{episode && <span>{episode}</span>}</h1>
+        {subtitle && <div className="overlay-subtitle">{subtitle}</div>}
+      </div>
+      {headerRight}
+    </header>
+    <footer className="overlay-footer">
+      {footerTitle && <h2>{footerTitle}</h2>}
+      {seekable && <input className="seek" type="range" aria-label="Playback position" min="0" max={duration} value={position}
+        onChange={event => onSeekTo?.(Number(event.target.value))}
+        style={{ background: `linear-gradient(to right, var(--accent) ${progress}%, var(--line) 0)` }} />}
+      {options && <div className="player-options" role="group" aria-label="Playback options">
+        <label>Audio
+          <select aria-label="Audio track" value={audioTrack} onChange={event => setAudioTrack(event.target.value)}>
+            <option value="auto">Auto (Original)</option>
+            <option value="stereo">English Stereo</option>
+          </select>
+        </label>
+        <label>Subtitles
+          <select aria-label="Subtitle track" value={captions ? 'en' : 'off'} onChange={event => { if ((event.target.value === 'en') !== captions) onToggleCaptions(); }}>
+            <option value="off">Off</option>
+            <option value="en">English (Simulated)</option>
+          </select>
+        </label>
+        {speed !== undefined && onChangeSpeed && <label>Speed
+          <select aria-label="Playback speed" value={speed} onChange={event => onChangeSpeed(Number(event.target.value))}>
+            <option value={.5}>0.5×</option><option value={1}>1×</option><option value={1.5}>1.5×</option><option value={2}>2×</option>
+          </select>
+        </label>}
+      </div>}
+      <div className="playback-controls">
+        <IconButton ref={playButton} label={playLabel ?? (playing ? 'Pause' : 'Play')} onClick={onTogglePlay}>{playing ? <Pause /> : <Play />}</IconButton>
+        {seekable && <>
+          <Button aria-label="Back 10 seconds" onClick={() => onSeekBy?.(-10)}><RotateCcw />10</Button>
+          <Button aria-label="Forward 10 seconds" onClick={() => onSeekBy?.(10)}><RotateCw />10</Button>
+        </>}
+        <span className="playback-time">{seekable ? `${clock(position)} / ${clock(duration)}` : ''}</span>
+        <IconButton label={muted ? 'Unmute' : 'Mute'} onClick={onToggleMute}>{muted ? <VolumeX /> : <Volume2 />}</IconButton>
+        <IconButton ref={settingsButton} label="Playback settings" aria-expanded={options} onClick={() => setOptions(!options)}><Settings /></IconButton>
+        {!isTv && onFullscreen && <IconButton label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'} onClick={onFullscreen}>{isFullscreen ? <Minimize /> : <Maximize />}</IconButton>}
+      </div>
+    </footer>
+    </div>
+  </>;
+}
+
+export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
+  const { route, go, open, profile, favorite, download } = useSession();
+  const { tools, category, setCategory, items: available, list, more } = useBrowse('Live TV');
   const selected = getMedia(route[1] ?? 'sky');
   const channel = selected.kind === 'Live TV' ? selected : getMedia('sky');
   const [playing, setPlaying] = useState(true);
   const [muted, setMuted] = useState(false);
+  const [captions, setCaptions] = useState(false);
   const [full, setFull] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
-  const exit = useRef<HTMLButtonElement>(null);
-  function close() { setFull(false); opener.current?.focus({ preventScroll: true }); }
-  useEffect(() => {
-    if (!full) return;
-    exit.current?.focus();
-    function handleBack(event: KeyboardEvent) {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      close();
-    }
-    window.addEventListener('keydown', handleBack, true);
-    return () => window.removeEventListener('keydown', handleBack, true);
+  const restoring = useRef(false);
+  const channelList = useRef<HTMLElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const isTv = isTvLayout();
+  const browserFullscreen = useFullscreenState();
+  function close() {
+    if (document.fullscreenElement) void document.exitFullscreen()?.catch(() => {});
+    restoring.current = true;
+    setFull(false);
+  }
+  useLayoutEffect(() => {
+    if (full || !restoring.current) return;
+    restoring.current = false;
+    opener.current?.focus({ preventScroll: true });
   }, [full]);
-  return <div className="live-page"><Heading title="Live TV">{tools}</Heading>
+  useEffect(() => {
+    if (!focusChannels) return;
+    const target = channelList.current?.querySelector<HTMLElement>('.channel-row.selected > button:not(.favorite)')
+      ?? channelList.current?.querySelector<HTMLElement>('.channel-row > button:not(.favorite)');
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'nearest' });
+  }, [focusChannels]);
+  return <div className="live-page"><Heading title="Live TV" browseToolbar>{tools}</Heading>
     <div className="live-layout">
       <Categories section="Live TV" value={category} change={setCategory} />
-      <section className={`panel channel-list ${list ? 'compact-channels' : ''}`}><h3>{category} {category === 'All Channels' && '(684)'}</h3>
+      <section ref={channelList} data-browse-pane="channels" className={`panel channel-list ${list ? 'compact-channels' : ''}`}><h3>{category} {category === 'All Channels' && '(684)'}</h3>
         {available.length ? available.map(item => <div key={item.id} className={`channel-row ${channel.id === item.id ? 'selected' : ''}`}>
           <button onFocus={() => open(item)} onClick={event => { opener.current = event.currentTarget; open(item); setPlaying(true); setFull(true); }}>
             <small>{String(channels.indexOf(item) + 1).padStart(3, '0')}</small><b>{item.logo}</b><span>{item.title}{item.catchup && <small className="accent">⌁ Catch-up</small>}</span>
           </button><Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />
         </div>) : <Empty />}
+        {more}
       </section>
-      <section className="live-preview">
-        <div className={`live-video ${full ? 'fixture-fullscreen' : ''}`}><span className="live-badge">LIVE</span>{full && <div>
-          <IconButton label={playing ? 'Pause live TV' : 'Play live TV'} onClick={() => setPlaying(!playing)}>{playing ? <Pause /> : <Play />}</IconButton>
-          <IconButton label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted(!muted)}>{muted ? <VolumeX /> : <Volume2 />}</IconButton>
-          <IconButton ref={exit} label="Exit fullscreen" onClick={close}><Minimize /></IconButton>
-        </div>}</div>
-        <div className="live-title"><h2>{channel.title}</h2>{channel.catchup && <Button onClick={() => go(`catchup/${channel.id}`)}><History />Catch-up</Button>}</div>
+      <section className="live-preview" data-browse-pane="preview">
+        {full ? <div ref={overlayRef} className="live-video fixture-fullscreen player-overlay">
+          <PlaybackOverlay
+            title={channel.title}
+            subtitle={<p className="muted">{channel.id === 'sky' ? 'Premier League: Man City vs Liverpool' : 'Now playing · Live programming'}</p>}
+            headerRight={<span className="live-badge">LIVE</span>}
+            surfaceColor="var(--live)"
+            playing={playing}
+            playLabel={playing ? 'Pause live TV' : 'Play live TV'}
+            onTogglePlay={() => setPlaying(!playing)}
+            muted={muted}
+            onToggleMute={() => setMuted(!muted)}
+            onBack={close}
+            captions={captions}
+            onToggleCaptions={() => setCaptions(!captions)}
+            isFullscreen={browserFullscreen}
+            onFullscreen={() => toggleBrowserFullscreen(overlayRef.current)}
+            isTv={isTv}
+            autoFocusPlay
+          />
+        </div> : <div className="live-video"><span className="live-badge">LIVE</span></div>}
+        <div className="live-title"><h2>{channel.title}</h2><div className="live-channel-actions">
+          <Button primary onClick={event => { opener.current = event.currentTarget; setPlaying(true); setFull(true); }}><Play fill="currentColor" />Play</Button>
+          {channel.catchup && <Button onClick={() => go(`catchup/${channel.id}`)}><History />Catch-up</Button>}
+          <Button onClick={() => { download(channel, `recording-${channel.id}`, 'Live TV recording'); go('downloads'); }}><Circle fill="currentColor" />Record</Button>
+        </div></div>
         <p className="muted">{channel.id === 'sky' ? 'Premier League: Man City vs Liverpool' : 'Now playing · Live programming'}</p>
         <div className="epg-progress"><span>14:00 – 16:00</span><Meter value={.68} /><span className="accent">Live</span></div>
         <h3>Upcoming programs</h3>
@@ -63,15 +244,20 @@ export function Catchup() {
   const { route, go, visible, profile, favorite } = useSession();
   const channel = getMedia(route[1] ?? 'sky');
   const [day, setDay] = useState(5);
-  const [text, setText] = useState('');
-  const available = channels.filter(item => item.catchup && visible(item) && matches(item.title, text));
-  return <><Heading title="Live TV / Catch-up" back={() => go(`live/${channel.id}`)}><Button onClick={() => go(`live/${channel.id}`)}>Go to live TV</Button></Heading>
-    <div className="catch-layout"><aside className="panel catch-channels"><h3>Catch-up channels</h3><small>Only channels with recordings</small>
-      <Filter label="Filter channels..." value={text} change={setText} />
+  const channelList = useRef<HTMLElement>(null);
+  const available = channels.filter(item => item.catchup && visible(item));
+  useEffect(() => {
+    const target = channelList.current?.querySelector<HTMLElement>('.selected .row-main')
+      ?? channelList.current?.querySelector<HTMLElement>('.row-main');
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'nearest' });
+  }, []);
+  return <><Heading title="Live TV / Catch-up" browseToolbar="heading" back={() => go(`live/${channel.id}`)} />
+    <div className="catch-layout"><aside ref={channelList} className="panel catch-channels" data-browse-pane="categories"><h3>Catch-up channels</h3><small>Only channels with recordings</small>
       {available.length ? available.map(item => <div className={item.id === channel.id ? 'selected' : ''} key={item.id}><Row title={item.title} detail="Catch-up available" open={() => go(`catchup/${item.id}`)} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} /></div>) : <Empty />}
-    </aside><section className="panel guide"><h2>{channel.title}</h2><p className="accent">⌁ Catch-up available · Up to 7 days (example)</p>
-      <div className="dates"><IconButton label="Previous day" disabled={day === 0} onClick={() => setDay(day - 1)}><ChevronLeft /></IconButton>
-        {dates.map((date, index) => <Button key={date} primary={index === day} onClick={() => setDay(index)}>{date}</Button>)}
+    </aside><section className="panel guide" data-browse-pane="results"><h2>{channel.title}</h2><p className="accent">⌁ Catch-up available · Up to 7 days (example)</p>
+      <div className="dates" data-browse-toolbar="results"><IconButton label="Previous day" disabled={day === 0} onClick={() => setDay(day - 1)}><ChevronLeft /></IconButton>
+        {dates.map((date, index) => <Button key={date} primary={index === day} aria-pressed={index === day} onClick={() => setDay(index)}>{date}</Button>)}
         <IconButton label="Next day" disabled={day === dates.length - 1} onClick={() => setDay(day + 1)}><ChevronRight /></IconButton>
       </div>
       <h3>{['Wednesday, Dec 2', 'Thursday, Dec 3', 'Friday, Dec 4', 'Saturday, Dec 5', 'Sunday, Dec 6', 'Monday, Dec 7', 'Today'][day]} · Recorded programs</h3>
@@ -103,6 +289,8 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
   const [speed, setSpeed] = useState(1);
   const frame = useRef<HTMLDivElement>(null);
   const update = useRef(updateProfile);
+  const isTv = isTvLayout();
+  const browserFullscreen = useFullscreenState();
   update.current = updateProfile;
 
   useEffect(() => {
@@ -119,37 +307,65 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
     }));
   }, [position, duration, key, item.id, catchup]);
 
-  function back() { go(catchup ? `catchup/${item.id}` : youtube ? 'youtube' : `${item.kind === 'Movies' ? 'movies' : 'series'}/${item.id}`); }
+  function back() {
+    if (document.fullscreenElement) void document.exitFullscreen()?.catch(() => {});
+    go(catchup ? `catchup/${item.id}` : youtube ? 'youtube' : `${item.kind === 'Movies' ? 'movies' : 'series'}/${item.id}`);
+  }
   function seek(delta: number) { setPosition(Math.max(0, Math.min(duration, position + delta))); }
   const queue = [...new Set([item.id, 'light', 'discovery-video', 'calculus', 'slow'])].slice(0, 4).map(getMedia);
 
+  if (!youtube) {
+    return <div ref={frame} className={`player player-overlay ${mode}`}>
+      <PlaybackOverlay
+        title={item.title}
+        episode={episode}
+        subtitle={catchup ? <small className="accent">⌁ CATCH-UP · {Number(route[3] ?? 5) === 5 ? 'Mon Dec 7' : dates[Number(route[3])]} · {times[index]}</small> : undefined}
+        headerRight={catchup ? <Button onClick={() => go(`live/${item.id}`)}>Go live</Button> : undefined}
+        footerTitle={catchup ? title : undefined}
+        surfaceColor={catchup ? item.color : '#3c263a'}
+        playing={advancing}
+        onTogglePlay={() => { if (position === duration) setPosition(0); setPlaying(!advancing); }}
+        muted={muted}
+        onToggleMute={() => setMuted(!muted)}
+        onBack={back}
+        seekable
+        position={position}
+        duration={duration}
+        onSeekTo={setPosition}
+        onSeekBy={seek}
+        captions={captions}
+        onToggleCaptions={() => setCaptions(!captions)}
+        speed={speed}
+        onChangeSpeed={setSpeed}
+        isFullscreen={browserFullscreen}
+        onFullscreen={() => toggleBrowserFullscreen(frame.current)}
+        isTv={isTv}
+        autoFocusPlay
+      />
+    </div>;
+  }
+
   return <div ref={frame} className={`player ${mode} ${showQueue ? 'with-queue' : ''}`}>
-    <header><div><h1><IconButton label="Back" onClick={back}><ChevronLeft /></IconButton>{item.title}{episode && <span>{episode}</span>}</h1>
-      {catchup && <small className="accent">⌁ CATCH-UP · {Number(route[3] ?? 5) === 5 ? 'Mon Dec 7' : dates[Number(route[3])]} · {times[index]}</small>}
-      {youtube && <small>YouTube · {item.category}</small>}</div>
-      {catchup ? <Button onClick={() => go(`live/${item.id}`)}>Go live</Button> : youtube ? (showQueue && <small className="good">● Phone connected · Living Room TV</small>) : <div className="tools">
-        <IconButton label="Captions" aria-pressed={captions} onClick={() => setCaptions(!captions)}><Captions /></IconButton>
-        <IconButton label={muted ? 'Unmute' : 'Mute'} onClick={() => setMuted(!muted)}>{muted ? <VolumeX /> : <Volume2 />}</IconButton>
-        <IconButton label="Fullscreen" onClick={() => fullscreen(frame.current)}><Maximize /></IconButton>
-      </div>}
+    <header><div><h1><IconButton label="Back" onClick={back}><ChevronLeft /></IconButton>{item.title}</h1>
+      <small>YouTube · {item.category}</small></div>
+      {showQueue && <small className="good">● Phone connected · Living Room TV</small>}
     </header>
-    <div className="player-content"><div className="video-surface" style={{ backgroundColor: catchup || youtube ? item.color : '#3c263a' }}>
+    <div className="player-content"><div className="video-surface" style={{ backgroundColor: item.color }}>
       {captions && <span className="caption">[Simulated playback]</span>}
     </div>{showQueue && <aside className="panel phone-queue"><h2>Up next</h2><small>Added from phone</small>
       {queue.map((video, i) => <button key={video.id} className={i === 0 ? 'selected' : ''} onClick={() => go(`youtube-player/${video.id}`)}><Artwork item={video} /><span><strong>{video.title}</strong><small>{video.category} · {i === 0 ? 'Playing now' : clock(video.seconds ?? 0)}</small></span></button>)}
       <Button onClick={() => setState(current => ({ ...current, paired: false }))}>Disconnect phone</Button>
     </aside>}</div>
     <footer>
-      {catchup && <h2>{title}</h2>}
       <input className="seek" type="range" aria-label="Playback position" min="0" max={duration} value={position} onChange={event => setPosition(Number(event.target.value))} style={{ background: `linear-gradient(to right, var(--accent) ${position / duration * 100}%, var(--line) 0)` }} />
       <div className="playback-controls">
         <IconButton label={advancing ? 'Pause' : 'Play'} onClick={() => { if (position === duration) setPosition(0); setPlaying(!advancing); }}>{advancing ? <Pause /> : <Play />}</IconButton>
-        <Button aria-label="Back 10 seconds" onClick={() => seek(-10)}><RotateCcw />{mode !== 'video' && '10'}</Button>
-        <Button aria-label="Forward 10 seconds" onClick={() => seek(10)}>{mode !== 'video' && '10'}<RotateCw /></Button>
+        <Button aria-label="Back 10 seconds" onClick={() => seek(-10)}><RotateCcw />10</Button>
+        <Button aria-label="Forward 10 seconds" onClick={() => seek(10)}><RotateCw />10</Button>
         <span className="playback-time">{clock(position)} / {clock(duration)}</span>
-        {youtube && <Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />}
-        {!catchup && <IconButton label="Playback settings" onClick={() => setOptions(!options)}><Settings /></IconButton>}
-        <IconButton label="Fullscreen" onClick={() => fullscreen(frame.current)}><Maximize /></IconButton>
+        <Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />
+        <IconButton label="Playback settings" onClick={() => setOptions(!options)}><Settings /></IconButton>
+        {!isTv && <IconButton label={browserFullscreen ? 'Exit fullscreen' : 'Fullscreen'} onClick={() => toggleBrowserFullscreen(frame.current)}>{browserFullscreen ? <Minimize /> : <Maximize />}</IconButton>}
         {options && <select aria-label="Playback speed" value={speed} onChange={event => setSpeed(Number(event.target.value))}><option value={.5}>0.5×</option><option value={1}>1×</option><option value={1.5}>1.5×</option><option value={2}>2×</option></select>}
       </div>
     </footer>

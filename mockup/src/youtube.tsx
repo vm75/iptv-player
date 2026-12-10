@@ -1,40 +1,40 @@
 import { useState } from 'react';
-import { Heart, ListVideo, Smartphone } from 'lucide-react';
+import { Heart, Smartphone } from 'lucide-react';
 import { subscriptions, videos } from './catalog';
 import { useCards } from './library';
 import { matches, useSession } from './session';
-import { toggle } from './store';
-import { Button, Empty, Filter, Heading, Tabs } from './ui';
+import { browsePageSize, Button, Empty, Filter, Heading, BrowseLoadMarker } from './ui';
 
 export function YouTube() {
-  const { route, go, state, profile, updateProfile, setModal } = useSession();
+  const { route, go, state, profile, setModal } = useSession();
   const card = useCards();
   const channel = route[1] ?? '';
   const [text, setText] = useState('');
-  const [channelText, setChannelText] = useState('');
-  const [filter, setFilter] = useState('All videos');
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [oldest, setOldest] = useState(false);
-  const [pageSize, setPageSize] = useState(6);
-  const channelActive = channel && channel !== 'Favorites';
+  const [pageSize, setPageSize] = useState(browsePageSize);
   const filtered = videos.filter(item => matches(item.title, text) &&
-    (!channel || (channel === 'Favorites' ? profile.favorites.includes(item.id) || profile.channelFavorites.includes(item.category) : item.category === channel)) &&
-    (filter === 'All videos' || (filter === 'Unwatched' ? !profile.progress[item.id] : filter === 'Watched' ? profile.progress[item.id] >= 1 : profile.progress[item.id] > 0 && profile.progress[item.id] < 1)));
+    (!channel || item.category === channel) &&
+    (!favoritesOnly || profile.favorites.includes(item.id) || profile.channelFavorites.includes(item.category)));
   if (oldest) filtered.reverse();
-  return <><Heading title="YouTube"><Filter label="Filter videos..." value={text} change={setText} /><Button onClick={() => go('pair')}>Link with TV code</Button><Button onClick={() => go('settings/YouTube')}>Account</Button></Heading>
+  return <><Heading title="YouTube" browseToolbar="results">{state.google && <>
+    <Filter label="Search videos..." value={text} change={value => { setText(value); setPageSize(browsePageSize); }} />
+    <div className="browse-actions" role="group" aria-label="Video controls">
+      <Button primary={favoritesOnly} aria-pressed={favoritesOnly} onClick={() => { setFavoritesOnly(!favoritesOnly); setPageSize(browsePageSize); }}><Heart />Favorites</Button>
+      <select aria-label="Sort videos" value={oldest ? 'old' : 'new'} onChange={event => { setOldest(event.target.value === 'old'); setPageSize(browsePageSize); }}>
+        <option value="new">Newest first</option><option value="old">Oldest first</option>
+      </select>
+    </div>
+  </>}</Heading>
     {!state.google ? <section className="panel connection-empty"><h2>Connect YouTube</h2><p>Sign in with one Google account to load your subscriptions.</p><Button primary onClick={() => setModal({ type: 'google' })}>Connect Google</Button></section> :
-      <div className="youtube-layout"><aside className="panel subscriptions"><h3>Subscriptions (42)</h3>
-        <Filter label="Filter channels..." value={channelText} change={setChannelText} /><small>Unwatched videos</small>
-        {['', 'Favorites', ...subscriptions].filter(name => name === '' || name === 'Favorites' || matches(name, channelText)).map(name => <Button primary={channel === name} key={name} onClick={() => { setFilter('All videos'); setPageSize(6); go(name ? `youtube/${name}` : 'youtube'); }}>
-          <span className="monogram">{!name ? <ListVideo /> : name === 'Favorites' ? <Heart /> : name[0]}</span><strong>{name || 'All subscriptions'}</strong><small>{name ? ({ Favorites: 8, Veritasium: 3, 'Technology Connections': 2, 'Linus Tech Tips': 5, 'Marques Brownlee': 1, '3Blue1Brown': 1, 'Smarter Every Day': 2, Computerphile: 4, 'Tom Scott': 0 } as Record<string, number>)[name] : 42}</small>
+      <div className="browse-layout">
+        <aside className="panel categories subscriptions" data-browse-pane="subscriptions"><header><h3>Subscriptions (42)</h3></header>
+        {['', ...subscriptions].map(name => <Button key={name} primary={channel === name} aria-pressed={channel === name} onClick={() => { setPageSize(browsePageSize); go(name ? `youtube/${name}` : 'youtube'); }}>
+            <strong>{name || 'All subscriptions'}</strong><small>{name ? ({ Veritasium: 3, 'Technology Connections': 2, 'Linus Tech Tips': 5, 'Marques Brownlee': 1, '3Blue1Brown': 1, 'Smarter Every Day': 2, Computerphile: 4, 'Tom Scott': 0 } as Record<string, number>)[name] : 42}</small>
         </Button>)}</aside>
-        <section className="youtube-feed"><div className="feed-title">
-          {channelActive && <span className="avatar">{channel[0]}</span>}<div><h2>{channel || 'All subscriptions'}</h2><small>{channelActive ? 'Subscribed · 3 unwatched videos' : channel ? 'Favorite videos and channels' : '42 channels · newest uploads first'}</small></div>
-          {channelActive && <Button aria-pressed={profile.channelFavorites.includes(channel)} onClick={() => updateProfile(current => ({ ...current, channelFavorites: toggle(current.channelFavorites, channel) }))}><Heart fill="currentColor" />{profile.channelFavorites.includes(channel) ? 'Favorited' : 'Favorite'}</Button>}
-        </div><div className="feed-controls"><Tabs options={['All videos', 'Unwatched', channelActive ? 'Watched' : 'In progress']} value={filter} change={setFilter} />
-          <select aria-label="Sort videos" value={oldest ? 'old' : 'new'} onChange={event => setOldest(event.target.value === 'old')}><option value="new">Newest first</option><option value="old">Oldest first</option></select>
-        </div>
-        {filtered.length ? <div className="video-grid">{filtered.slice(0, pageSize).map(item => card(item, { favorite: true, caption: `${item.category} · ${item.meta}` }))}</div> : <Empty />}
-        {filtered.length > pageSize && <div className="show-more"><Button onClick={() => setPageSize(pageSize + 6)}>Show more videos</Button></div>}
+        <section className="youtube-feed" data-browse-pane="results" aria-label="YouTube videos">
+        {filtered.length ? <div className="poster-grid video-grid">{filtered.slice(0, pageSize).map(item => card(item, { favorite: true, caption: `${item.category} · ${item.meta}` }))}</div> : <Empty />}
+        <BrowseLoadMarker shown={pageSize} total={filtered.length} loadMore={() => setPageSize(current => current + browsePageSize)} />
         </section>
       </div>}
   </>;
