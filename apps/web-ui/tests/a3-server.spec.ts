@@ -17,6 +17,7 @@ test.beforeEach(async ({ page }) => {
     let holdWatched = false;
     let watchedMovie = false;
     let passwordConfigured = false;
+    let parentalPin = '', adultUnlocked = false;
     let ytWatched = false, ytConnected = false, ytFail = false, ytQueued = false;
     const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', channel_id: 'UC1234567890123456789012', published: '2026-01-01', watched: ytWatched });
     let watchedEpisode = false;
@@ -71,6 +72,18 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'password') {
         if (request.method === 'PUT') { if (request.body.token !== 'a'.repeat(64)) status = 403; else passwordConfigured = true; }
         data = { configured: passwordConfigured, can_reset: true };
+      }
+      else if (path === 'parental') {
+        if (request.method === 'PUT') {
+          if (request.body.reset && request.body.token !== 'a'.repeat(64)) status = 403;
+          else { parentalPin = request.body.pin; adultUnlocked = false; }
+        }
+        data = { configured: !!parentalPin, can_reset: true, unlocked: adultUnlocked && !!request.adultSession };
+      }
+      else if (path === 'parental/unlock') {
+        if (request.method === 'DELETE') { adultUnlocked = false; data = {unlocked:false}; }
+        else if (request.body.pin === parentalPin) { adultUnlocked = true; data = {session:'c'.repeat(64)}; }
+        else status = 403;
       }
       else if (path === 'portals') data = [{ id: 'test', label: 'Test portal' }];
       else if (path === 'profiles') {
@@ -622,7 +635,7 @@ test('latest YouTube subscription upload appears in Watch Next without a manual 
   await expect(menu).toBeVisible();
   await expect(menu.getByRole('button', { name: 'Remove subscription from Watch Next' })).toBeVisible();
   const dialog = page.getByRole('dialog', { name: 'Test YouTube upload' });
-  await expect(dialog.getByText(/automatically in Watch Next/)).toBeVisible();
+  await expect(dialog.getByText('Latest subscription upload.', {exact:true})).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Remove from Watch Next' })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Play on YouTube' }).click();
   await expect(dialog).toHaveCount(0);
@@ -751,4 +764,35 @@ test('Google device authorization renders a large square QR code and readable co
     const card = (await section.boundingBox())!;
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(card.x + card.width + 1);
   }
+});
+
+
+test('global PIN settings are separate from profile unlock and use aligned credential fields', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('link', {name:'Settings', exact:true}).click();
+  await page.getByRole('button',{name:'Set PIN using token',exact:true}).click();
+  const pin = page.getByRole('dialog',{name:'Reset parental PIN'});
+  const token = pin.getByLabel('Client token',{exact:true});
+  const next = pin.getByLabel('New PIN',{exact:true});
+  const confirm = pin.getByLabel('Confirm PIN',{exact:true});
+  await next.fill('1234'); await confirm.fill('1234');
+  await expect(pin.getByRole('button',{name:'Save PIN'})).toBeDisabled();
+  const first=(await token.boundingBox())!, second=(await next.boundingBox())!, third=(await confirm.boundingBox())!;
+  expect(Math.abs(first.x-second.x)).toBeLessThan(2);
+  expect(Math.abs(second.x-third.x)).toBeLessThan(2);
+  expect(second.y).toBeGreaterThan(first.y+first.height);
+  expect(third.y).toBeGreaterThan(second.y+second.height);
+  await token.fill('a'.repeat(64));
+  await pin.getByRole('button',{name:'Save PIN'}).click();
+  await expect(pin).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Change PIN',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Unlock adult channels',exact:true})).toHaveCount(0);
+  await page.locator('.settings-nav').getByRole('button',{name:'Profile Management',exact:true}).click();
+  await page.getByRole('button',{name:'Unlock adult channels',exact:true}).click();
+  const unlock=page.getByRole('dialog',{name:'Unlock adult channels'});
+  await unlock.getByLabel('PIN',{exact:true}).fill('1234');
+  await unlock.getByRole('button',{name:'Unlock',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Lock adult channels',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Lock adult channels',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Unlock adult channels',exact:true})).toBeVisible();
 });
