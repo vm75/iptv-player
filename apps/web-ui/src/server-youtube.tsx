@@ -71,13 +71,23 @@ export function YouTubeSettings({ api }: Props) {
       <small>{status.value?.connected ? 'Connected' : status.value?.configured ? 'Not connected' : 'Not configured'}</small></div>
       <Button disabled={busy || !status.value?.can_manage} onClick={() => status.value?.connected ? void disconnect() : void connect()}>{status.value?.connected ? 'Disconnect' : 'Connect Google'}</Button>
     </div>
-    {authorization && <div className="setting-block vertical">
+    {authorization && <section className="youtube-auth" aria-label="Google device authorization">
       <h3>Authorize on your phone or computer</h3>
-      <QRCodeSVG value={authorization.url} size={176} marginSize={4} title="Google device authorization URL" />
-      <p>{authorization.url}</p><p>Enter this code:</p>
-      <strong style={{ fontSize: '2rem', fontFamily: 'monospace', userSelect: 'all' }}>{authorization.user_code}</strong>
-      <Button onClick={() => void status.refresh()}>Check connection</Button>
-    </div>}
+      <div className="youtube-auth-layout">
+        <div className="youtube-auth-qr">
+          <QRCodeSVG value={authorization.url} size={240} marginSize={4} level="M" title="Google device authorization URL" />
+          <small>Scan with your phone</small>
+        </div>
+        <div className="youtube-auth-instructions">
+          <p className="muted">Scan the QR code or visit</p>
+          <strong className="youtube-auth-url">{authorization.url.replace(/^https:\/\//, '')}</strong>
+          <p className="muted">Enter this code:</p>
+          <strong className="youtube-auth-code">{authorization.user_code}</strong>
+          <p className="muted">Finish signing in on your other device.</p>
+          <Button onClick={() => void status.refresh()}>Check connection</Button>
+        </div>
+      </div>
+    </section>
     {status.error && <p role="alert">{status.error} <Button onClick={() => void status.refresh()}>Retry</Button></p>}
     {error && <p role="alert">{error}</p>}
     <p className="muted">Playback and resume are handled by the external YouTube app. Media Player marks a video watched when launched, not when playback finishes.</p>
