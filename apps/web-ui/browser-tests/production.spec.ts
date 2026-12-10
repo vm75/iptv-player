@@ -203,6 +203,13 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   await page.getByRole('link', { name: 'YouTube', exact: true }).click();
   await expect(page.locator('.subscriptions')).toBeVisible();
   await expect(page.locator('.subscriptions input')).toHaveCount(0);
+  await expect(page.locator('.subscriptions')).toHaveClass(/categories/);
+  await expect(page.getByRole('searchbox',{name:'Search YouTube',exact:true})).toBeVisible();
+  for(const width of [1440,900,390]){
+    await page.setViewportSize({width,height:800});
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  }
+  await page.setViewportSize({width:1440,height:900});
   await page.getByRole('button', { name: /Browser YouTube upload/ }).first().click();
   const popup = page.waitForEvent('popup');
   const watchedUpdate = page.waitForResponse(response =>
