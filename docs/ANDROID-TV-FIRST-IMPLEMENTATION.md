@@ -254,11 +254,11 @@ Implement the following subphases in order, using the shared React UI and platfo
 - The external player handles playback, resume, ads and SponsorBlock.
 - The owner accepted the milestone after completing the remaining verification checks. See [A5.1 verification](A5.1-VERIFICATION.md) and [known issues](KNOWN-ISSUES.md).
 
-#### A5.2 — Remaining core features and investigation
+#### A5.2 — Remaining core features
 
 - Finish personalization, collections, watch workflows, catch-up where supported, downloads, recordings and applicable Settings.
 - Support one independently managed YouTube connection per IPTV profile, including profiles with no connected account. Scope authorization, subscription feeds, Watch Next, favorites and watched state to the active profile. Profile switching must work on Android TV and browsers without requiring reauthorization; connect/disconnect and background refresh must not affect other profiles. Securely store credentials server-side, enforce profile isolation, and provide a safe migration from the existing shared connection without silently sharing credentials across profiles. Preserve A5.1 external playback and watched-on-launch behavior. Verify with two profiles connected to different Google accounts and a disconnected profile, including restart, switching, disconnect and isolation.
-- Replace manually entered server tokens with password-based login; investigate browser playback, missing artwork and multi-client lease/provider limits.
+- Replace manually entered server tokens with password-based login. Playback compatibility, artwork and concurrent playback investigation are deferred to A5.5a.
 - Inventory shared UI and navigation defects as features are exercised; defer broad UI polish.
 
 #### A5.3 — UI and navigation consolidation
@@ -268,6 +268,10 @@ Implement the following subphases in order, using the shared React UI and platfo
 #### A5.4 — Local Library (last planned feature)
 
 - Support server-local Jellyfin-organized folders, multiple user-configured libraries, existing per-folder metadata and artwork, and incremental scans. Do not require a Jellyfin server. Support authorized playback on both clients; preserve user files.
+
+#### A5.5a — Hardening
+
+- Investigate browser playback compatibility, missing artwork and authorized multi-client/provider concurrency limits. Keep the current single-stream guard until verified. Resolve or document findings before deciding whether a desktop wrapper is needed.
 
 #### A5.5 — Conditional desktop wrapper (last implementation step)
 

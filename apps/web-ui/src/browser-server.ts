@@ -45,7 +45,20 @@ export class BrowserServer implements ServerBridge {
     return this.list();
   }
 
+  async login(label: string, _url: string, client: string, password: string, allowHttpMedia = false) {
+    if (!window.isSecureContext) throw new Error('Open this server over trusted HTTPS.');
+    const result = await this.authorized().request('POST','/api/v1/login',{ client, password });
+    const token = (result.data as { token?: string } | undefined)?.token;
+    if (result.status === 429) throw new Error('Too many login attempts. Try again shortly.');
+    if (result.status !== 200 || !token || !/^[0-9a-f]{64}$/.test(token)) throw new Error('Login failed. Check client ID and password.');
+    return this.save(label, location.origin, token, allowHttpMedia);
+  }
+
   async remove(id: string) {
+    const token = this.grants().find(grant => grant.id === id)?.token;
+    if (token) {
+      try { await this.authorized(token).request('DELETE','/api/v1/login'); } catch { /* Forget local session even when offline. */ }
+    }
     this.write(this.grants().filter(grant => grant.id !== id));
     return this.list();
   }
@@ -82,6 +95,11 @@ export class BrowserServer implements ServerBridge {
           response = await fetch(path, {
             method, headers, keepalive: method === 'DELETE', body: body ? JSON.stringify(body) : undefined,
             mode: 'same-origin', credentials: 'omit', redirect: 'error', cache: 'no-store',
+            // Firefox follows the document's no-referrer policy by sending
+            // Origin: null on same-origin writes. Auth endpoints reject that.
+            // Override only these same-origin requests; never forward referrers
+            // to external sites or relax the server's origin validation.
+            referrerPolicy: 'same-origin',
             signal: AbortSignal.timeout(120_000),
           });
         } catch {

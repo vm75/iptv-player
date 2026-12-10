@@ -16,6 +16,7 @@ test.beforeEach(async ({ page }) => {
     let heldWatched: (() => void) | undefined;
     let holdWatched = false;
     let watchedMovie = false;
+    let passwordConfigured = false;
     let ytWatched = false, ytConnected = false, ytFail = false, ytQueued = false;
     const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', published: '2026-01-01', watched: ytWatched });
     let watchedEpisode = false;
@@ -64,6 +65,12 @@ test.beforeEach(async ({ page }) => {
       let data: any = {};
       let status = 200;
       if (path === 'health') data = { api: 1, status: 'ready' };
+      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true };
+      else if (path === 'collections') data = [];
+      else if (path === 'password') {
+        if (request.method === 'PUT') passwordConfigured = true;
+        data = { configured: passwordConfigured, can_reset: true };
+      }
       else if (path === 'portals') data = [{ id: 'test', label: 'Test portal' }];
       else if (path === 'profiles') {
         if (request.method === 'POST') {
@@ -460,15 +467,25 @@ test('series navigation separates actions from seasons and episodes', async ({ p
   const refresh = page.getByRole('button', { name: 'Refresh episodes' });
   const season = page.getByRole('button', { name: 'Season 1 1 episode', exact: true });
   const episode = page.getByRole('button', { name: 'Real episode' });
+  await expect(page.getByRole('button', { name: 'Download series', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Mark series watched', exact: true })).toBeEnabled();
   await play.focus();
-  await page.keyboard.press('ArrowRight');
-  await expect(refresh).toBeFocused();
+  for (const name of ['Add to collection', 'Download series', 'Mark series watched', 'Refresh episodes']) {
+    await page.keyboard.press('ArrowRight');
+    await expect(page.getByRole('button', { name, exact: true })).toBeFocused();
+  }
   await page.keyboard.press('ArrowRight');
   await expect(refresh).toBeFocused();
   await season.focus();
   await page.keyboard.press('ArrowRight');
   await expect(episode).toBeFocused();
   await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Mark watched', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Download episode', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByRole('button', { name: 'Mark watched', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
   await expect(episode).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(season).toBeFocused();
@@ -551,7 +568,7 @@ test('YouTube device sign-in and successful external handoff only mark launched 
   await page.getByRole('button', { name: 'YouTube Settings' }).click();
   await page.getByRole('button', { name: 'Connect Google' }).click();
   await expect(page.getByText('ABCD-EFGH', { exact: true })).toBeVisible();
-  await expect(page.getByText('https://www.google.com/device', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Google device authorization' }).getByText('www.google.com/device', { exact: true })).toBeVisible();
   await page.evaluate(() => (window as any).a3Test.connectYouTube());
   await page.getByRole('button', { name: 'Check connection' }).click();
   await expect(page.getByRole('button', { name: 'Disconnect', exact: true })).toBeVisible();
@@ -607,4 +624,115 @@ test('YouTube feed refresh keeps the active revision key when a server event lan
   await page.evaluate(() => (window as any).a3Test.releaseWatched());
   await expect(dialog).toHaveCount(0);
   await expect(page.getByText('No videos found')).toBeVisible();
+});
+
+test('settings tabs transfer focus to the active panel and back', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  for (const [tabName, controlName] of [['Portal Management', 'Choose connection'], ['YouTube', 'Connect Google']]) {
+    const tab = page.locator('.settings-nav').getByRole('button', { name: tabName, exact: true });
+    await tab.click();
+    const control = page.locator('.settings-main').getByRole('button', { name: controlName, exact: true });
+    await expect(control).toBeEnabled();
+    await tab.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(control).toBeFocused();
+    await page.keyboard.press('ArrowLeft');
+    await expect(tab).toBeFocused();
+  }
+});
+
+test('profile menu opens on current profile and Down selects the next profile', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Profile Management', exact: true }).click();
+  await page.getByRole('button', { name: '+ Add Profile', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Add profile' });
+  await editor.getByRole('textbox', { name: 'Profile name', exact: true }).fill('Family');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('Family', { exact: true })).toBeVisible();
+  const toggle = page.locator('.profile-control > button');
+  await expect(toggle).toContainText('Test profile');
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  const menu = page.locator('.profile-popover');
+  await expect(menu.getByRole('button', { name: 'Test profile', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(menu.getByRole('button', { name: 'Family', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(toggle).toBeFocused();
+});
+
+test('new collection dialog navigates from close to name before footer', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Favorites', exact: true }).click();
+  await page.getByRole('button', { name: 'Collections', exact: true }).click();
+  await page.getByRole('button', { name: 'New collection' }).click();
+  const dialog = page.getByRole('dialog', { name: 'New collection' });
+  const close = dialog.getByRole('button', { name: 'Close', exact: true });
+  const name = dialog.getByRole('textbox', { name: 'Collection name', exact: true });
+  await close.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(name).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(close).toBeFocused();
+});
+
+test('token connection can set and reset its password in Settings', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  const set = page.getByRole('button', { name: 'Set password', exact: true });
+  await set.click();
+  const dialog = page.getByRole('dialog', { name: 'Set password', exact: true });
+  await dialog.getByLabel('New password', { exact: true }).fill('initial-test-password');
+  await dialog.getByLabel('Confirm password', { exact: true }).fill('different-password');
+  await expect(dialog.getByRole('button', { name: 'Save password' })).toBeDisabled();
+  await dialog.getByLabel('Confirm password', { exact: true }).fill('initial-test-password');
+  await dialog.getByRole('button', { name: 'Save password' }).click();
+  await expect(page.getByText('Password saved. Existing password sessions have been signed out.')).toBeVisible();
+  await page.getByRole('button', { name: 'Reset password', exact: true }).click();
+  const reset = page.getByRole('dialog', { name: 'Reset password', exact: true });
+  const newPassword = reset.getByLabel('New password', { exact: true });
+  const confirmPassword = reset.getByLabel('Confirm password', { exact: true });
+  await expect(newPassword).toBeVisible();
+  await expect(confirmPassword).toBeVisible();
+  const first = (await newPassword.boundingBox())!;
+  const second = (await confirmPassword.boundingBox())!;
+  expect(first.width).toBeGreaterThan(240);
+  expect(first.height).toBeGreaterThanOrEqual(48);
+  expect(Math.abs(first.x - second.x)).toBeLessThan(2);
+  expect(Math.abs(first.width - second.width)).toBeLessThan(2);
+  expect(second.y).toBeGreaterThan(first.y + first.height);
+  await reset.getByRole('button', { name: 'Close', exact: true }).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(newPassword).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(confirmPassword).toBeFocused();
+  await reset.getByLabel('New password', { exact: true }).fill('replacement-test-password');
+  await reset.getByLabel('Confirm password', { exact: true }).fill('replacement-test-password');
+  await reset.getByRole('button', { name: 'Save password' }).click();
+  await expect(reset).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.filter(
+    (r: any) => r.path === '/api/v1/password' && r.method === 'PUT').length)).toBe(2);
+});
+
+test('Google device authorization renders a large square QR code and readable code', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.locator('.settings-nav').getByRole('button', { name: 'YouTube', exact: true }).click();
+  await page.getByRole('button', { name: 'Connect Google', exact: true }).click();
+  const section = page.getByRole('region', { name: 'Google device authorization' });
+  const qr = section.locator('.youtube-auth-qr > svg');
+  await expect(qr).toBeVisible();
+  await expect(section.getByText('ABCD-EFGH', { exact: true })).toBeVisible();
+  await expect(section.getByText('www.google.com/device', { exact: true })).toBeVisible();
+  for (const viewport of [{ width: 1440, height: 810 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const bounds = (await qr.boundingBox())!;
+    expect(bounds.width).toBeGreaterThanOrEqual(180);
+    expect(Math.abs(bounds.width - bounds.height)).toBeLessThan(2);
+    const card = (await section.boundingBox())!;
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(card.x + card.width + 1);
+  }
 });

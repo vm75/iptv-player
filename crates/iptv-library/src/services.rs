@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 12 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 13 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -136,7 +136,32 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             PRAGMA user_version=12;"))?;
         tx.commit()?;
     }
+    if version < 13 {
+        let tx=db.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS client_passwords(
+            client TEXT PRIMARY KEY NOT NULL,
+            binding BLOB NOT NULL CHECK(length(binding)=32),
+            hash TEXT NOT NULL
+        );
+        PRAGMA user_version=13;")?;
+        tx.commit()?;
+    }
     Ok(())
+}
+
+impl Library {
+    /// Server authentication only: the binding ties a password to its provisioned grant.
+    pub fn client_password(&self, client: &str, binding: &[u8;32]) -> Result<Option<String>> {
+        self.db.query_row("SELECT hash FROM client_passwords WHERE client=?1 AND binding=?2",
+            params![client,&binding[..]], |row| row.get(0)).optional()
+    }
+
+    pub fn set_client_password(&self, client: &str, binding: &[u8;32], hash: &str) -> Result<()> {
+        self.db.execute("INSERT INTO client_passwords(client,binding,hash) VALUES(?1,?2,?3)
+            ON CONFLICT(client) DO UPDATE SET binding=excluded.binding,hash=excluded.hash",
+            params![client,&binding[..],hash])?;
+        Ok(())
+    }
 }
 
 fn migrate_portal_account_keys(db: &Connection) -> Result<()> {
@@ -355,7 +380,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db, server_favorites: false };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),12);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),13);
     }
     #[test]
     fn v2_episode_cache_and_legacy_watch_upgrade_without_losing_state() {

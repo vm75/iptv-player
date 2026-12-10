@@ -597,3 +597,42 @@ fn filename_reservations_avoid_existing_files_and_keep_series_numbers() {
         "The Show-S04E02.mkv"
     );
 }
+
+#[tokio::test]
+async fn scoped_worker_preserves_other_portal_and_waits_for_playback_guard() {
+    let fixture = FixtureDir::new();
+    let path = fixture.0.join("library.sqlite");
+    let mut db = Library::open(&path).unwrap();
+    let target = TransferTarget::Episode { movie:"10".into(),season:"1".into(),episode:"1".into(),number:Some("1".into()) };
+    db.cache_series_nodes("one", "10", None, &[iptv_library::SeriesNode {
+        id: "1".into(), title: "Season 1".into(), number: Some("1".into()),
+    }]).unwrap();
+    db.cache_series_nodes("one", "10", Some("1"), &[iptv_library::SeriesNode {
+        id: "1".into(), title: "Episode 1".into(), number: Some("1".into()),
+    }]).unwrap();
+    let id = db.enqueue_transfer("one",&target,"Series · Season 1 · Episode 1").unwrap().unwrap();
+    let other = db.enqueue_transfer("two",&target,"Other").unwrap().unwrap();
+    db.claim_transfer("two",false).unwrap().unwrap();
+    let other_live = db.enqueue_transfer("two",&TransferTarget::Live("5".into()),"Other channel").unwrap().unwrap();
+    drop(db);
+    let (portal,mut requests) = mpsc::unbounded_channel();
+    let store = Store::new(Library::open(path).unwrap());
+    let permit = Arc::new(tokio::sync::Semaphore::new(1));
+    let occupied = permit.clone().acquire_owned().await.unwrap();
+    let worker = Transfers::open_scoped(fixture.0.clone(),store.clone(),portal,"one".into(),permit.clone()).unwrap();
+    worker.connected("one".into());
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(requests.try_recv().is_err());
+    assert_eq!(worker.list("one".into()).await.unwrap()[0].state,TransferState::Queued);
+    assert_eq!(store.run(move |db| db.transfer("two",other)).await.unwrap().state,TransferState::Running);
+    assert_eq!(store.run(move |db| db.transfer("two",other_live)).await.unwrap().state,TransferState::Queued);
+    drop(occupied);
+    let command = tokio::time::timeout(Duration::from_secs(3),requests.recv()).await.unwrap().unwrap();
+    let Command::Capture { account, reply, .. } = command else { panic!("expected capture"); };
+    assert_eq!(account,"one");
+    assert!(permit.try_acquire().is_err());
+    worker.stop("one".into(),id).await.unwrap();
+    wait_for(&worker,"one",id,TransferState::Canceled).await;
+    assert!(reply.is_closed());
+    worker.shutdown().await;
+}

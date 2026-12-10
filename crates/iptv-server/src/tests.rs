@@ -73,7 +73,7 @@ async fn profile_request(router: &Router, method: &str, path: &str, token: Optio
 #[tokio::test]
 async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data() {
     let fixture = Fixture::new();
-    let app = App::new(fixture.config("http://127.0.0.1:9")).unwrap();
+    let app = App::new_for_test(fixture.config("http://127.0.0.1:9"),None).unwrap();
     let key = app.portals["one"].key.clone();
     app.store.run(move |db| {
         db.category(&key, "movie", "category", "Movies")?;
@@ -136,6 +136,24 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
     assert_eq!(next[0]["item"]["kind"], "episode");
     assert_eq!(next[0]["episode"][2], "one");
     assert_eq!(next[0]["catalog_id"], "catalog-show");
+    assert_eq!(request(&router, "PUT", "/api/v1/watch", Some(A),
+        Some(json!({"kind":"season","id":"catalog-show","season":"season","watched":true}))).await.0, StatusCode::OK);
+    assert_eq!(request(&router, "GET", series, Some(A), None).await.1["caught_up"], true);
+    assert_eq!(request(&router, "GET", series, Some(B), None).await.1["caught_up"], false);
+    assert_eq!(request(&router, "PUT", "/api/v1/watch", Some(A),
+        Some(json!({"kind":"series","id":"catalog-show","watched":false}))).await.0, StatusCode::OK);
+    assert_eq!(request(&router, "GET", series, Some(A), None).await.1["episodes"][1]["watched"], false);
+    let (status, collection) = request(&router,"POST","/api/v1/collections",Some(A),Some(json!({"name":"My movies"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let collection_path = format!("/api/v1/collections/{}",collection["id"].as_i64().unwrap());
+    let item_path = format!("{collection_path}/items");
+    let add = json!({"kind":"movie","id":"same-id","action":"add"});
+    assert_eq!(request(&router,"PUT",&item_path,Some(B),Some(add.clone())).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(request(&router,"PUT",&item_path,Some(A),Some(add)).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET",&collection_path,Some(A),None).await.1[0]["title"],"One movie");
+    assert_eq!(request(&router,"GET",&collection_path,Some(B),None).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(request(&router,"DELETE",&collection_path,Some(B),None).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(request(&router,"DELETE",&collection_path,Some(A),None).await.0,StatusCode::OK);
     // A single connection may create additional profiles, without acquiring another
     // administrator-provisioned profile or any profile on another portal.
     let (status, child) = request(&router,"POST","/api/v1/profiles",Some(A),Some(json!({"name":"Guest"}))).await;
@@ -198,9 +216,22 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
                         json!({"total_items":1,"max_page_items":1,"data":[{"id":"92","episode_id":"92","name":"Episode 1","is_episode":true,"series_number":1}]}),
                     "get_ordered_list" if query.contains_key("movie_id") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"8","is_file":true,"cmd":"/media/file_8.mpg"}]}),
                     "get_ordered_list" if query.get("category").is_some_and(|id| id == "5") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"9","name":"Series","is_series":true}]}),
-                    "get_ordered_list" if query.get("genre").is_some_and(|id| id == "6") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"10","name":"Channel"}]}),
+                    "get_ordered_list" if query.get("genre").is_some_and(|id| id == "6") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"10","name":"Channel","archive":1}]}),
                     "get_ordered_list" => json!({"total_items":1,"max_page_items":1,"data":[{"id":"7","name":"Movie","screenshot_uri":"/catalog.png"}]}),
                     "get_movie_details" => json!({"name":"Movie","plot":"Fixture description","cmd":"secret","poster":"/poster.png"}),
+                    "get_simple_data_table" => {
+                        assert_eq!(query.get("type").map(String::as_str),Some("epg"));
+                        assert_eq!(query.get("ch_id").map(String::as_str),Some("10"));
+                        json!({"total_items":3,"max_page_items":3,"data":[
+                            {"id":"101","ch_id":"10","name":"Archived show","mark_archive":1,"start_timestamp":1700000000,"stop_timestamp":1700001800},
+                            {"id":"102","ch_id":"10","name":"Not archived","mark_archive":0,"start_timestamp":1700001800,"stop_timestamp":1700003600},
+                            {"id":"103","ch_id":"99","name":"Wrong channel","mark_archive":1,"start_timestamp":1700000000,"stop_timestamp":1700001800}
+                        ]})
+                    }
+                    "create_link" if query.get("type").is_some_and(|kind|kind=="tv_archive") => {
+                        assert_eq!(query.get("cmd").map(String::as_str),Some("auto /media/101.mpg"));
+                        json!({"cmd":"ffmpeg https://media.invalid/archive?token=fixture"})
+                    }
                     "create_link" => json!({"cmd":"ffmpeg https://media.invalid/movie?token=fixture"}),
                     _ => panic!("unexpected fixture operation"),
                 };
@@ -211,7 +242,7 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, fixture_router).await.unwrap(); });
     let fixture = Fixture::new();
-    let app = App::new(fixture.config(&url)).unwrap();
+    let app = App::new_for_test(fixture.config(&url),None).unwrap();
     let router = api::router(app.clone());
     for category in [Value::Null, json!("4")] {
         assert_eq!(request(&router, "POST", "/api/v1/catalog/refresh", Some(A),
@@ -313,6 +344,21 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
         assert_eq!(request(&router,"GET",&format!("/api/v1/catalog?kind=movie&sort={sort}"),Some(A),None).await.0,StatusCode::BAD_REQUEST);
     }
     assert_eq!(request(&router,"GET","/api/v1/catalog?kind=live&sort=updated",Some(A),None).await.0,StatusCode::BAD_REQUEST);
+    let archive = "/api/v1/catchup?id=10&date=2023-11-14";
+    assert_eq!(request(&router,"GET",archive,Some(C),None).await.0,StatusCode::NOT_FOUND);
+    let (status,programs) = request(&router,"GET",archive,Some(A),None).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(programs["items"].as_array().unwrap().len(),1);
+    assert_eq!(programs["items"][0]["id"],"101");
+    assert!(!programs.to_string().contains("cmd"));
+    let valid = json!({"kind":"catchup","id":"10","date":"2023-11-14","program":"101"});
+    let invalid = json!({"kind":"catchup","id":"10","date":"2023-11-14","program":"102"});
+    assert_eq!(request(&router,"POST","/api/v1/playback",Some(A),Some(invalid)).await.0,StatusCode::BAD_GATEWAY);
+    let (status,lease) = request(&router,"POST","/api/v1/playback",Some(A),Some(valid)).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(lease["url"],"https://media.invalid/archive?token=fixture");
+    let path = format!("/api/v1/playback/{}",lease["id"].as_i64().unwrap());
+    assert_eq!(request(&router,"DELETE",&path,Some(A),None).await.0,StatusCode::OK);
     app.stop().await;
     server.abort();
 }
@@ -346,7 +392,7 @@ async fn websocket_filters_account_and_profile_and_reconnects() {
         }).await.unwrap()
     }
     let fixture=Fixture::new();
-    let app=App::new(fixture.config("http://127.0.0.1:9")).unwrap();
+    let app=App::new_for_test(fixture.config("http://127.0.0.1:9"),None).unwrap();
     let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr=listener.local_addr().unwrap();
     let router=api::router(app.clone());
@@ -376,7 +422,7 @@ async fn websocket_filters_account_and_profile_and_reconnects() {
 #[tokio::test]
 async fn youtube_endpoints_require_a_server_grant_and_have_no_callback() {
     let fixture = Fixture::new();
-    let app = App::new(fixture.config("http://127.0.0.1:9")).unwrap();
+    let app = App::new_for_test(fixture.config("http://127.0.0.1:9"),None).unwrap();
     let router = api::router(app.clone());
     for endpoint in ["status","subscriptions","videos","queue"] {
         let path = format!("/api/v1/youtube/{endpoint}");
@@ -387,5 +433,120 @@ async fn youtube_endpoints_require_a_server_grant_and_have_no_callback() {
     let status = request(&router,"GET","/api/v1/youtube/status",Some(A),None).await.1;
     assert_eq!(status["configured"],false);
     assert_eq!(status["connected"],false);
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn saved_media_is_account_scoped_ranged_and_revocable() {
+    use iptv_library::TransferTarget;
+    let fixture = Fixture::new();
+    let root = fixture.dir.join("downloads");
+    let app = App::new_for_test(fixture.config("http://127.0.0.1:9"),Some(root.clone())).unwrap();
+    let key = app.portals["one"].key.clone();
+    let id = app.store.run(move |db| {
+        let id = db.enqueue_transfer(&key,&TransferTarget::Movie("7".into()),"Saved movie")?.unwrap();
+        assert_eq!(db.claim_transfer(&key,false)?.unwrap().id,id);
+        db.finish_transfer(&key,id,10,None,false,||Ok(()))?;
+        Ok::<_,rusqlite::Error>(id)
+    }).await.unwrap();
+    let file = root.join(format!("{id}.mkv"));
+    fs::write(&file,b"0123456789").unwrap();
+    let router = api::router(app.clone());
+    assert_eq!(request(&router,"GET","/api/v1/transfers",None,None).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&router,"GET","/api/v1/transfers",Some(A),None).await.1["items"][0]["id"],id);
+    assert_eq!(request(&router,"GET","/api/v1/transfers",Some(C),None).await.1["items"],json!([]));
+    let payload = json!({"kind":"saved","id":id.to_string()});
+    assert_eq!(request(&router,"POST","/api/v1/playback",Some(C),Some(payload.clone())).await.0,StatusCode::NOT_FOUND);
+    let (status,lease) = request(&router,"POST","/api/v1/playback",Some(A),Some(payload)).await;
+    assert_eq!(status,StatusCode::OK);
+    let url = lease["url"].as_str().unwrap();
+    let session = format!("/api/v1/playback/{}",lease["id"].as_i64().unwrap());
+    let transfer = format!("/api/v1/transfers/{id}");
+    let response = router.clone().oneshot(Request::builder().uri(url).header("range","bytes=2-5").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(),StatusCode::PARTIAL_CONTENT);
+    assert_eq!(response.headers()["content-range"],"bytes 2-5/10");
+    assert_eq!(&to_bytes(response.into_body(),100).await.unwrap()[..],b"2345");
+    let wrong = format!("/api/v1/saved/stream/a/{}","0".repeat(64));
+    assert_eq!(request(&router,"GET",&wrong,None,None).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(request(&router,"DELETE",&transfer,Some(A),None).await.0,StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(request(&router,"DELETE",&session,Some(A),None).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET",url,None,None).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(request(&router,"DELETE",&transfer,Some(A),None).await.0,StatusCode::OK);
+    assert!(!file.exists());
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn token_sets_persistent_password_and_reset_revokes_only_its_client() {
+    let fixture = Fixture::new();
+    let url = "http://127.0.0.1:9";
+    let app = App::new_for_test(fixture.config(url),None).unwrap();
+    let router = api::router(app.clone());
+    let path = "/api/v1/password";
+    let old = "original-password";
+    let new = "replacement-password";
+    let other = "independent-password";
+    assert_eq!(request(&router,"GET",path,None,None).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&router,"PUT",path,None,Some(json!({"password":old}))).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&router,"GET",path,Some(A),None).await.1,json!({"configured":false,"can_reset":true}));
+    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":"short"}))).await.0,StatusCode::BAD_REQUEST);
+    assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":old}))).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":old}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET",path,Some(B),None).await.1["configured"],false);
+    assert_eq!(request(&router,"PUT",path,Some(B),Some(json!({"password":other}))).await.0,StatusCode::OK);
+    let (status, body)=request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":old}))).await;
+    assert_eq!(status,StatusCode::OK);
+    let first=body["token"].as_str().unwrap().to_owned();
+    assert_eq!(first.len(),64);
+    assert_ne!(first,A);
+    let (status, body)=request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":old}))).await;
+    assert_eq!(status,StatusCode::OK);
+    let second=body["token"].as_str().unwrap().to_owned();
+    assert_ne!(first,second);
+    let (status, body)=request(&router,"POST","/api/v1/login",None,Some(json!({"client":"b","password":other}))).await;
+    assert_eq!(status,StatusCode::OK);
+    let independent=body["token"].as_str().unwrap().to_owned();
+    assert_eq!(request(&router,"GET",path,Some(&first),None).await.1,json!({"configured":true,"can_reset":false}));
+    assert_eq!(request(&router,"PUT",path,Some(&first),Some(json!({"password":new}))).await.0,StatusCode::FORBIDDEN);
+    let binding=app.password_binding("a").unwrap();
+    let hash=app.store.run(move |db| db.client_password("a",&binding)).await.unwrap().unwrap();
+    assert!(hash.starts_with("pbkdf2-sha256$600000$"));
+    assert!(!hash.contains(old));
+    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":new}))).await.0,StatusCode::OK);
+    for token in [&first,&second] {
+        assert_eq!(request(&router,"GET","/api/v1/portals",Some(token),None).await.0,StatusCode::UNAUTHORIZED);
+    }
+    for token in [A,independent.as_str()] {
+        assert_eq!(request(&router,"GET","/api/v1/portals",Some(token),None).await.0,StatusCode::OK);
+    }
+    assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":old}))).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":new}))).await.0,StatusCode::OK);
+    app.stop().await;
+    drop(router);
+    drop(app);
+
+    for id in ["one","two"] { fs::remove_file(fixture.dir.join(format!("{id}.json"))).unwrap(); }
+    let app=App::new_for_test(fixture.config(url),None).unwrap();
+    let router=api::router(app.clone());
+    assert_eq!(request(&router,"GET",path,Some(A),None).await.1["configured"],true);
+    let (status,body)=request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":new}))).await;
+    assert_eq!(status,StatusCode::OK);
+    let token=body["token"].as_str().unwrap();
+    assert_eq!(request(&router,"DELETE","/api/v1/login",Some(token),None).await.1["revoked"],true);
+    assert_eq!(request(&router,"GET","/api/v1/portals",Some(token),None).await.0,StatusCode::UNAUTHORIZED);
+    app.stop().await;
+    drop(router);
+    drop(app);
+
+    for id in ["one","two"] { fs::remove_file(fixture.dir.join(format!("{id}.json"))).unwrap(); }
+    let mut config=fixture.config(url);
+    let rotated="d".repeat(64);
+    config.clients[0].token=rotated.clone();
+    let app=App::new_for_test(config,None).unwrap();
+    let router=api::router(app.clone());
+    assert_eq!(request(&router,"GET",path,Some(&rotated),None).await.1["configured"],false);
+    assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":new}))).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&router,"PUT",path,Some(&rotated),Some(json!({"password":new}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":new}))).await.0,StatusCode::OK);
     app.stop().await;
 }

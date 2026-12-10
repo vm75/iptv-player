@@ -77,6 +77,17 @@ pub struct Transfers {
 
 impl Transfers {
     pub fn open(root: PathBuf, store: Store, portal: PortalSender) -> Result<Self, String> {
+        Self::open_inner(root, store, portal, None, None)
+    }
+
+    /// Server workers are permanently scoped to a portal and share its playback permit.
+    pub fn open_scoped(root: PathBuf, store: Store, portal: PortalSender, account: String,
+        permit: std::sync::Arc<tokio::sync::Semaphore>) -> Result<Self, String> {
+        Self::open_inner(root, store, portal, Some(account), Some(permit))
+    }
+
+    fn open_inner(root: PathBuf, store: Store, portal: PortalSender, scope: Option<String>,
+        permit: Option<std::sync::Arc<tokio::sync::Semaphore>>) -> Result<Self, String> {
         let mut directory = fs::DirBuilder::new();
         directory.recursive(true);
         #[cfg(unix)]
@@ -87,12 +98,16 @@ impl Transfers {
         directory
             .create(&root)
             .map_err(|_| "Could not create the downloads directory.")?;
+        let lock_name = if let Some(account) = &scope {
+            use sha2::{Digest, Sha256};
+            format!(".lock-{:x}", Sha256::digest(account.as_bytes()))
+        } else { ".lock".into() };
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(root.join(".lock"))
+            .open(root.join(lock_name))
             .map_err(|_| "Could not open the download queue lock.")?;
         lock.try_lock()
             .map_err(|_| "The download queue is already open.")?;
@@ -102,6 +117,8 @@ impl Transfers {
             root: root.clone(),
             store: store.clone(),
             portal,
+            scope,
+            permit,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -333,14 +350,18 @@ struct Worker {
     root: PathBuf,
     store: Store,
     portal: PortalSender,
+    scope: Option<String>,
+    permit: Option<std::sync::Arc<tokio::sync::Semaphore>>,
 }
 
 impl Worker {
     async fn recover(&self) -> Result<(), String> {
         let root = self.root.clone();
+        let scope = self.scope.clone();
         self.store
             .run(move |db| {
                 for (account, job) in db.interrupted_transfers()? {
+                    if scope.as_ref().is_some_and(|scope| scope != &account) { continue; }
                     let bytes = published_size(&root, &job);
                     if bytes > 0 {
                         db.recover_published_transfer(job.id, bytes)?;
@@ -356,7 +377,8 @@ impl Worker {
                     }
                     let _ = fs::remove_file(partial_path(&root, job.id));
                 }
-                db.cancel_pending_recordings(None)
+                if let Some(scope) = scope { db.cancel_account_recordings(&scope) }
+                else { db.cancel_pending_recordings(None) }
             })
             .await
     }
@@ -368,11 +390,25 @@ impl Worker {
                 return;
             }
             if let Some(account) = current.account {
+                if self.scope.as_ref().is_some_and(|scope| scope != &account) { return; }
+                let _permit = if let Some(permit) = &self.permit {
+                    // Never interrupt a Play request just to poll an empty queue.
+                    let scope = account.clone();
+                    if !self.store.run(move |db| db.has_queued_transfer(&scope,live)).await.unwrap_or(false) {
+                        tokio::time::sleep(POLL).await;
+                        continue;
+                    }
+                    match permit.clone().try_acquire_owned() {
+                        Ok(permit) => Some(permit),
+                        Err(_) => { tokio::time::sleep(POLL).await; continue; }
+                    }
+                } else { None };
+                let scoped = self.scope.is_some();
                 let scope = account.clone();
                 match self
                     .store
                     .run(move |db| {
-                        if live {
+                        if live && !scoped {
                             db.cancel_pending_recordings(Some(&scope))?;
                         }
                         db.claim_transfer(&scope, live)

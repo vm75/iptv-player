@@ -6,7 +6,7 @@ const directions: Record<string, [number, number]> = {
   ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
 };
 const textInputTypes = ['search', 'text', 'password', 'url', 'email', 'number', 'tel'];
-const zone = '[data-focus-zone],.rail,.categories,.channel-list,.episode-list,nav';
+const zone = '[data-focus-zone],.rail,.categories,.channel-list,.season-list,.episode-list,.settings-nav,.settings-main,.profile-popover,nav';
 const topControls = 'header,.shelf-heading,.tabs,.detail-hero .actions,.feed-title,.feed-controls,.filter';
 const scrollable = 'main,.rail,.sidebar nav,.channel-list,.phone-queue';
 const surface = () => document.querySelector('dialog[open],.tv-fullscreen') ?? document;
@@ -84,6 +84,84 @@ export function useDirectionalFocus() {
         return;
       }
       const [dx, dy] = axis;
+      // Settings is a two-pane view. Do not require vertical overlap with the
+      // selected tab: the panel's first control may sit much higher or lower.
+      const settingsNav = active.closest('.settings-nav');
+      const settingsMain = active.closest('.settings-main');
+      if (dx > 0 && settingsNav) {
+        const first = candidates.find(element => element.closest('.settings-main'));
+        if (first) focus(first);
+        event.preventDefault();
+        return;
+      }
+      if (dx < 0 && settingsMain) {
+        const panelControls = candidates.filter(element => settingsMain.contains(element));
+        if (active === panelControls[0]) {
+          const tab = candidates.find(element => element.matches('.settings-nav [aria-pressed="true"]'));
+          if (tab) focus(tab);
+          event.preventDefault();
+          return;
+        }
+      }
+      // A newly opened profile menu starts at the active profile. Keep vertical
+      // traversal inside it instead of jumping back into the underlying shell.
+      const profileMenu = active.closest('.profile-popover');
+      if (profileMenu && dy) {
+        const items = candidates.filter(element => profileMenu.contains(element));
+        const next = items[items.indexOf(active) + dy];
+        if (next) focus(next);
+        event.preventDefault();
+        return;
+      }
+      // The close button is usually at the far right of a dialog; geometry
+      // alone can skip its body and jump directly to the footer.
+      const dialog = active.closest('dialog[open]');
+      if (dialog && dy) {
+        const controls = candidates.filter(element => dialog.contains(element));
+        const close = controls.find(element => element.closest('header'));
+        const body = controls.find(element => !element.closest('header,footer'));
+        if (dy > 0 && active === close) {
+          const next = body ?? controls.find(element => element.closest('footer'));
+          if (next) focus(next);
+          event.preventDefault();
+          return;
+        }
+        if (dy < 0 && active === body && close) {
+          focus(close);
+          event.preventDefault();
+          return;
+        }
+      }
+      // Details actions can wrap at TV widths. Traverse their declared order
+      // horizontally so added actions stay reachable without jumping to seasons.
+      const detailActions = active.closest('.detail-hero .actions');
+      if (dx && detailActions) {
+        const actions = candidates.filter(element => detailActions.contains(element));
+        const next = actions[actions.indexOf(active) + dx];
+        if (next) focus(next);
+        event.preventDefault();
+        return;
+      }
+      const seasonList = active.closest('.season-list');
+      const episodeLayout = active.closest('.episode-layout');
+      if (dx > 0 && seasonList && episodeLayout) {
+        const first = candidates.find(element => episodeLayout.contains(element) && element.matches('.episode-list .row-main'));
+        if (first) focus(first);
+        event.preventDefault();
+        return;
+      }
+      const episodeRow = active.closest('.episode-list .row');
+      if (dx && episodeRow && episodeLayout) {
+        const rowControls = candidates.filter(element => episodeRow.contains(element));
+        const next = rowControls[rowControls.indexOf(active) + dx];
+        if (next) focus(next);
+        else if (dx < 0) {
+          const season = candidates.find(element => episodeLayout.contains(element) && element.matches('.season-list [aria-pressed="true"]'));
+          if (season) focus(season);
+        }
+        event.preventDefault();
+        return;
+      }
       const homeShelf = isTv ? active.closest('.home > .shelf') : null;
       if (homeShelf && dy) {
         event.preventDefault();

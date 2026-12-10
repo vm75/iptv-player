@@ -6,13 +6,13 @@ use reqwest::{Client, Url};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::{HashMap, HashSet}, fs, io::Write, path::{Path as FsPath, PathBuf}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{collections::{HashMap, HashSet}, fs, io::Write, sync::Arc, path::{Path as FsPath, PathBuf}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use tokio::sync::Mutex;
 
 const SCOPE: &str = "https://www.googleapis.com/auth/youtube.readonly";
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 
-struct Settings { id: String, secret: String, owner: String, key: LessSafeKey, path: PathBuf }
+struct Settings { id: String, secret: String, key: LessSafeKey, path: PathBuf }
 struct Pending { device_code: String, user_code: String, url: String, until: Instant, next_poll: Instant, interval: Duration }
 struct Access { token: String, until: Instant }
 #[derive(Default)]
@@ -22,10 +22,20 @@ struct Account { refresh: Option<String>, access: Option<Access>, pending: Optio
 pub struct Youtube {
     http: Client,
     config: Option<Settings>,
+    profiles: Mutex<HashMap<i64, Arc<ProfileYoutube>>>,
+}
+
+#[derive(Default)]
+struct ProfileYoutube {
     account: Mutex<Account>,
     cache: Mutex<HashMap<String, (Instant, Value)>>,
     feed: Mutex<Option<(Instant, Value)>>,
 }
+
+fn credential_path(config: &Settings, profile: i64) -> PathBuf {
+    config.path.with_extension(format!("profile-{profile}.enc"))
+}
+fn credential_aad(profile: i64) -> String { format!("iptv-youtube-profile-v2:{profile}") }
 
 fn random() -> Result<String> {
     let mut bytes = [0u8; 32];
@@ -40,23 +50,24 @@ fn key_from_hex(value: &str) -> std::result::Result<LessSafeKey, String> {
     }
     Ok(LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &bytes).map_err(|_| "Invalid YouTube encryption key")?))
 }
-fn seal(key: &LessSafeKey, token: &str) -> std::result::Result<Vec<u8>, String> {
+fn seal(key: &LessSafeKey, profile: i64, token: &str) -> std::result::Result<Vec<u8>, String> {
     let mut nonce = [0; 12];
     getrandom::fill(&mut nonce).map_err(|_| "Cannot generate nonce")?;
     let mut data = token.as_bytes().to_vec();
-    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(b"iptv-youtube-v1"), &mut data)
+    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(credential_aad(profile).as_bytes()), &mut data)
         .map_err(|_| "Cannot encrypt YouTube credentials")?;
     let mut out = nonce.to_vec(); out.extend(data); Ok(out)
 }
-fn unseal(key: &LessSafeKey, mut data: Vec<u8>) -> std::result::Result<String, String> {
+fn unseal(key: &LessSafeKey, profile: i64, mut data: Vec<u8>) -> std::result::Result<String, String> {
     if data.len() < 28 || data.len() > 16384 { return Err("Invalid encrypted credentials".into()); }
     let nonce: [u8; 12] = data[..12].try_into().map_err(|_| "Invalid nonce")?;
-    let token = key.open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(b"iptv-youtube-v1"), &mut data[12..])
+    let token = key.open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(credential_aad(profile).as_bytes()), &mut data[12..])
         .map_err(|_| "Cannot decrypt YouTube credentials")?;
     String::from_utf8(token.to_vec()).map_err(|_| "Invalid YouTube credentials".into())
 }
-fn read_token(config: &Settings) -> std::result::Result<Option<String>, String> {
-    let file = match fs::symlink_metadata(&config.path) {
+fn read_token(config: &Settings, profile: i64) -> std::result::Result<Option<String>, String> {
+    let path = credential_path(config, profile);
+    let file = match fs::symlink_metadata(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err("Cannot inspect YouTube credentials".into()),
@@ -66,11 +77,12 @@ fn read_token(config: &Settings) -> std::result::Result<Option<String>, String> 
         use std::os::unix::fs::PermissionsExt;
         if file.permissions().mode() & 0o077 != 0 { return Err("YouTube credentials must be owner-only".into()); }
     }
-    Ok(Some(unseal(&config.key, fs::read(&config.path).map_err(|_| "Cannot read credentials")?)?))
+    Ok(Some(unseal(&config.key, profile, fs::read(&path).map_err(|_| "Cannot read credentials")?)?))
 }
-fn save_token(config: &Settings, token: &str) -> Result<()> {
-    let bytes = seal(&config.key, token).map_err(|_| Error::internal())?;
-    let temp = config.path.with_extension(format!("tmp-{}", random()?));
+fn save_token(config: &Settings, profile: i64, token: &str) -> Result<()> {
+    let path = credential_path(config, profile);
+    let bytes = seal(&config.key, profile, token).map_err(|_| Error::internal())?;
+    let temp = path.with_extension(format!("tmp-{}", random()?));
     let result = (|| -> std::io::Result<()> {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -78,7 +90,7 @@ fn save_token(config: &Settings, token: &str) -> Result<()> {
         let mut file = options.open(&temp)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
-        fs::rename(&temp, &config.path)
+        fs::rename(&temp, &path)
     })();
     if result.is_err() { let _ = fs::remove_file(&temp); return Err(Error::internal()); }
     Ok(())
@@ -95,28 +107,37 @@ impl Youtube {
                 let env = |name: &str| std::env::var(name).map_err(|_| format!("Missing {name}"));
                 if database.as_os_str() == ":memory:" { return Err("YouTube requires a persistent database".into()); }
                 let secret = env("IPTV_YOUTUBE_CLIENT_SECRET")?;
-                let owner = env("IPTV_YOUTUBE_OWNER_CLIENT")?;
-                if id.is_empty() || secret.is_empty() || !crate::config::valid_id(&owner) { return Err("Invalid YouTube configuration".into()); }
-                Some(Settings { id, secret, owner, key: key_from_hex(&env("IPTV_YOUTUBE_TOKEN_KEY")?)?,
+                if id.is_empty() || secret.is_empty() { return Err("Invalid YouTube configuration".into()); }
+                Some(Settings { id, secret, key: key_from_hex(&env("IPTV_YOUTUBE_TOKEN_KEY")?)?,
                     path: database.with_extension("youtube-device.enc") })
             }
         };
-        let refresh = config.as_ref().map(read_token).transpose()?.flatten();
+        Self::from_settings(config)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disabled() -> std::result::Result<Self, String> { Self::from_settings(None) }
+
+    fn from_settings(config: Option<Settings>) -> std::result::Result<Self, String> {
         let http = Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15))
             .build().map_err(|_| "Cannot initialize YouTube HTTP client")?;
-        Ok(Self { http, config, account: Mutex::new(Account { refresh, ..Default::default() }), cache: Mutex::new(HashMap::new()), feed: Mutex::new(None) })
-    }
-    pub fn validate_owner(&self, clients: &[crate::config::Client]) -> std::result::Result<(), String> {
-        if let Some(c) = &self.config {
-            if !clients.iter().any(|client| client.id == c.owner) { return Err("Unknown YouTube owner client".into()); }
-        }
-        Ok(())
-    }
-    fn owner(&self, client: &str) -> Result<&Settings> {
-        self.config.as_ref().filter(|c| c.owner == client).ok_or_else(Error::forbidden)
+        Ok(Self { http, config, profiles: Mutex::new(HashMap::new()) })
     }
     fn configured(&self) -> Result<&Settings> { self.config.as_ref().ok_or_else(Error::forbidden) }
-    async fn access(&self, account: &mut Account, config: &Settings) -> Result<String> {
+    async fn profile(&self, profile: i64) -> Result<Arc<ProfileYoutube>> {
+        let mut profiles = self.profiles.lock().await;
+        if let Some(state) = profiles.get(&profile) { return Ok(state.clone()); }
+        // Never import a server-wide refresh token into an arbitrary profile.
+        let refresh = self.config.as_ref().map(|config| read_token(config, profile))
+            .transpose().map_err(|_| Error::internal())?.flatten();
+        let state = Arc::new(ProfileYoutube {
+            account: Mutex::new(Account { refresh, ..Default::default() }),
+            ..Default::default()
+        });
+        profiles.insert(profile, state.clone());
+        Ok(state)
+    }
+    async fn access(&self, account: &mut Account, config: &Settings, profile: i64) -> Result<String> {
         if let Some(access) = &account.access {
             if access.until > Instant::now() { return Ok(access.token.clone()); }
         }
@@ -129,7 +150,7 @@ impl Youtube {
         let value = read_json(response).await?;
         if !status.is_success() {
             if value["error"] == "invalid_grant" {
-                match fs::remove_file(&config.path) {
+                match fs::remove_file(credential_path(config, profile)) {
                     Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(_) => return Err(Error::internal()),
                 }
                 account.refresh = None;
@@ -166,14 +187,17 @@ fn device_status(p: &Pending) -> Value {
 }
 pub async fn status(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app, &headers).await?;
-    let account = app.youtube.account.lock().await;
+    let state = app.youtube.profile(grant.profile).await?;
+    let account = state.account.lock().await;
     Ok(Json(json!({"configured":app.youtube.config.is_some(),"connected":account.refresh.is_some(),
-        "can_manage":app.youtube.owner(&grant.client).is_ok(),"pending":account.pending.as_ref().is_some_and(|p| p.until > Instant::now())})))
+        "can_manage":app.youtube.config.is_some(),"pending":account.pending.as_ref().is_some_and(|p| p.until > Instant::now())})))
 }
 pub async fn connect(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
-    let config = app.youtube.owner(&grant.client)?;
-    let mut account = app.youtube.account.lock().await;
+    let config = app.youtube.configured()?;
+    let profile = grant.profile;
+    let state = app.youtube.profile(profile).await?;
+    let mut account = state.account.lock().await;
     if account.refresh.is_some() { return Err(Error::conflict()); }
     if let Some(p) = account.pending.as_ref().filter(|p| p.until > Instant::now()) {
         return Ok(Json(device_status(p)));
@@ -223,9 +247,10 @@ pub async fn connect(State(app): State<Shared>, headers: HeaderMap) -> Result<Js
     account.pending = Some(p);
     Ok(Json(result))
 }
-async fn poll(app: &Shared) -> Result<()> {
+async fn poll(app: &Shared, profile: i64) -> Result<()> {
     let config = app.youtube.configured()?;
-    let mut account = app.youtube.account.lock().await;
+    let state = app.youtube.profile(profile).await?;
+    let mut account = state.account.lock().await;
     let Some(p) = account.pending.as_mut() else { return Ok(()); };
     let now = Instant::now();
     if now >= p.until { account.pending = None; return Ok(()); }
@@ -254,39 +279,69 @@ async fn poll(app: &Shared) -> Result<()> {
     if !value["scope"].as_str().unwrap_or("").split_whitespace().any(|s| s == SCOPE) { return Err(Error::forbidden()); }
     let refresh = value["refresh_token"].as_str().filter(|s| !s.is_empty() && s.len() <= 8192).ok_or_else(Error::portal)?;
     let access = access_from(&value)?;
-    save_token(config, refresh)?;
+    save_token(config, profile, refresh)?;
+    state.cache.lock().await.clear();
+    *state.feed.lock().await = None;
     account.refresh = Some(refresh.into());
     account.access = Some(access);
+    for account in app.portals.keys() { app.events.publish(account.clone(),Some(profile),"youtube"); }
     Ok(())
 }
 pub async fn maintain(app: Shared) {
     if app.youtube.config.is_none() { return; }
+    // Load credentials for configured, accessible profiles before any client opens YouTube.
+    for profile in app.youtube_profile_ids().await {
+        let _ = app.youtube.profile(profile).await;
+    }
     let mut shutdown = app.shutdown.subscribe();
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     let mut refresh = tokio::time::interval(Duration::from_secs(900));
+    let mut feed_task: Option<tokio::task::JoinHandle<()>> = None;
     loop {
         tokio::select! {
-            _ = ticker.tick() => { let _ = poll(&app).await; }
-            _ = refresh.tick() => { let _ = refresh_feed(&app).await; }
+            _ = ticker.tick() => {
+                let profiles: Vec<_> = app.youtube.profiles.lock().await.keys().copied().collect();
+                use futures_util::{stream, StreamExt};
+                let shared = app.clone();
+                stream::iter(profiles).for_each_concurrent(4, |profile| {
+                    let app = shared.clone();
+                    async move { let _ = poll(&app, profile).await; }
+                }).await;
+            }
+            _ = refresh.tick() => {
+                if feed_task.as_ref().is_none_or(|task| task.is_finished()) {
+                    let app = app.clone();
+                    feed_task = Some(tokio::spawn(async move {
+                        use futures_util::{stream, StreamExt};
+                        let profiles: Vec<_> = app.youtube.profiles.lock().await.keys().copied().collect();
+                        stream::iter(profiles).for_each_concurrent(2, |profile| {
+                            let app = app.clone();
+                            async move { let _ = refresh_feed(&app, profile).await; }
+                        }).await;
+                    }));
+                }
+            }
             _ = shutdown.changed() => { if *shutdown.borrow() { break; } }
         }
     }
+    if let Some(task) = feed_task { task.abort(); let _ = task.await; }
 }
 pub async fn disconnect(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
-    let config = app.youtube.owner(&grant.client)?;
-    let mut account = app.youtube.account.lock().await;
-    let mut revoked = true;
-    if let Some(token) = account.refresh.as_deref() {
-        revoked = app.youtube.http.post("https://oauth2.googleapis.com/revoke").form(&[("token",token)])
-            .send().await.is_ok_and(|r| r.status().is_success());
-    }
-    match fs::remove_file(&config.path) {
+    let config = app.youtube.configured()?;
+    let profile = grant.profile;
+    let state = app.youtube.profile(profile).await?;
+    let mut account = state.account.lock().await;
+    // Local disconnect only. Revoking a Google grant can invalidate another
+    // profile using the same Google account and OAuth application.
+    let revoked = false;
+    match fs::remove_file(credential_path(config, profile)) {
         Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(_) => return Err(Error::internal()),
     }
     *account = Account::default();
-    app.youtube.cache.lock().await.clear();
-    *app.youtube.feed.lock().await = None;
+    state.cache.lock().await.clear();
+    *state.feed.lock().await = None;
+    app.events.publish(grant.account,Some(profile),"youtube");
     Ok(Json(json!({"connected":false,"revoked":revoked})))
 }
 #[derive(Deserialize)]
@@ -300,13 +355,15 @@ fn page_params(query: &Browse) -> Result<Vec<(&str, &str)>> {
     Ok(pairs)
 }
 async fn data(app: &Shared, headers: &HeaderMap, resource: &str, params: &[(&str,&str)]) -> Result<Value> {
-    api::auth(app,headers).await?;
+    let grant = api::auth(app,headers).await?;
+    let profile = grant.profile;
     let config = app.youtube.configured()?;
+    let state = app.youtube.profile(profile).await?;
     // Serialize token refresh and keep disconnect from racing in-flight authorized data.
-    let mut account = app.youtube.account.lock().await;
-    let token = app.youtube.access(&mut account,config).await?;
+    let mut account = state.account.lock().await;
+    let token = app.youtube.access(&mut account,config,profile).await?;
     let cache_key = format!("{resource}:{params:?}");
-    let mut cache = app.youtube.cache.lock().await;
+    let mut cache = state.cache.lock().await;
     let now = Instant::now();
     cache.retain(|_,(until,_)| *until > now);
     if let Some((_,value)) = cache.get(&cache_key) { return Ok(value.clone()); }
@@ -328,15 +385,17 @@ fn video_row(row: &Value) -> Option<Value> {
     if s["title"] == "Private video" || s["title"] == "Deleted video" { return None; }
     Some(json!({"id":id,"title":text(s,"title"),"channel":s["videoOwnerChannelTitle"].as_str().unwrap_or_else(||s["channelTitle"].as_str().unwrap_or("")),"published":row["contentDetails"]["videoPublishedAt"].as_str().unwrap_or_else(|| s["publishedAt"].as_str().unwrap_or("")),"artwork":thumbnail(s)}))
 }
-async fn refresh_feed(app: &Shared) -> Result<Value> {
+async fn refresh_feed(app: &Shared, profile: i64) -> Result<Value> {
     use futures_util::{stream, StreamExt};
     let config = app.youtube.configured()?;
-    let mut account = app.youtube.account.lock().await;
-    let mut cache = app.youtube.feed.lock().await;
+    let state = app.youtube.profile(profile).await?;
+    let mut account = state.account.lock().await;
+    if account.refresh.is_none() { return Err(Error::forbidden()); }
+    let mut cache = state.feed.lock().await;
     if let Some((until, value)) = cache.as_ref() {
         if *until > Instant::now() { return Ok(value.clone()); }
     }
-    let token = app.youtube.access(&mut account,config).await?;
+    let token = app.youtube.access(&mut account,config,profile).await?;
     let mut ids = Vec::new();
     let mut next = None::<String>;
     loop {
@@ -385,7 +444,7 @@ async fn refresh_feed(app: &Shared) -> Result<Value> {
     let seconds = (ids.len() as u64 * 86400 / 8000).max(900);
     *cache = Some((Instant::now()+Duration::from_secs(seconds),value.clone()));
     if changed {
-        for account in app.portals.keys() { app.events.publish(account.clone(),None,"youtube"); }
+        for account in app.portals.keys() { app.events.publish(account.clone(),Some(profile),"youtube"); }
     }
     Ok(value)
 }
@@ -416,7 +475,7 @@ async fn profile_ids(app: &Shared, profile: i64, key: &'static str) -> Result<Ha
 }
 async fn subscription_feed(app: &Shared, headers: &HeaderMap, _query: &Browse) -> Result<Json<Value>> {
     let grant = api::auth(app,headers).await?;
-    let mut value = refresh_feed(app).await?;
+    let mut value = refresh_feed(app, grant.profile).await?;
     let watched = profile_ids(app,grant.profile,WATCHED_KEY).await?;
     let favorites = profile_ids(app,grant.profile,FAVORITES_KEY).await?;
     let automatic: HashSet<_> = automatic_next(&value,&watched).into_iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
@@ -501,7 +560,8 @@ pub async fn videos(State(app): State<Shared>, headers: HeaderMap, Query(query):
     let watched = profile_ids(&app,grant.profile,WATCHED_KEY).await?;
     let favorites = profile_ids(&app,grant.profile,FAVORITES_KEY).await?;
     let automatic: HashSet<_> = {
-        let feed = app.youtube.feed.lock().await;
+        let state = app.youtube.profile(grant.profile).await?;
+        let feed = state.feed.lock().await;
         feed.as_ref().map(|(_,value)| automatic_next(value,&watched)).unwrap_or_default()
             .into_iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect()
     };
@@ -530,10 +590,11 @@ fn read_queue(raw: Option<String>, now: u64) -> Vec<Queued> {
 fn queue_json(rows: &[Queued]) -> String { serde_json::to_string(rows).expect("serializable queue") }
 pub async fn queue(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
-    if app.youtube.config.is_none() || app.youtube.account.lock().await.refresh.is_none() {
+    let state = app.youtube.profile(grant.profile).await?;
+    if app.youtube.config.is_none() || state.account.lock().await.refresh.is_none() {
         return Ok(Json(json!({"items":[]})));
     }
-    let feed = refresh_feed(&app).await?;
+    let feed = refresh_feed(&app, grant.profile).await?;
     let profile = grant.profile;
     let (rows, watched) = app.store.run(move |db| {
         let mut rows = read_queue(db.preference(profile,QUEUE_KEY)?,epoch());
@@ -575,13 +636,14 @@ pub async fn set_queue(State(app): State<Shared>, headers: HeaderMap, Json(input
     let grant = api::auth(&app,&headers).await?;
     let config = app.youtube.configured()?;
     if !valid_video(&input.id) { return Err(Error::invalid()); }
-    let mut account = app.youtube.account.lock().await;
+    let profile = grant.profile;
+    let state = app.youtube.profile(profile).await?;
+    let mut account = state.account.lock().await;
     if input.add {
-        let token = app.youtube.access(&mut account,config).await?;
+        let token = app.youtube.access(&mut account,config,profile).await?;
         let value = fetch_data(&app.youtube.http,&token,"videos",&[("part","id"),("id",&input.id)]).await?;
         if !value["items"].as_array().is_some_and(|rows| rows.iter().any(|row| row["id"].as_str()==Some(input.id.as_str()))) { return Err(Error::missing()); }
     }
-    let profile = grant.profile;
     let events = app.events.clone();
     let account_id = grant.account;
     let full = app.store.run(move |db| {
@@ -606,11 +668,52 @@ mod tests {
     #[test]
     fn encrypted_token_roundtrip_and_tamper() {
         let key = key_from_hex(&"ab".repeat(32)).unwrap();
-        let mut encrypted = seal(&key,"test refresh token").unwrap();
+        let mut encrypted = seal(&key,1,"test refresh token").unwrap();
         assert!(!encrypted.windows(18).any(|s| s==b"test refresh token"));
-        assert_eq!(unseal(&key,encrypted.clone()).unwrap(),"test refresh token");
-        encrypted[15]^=1; assert!(unseal(&key,encrypted).is_err());
+        assert_eq!(unseal(&key,1,encrypted.clone()).unwrap(),"test refresh token");
+        assert!(unseal(&key,2,encrypted.clone()).is_err());
+        encrypted[15]^=1; assert!(unseal(&key,1,encrypted).is_err());
         assert!(key_from_hex(&"x".repeat(64)).is_err());
+    }
+    #[tokio::test]
+    async fn connection_state_is_profile_scoped() {
+        let service = Youtube {
+            http: Client::new(), config: None, profiles: Mutex::new(HashMap::new()),
+        };
+        let one = service.profile(1).await.ok().unwrap();
+        let two = service.profile(2).await.ok().unwrap();
+        one.account.lock().await.refresh = Some("first".into());
+        *one.feed.lock().await = Some((Instant::now(), json!({"items":[1]})));
+        one.cache.lock().await.insert("key".into(), (Instant::now(), json!(1)));
+        assert!(two.account.lock().await.refresh.is_none());
+        assert!(two.feed.lock().await.is_none());
+        assert!(two.cache.lock().await.is_empty());
+        assert!(Arc::ptr_eq(&one, &service.profile(1).await.ok().unwrap()));
+        *one.account.lock().await = Account::default();
+        two.account.lock().await.refresh = Some("second".into());
+        assert!(one.account.lock().await.refresh.is_none());
+        assert_eq!(two.account.lock().await.refresh.as_deref(), Some("second"));
+    }
+    #[test]
+    fn stored_credentials_are_distinct_and_legacy_token_is_not_imported() {
+        let dir = std::env::temp_dir().join(format!("iptv-youtube-test-{}", random().ok().unwrap()));
+        fs::create_dir(&dir).unwrap();
+        let config = Settings {
+            id: "client".into(), secret: "secret".into(),
+            key: key_from_hex(&"ab".repeat(32)).unwrap(),
+            path: dir.join("library.youtube-device.enc"),
+        };
+        fs::write(&config.path, b"legacy file must not be imported").unwrap();
+        assert!(read_token(&config, 1).unwrap().is_none());
+        save_token(&config, 1, "one").ok().unwrap();
+        save_token(&config, 2, "two").ok().unwrap();
+        assert_eq!(read_token(&config, 1).unwrap().as_deref(), Some("one"));
+        assert_eq!(read_token(&config, 2).unwrap().as_deref(), Some("two"));
+        fs::remove_file(credential_path(&config, 1)).unwrap();
+        assert!(read_token(&config, 1).unwrap().is_none());
+        assert_eq!(read_token(&config, 2).unwrap().as_deref(), Some("two"));
+        assert!(config.path.exists());
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn local_queue_drops_expired_and_invalid_rows() {

@@ -9,6 +9,8 @@ mod state;
 mod media;
 mod sessions;
 mod youtube;
+mod login;
+mod transfers;
 
 #[tokio::main]
 async fn main() {
@@ -20,6 +22,14 @@ async fn main() {
 
 async fn run() -> Result<(), String> {
     let path = std::env::args_os().nth(1).ok_or("Usage: iptv-server CONFIG.json")?;
+    if path == "--hash-password" {
+        use std::io::Read;
+        let mut password = String::new();
+        std::io::stdin().take(259).read_to_string(&mut password).map_err(|_| "Cannot read password")?;
+        if password.ends_with('\n') { password.pop(); if password.ends_with('\r') { password.pop(); } }
+        println!("{}", login::hash_password(&password)?);
+        return Ok(());
+    }
     let config = config::Config::load(std::path::Path::new(&path))?;
     let address = config.listen;
     let browser = config.web_ui.as_deref().map(browser::routes).transpose()?;
@@ -33,6 +43,7 @@ async fn run() -> Result<(), String> {
     let youtube_task = tokio::spawn(youtube::maintain(app.clone()));
     let reaper = tokio::spawn(sessions::reap(app.clone()));
     for grant in app.default_grants() {
+        if app.transfers.contains_key(&grant.account) { tokio::spawn(transfers::maintain(app.clone(),grant.clone())); }
         tokio::spawn(api::maintain_catalog(app.clone(), grant.clone()));
         tokio::spawn(media::maintain_favorites(app.clone(), grant));
     }

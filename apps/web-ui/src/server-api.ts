@@ -8,15 +8,20 @@ export type ServerItem = {
   logo_available?: boolean;
   channel_number?: number | null;
   portal_favorite?: boolean;
+  catchup?: boolean;
 };
 export type ServerCategory = { id: string; name: string; hidden: boolean };
 export type CatalogCounts = { all: number; favorites: number; categories: Record<string, number> };
+export type ServerCollection = { id: number; name: string };
 export type Portal = { id: string; label: string };
 export type ServerProfile = { id: number; name: string; account: string; client: string; default?: boolean };
 export type Connection = { connected: boolean | null; busy?: boolean };
 export type Guide = { fetched: number; refresh_failed: boolean; programs: { start: number; end: number; title: string; description: string }[] };
 export type Series = { complete: boolean; caught_up: boolean; episodes: { season: string; id: string; watch_id: string; title: string; watched: boolean; position: number; favorite: boolean }[] };
-export type Selection = { kind: 'live' | 'movie'; id: string } | { kind: 'series'; id: string; season: string; episode: string };
+export type Selection = { kind: 'live' | 'movie' | 'saved'; id: string } | { kind: 'series'; id: string; season: string; episode: string } | { kind: 'catchup'; id: string; date: string; program: string };
+export type ArchiveProgram = { id: string; title: string; start: number; end: number };
+export type Transfer = { id: number; title: string; kind: 'live' | 'movie' | 'episode'; state: 'queued' | 'running' | 'stopping' | 'complete' | 'failed' | 'canceled'; bytes: number; error?: string | null };
+export type TransferSelection = { kind: ServerKind; id: string; season?: string; episode?: string };
 export type Lease = { id: number; url: string; user_agent?: string; resume: number; lease_seconds: number; hls?: boolean };
 export type Checkpoint = { position: number; duration: number; played: number; finished: boolean };
 export type ServerEvent = { topic: string; account?: string; profile?: number; revision?: number };
@@ -103,6 +108,8 @@ export class ServerApi {
   setYouTubeQueue(id: string, add: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/queue'), { id, add }); }
   setYouTubeWatched(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/watched'), { id, value }); }
   setYouTubeFavorite(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/favorite'), { id, value }); }
+  passwordStatus() { return this.call<{ configured: boolean; can_reset: boolean }>('GET', endpoint('password')); }
+  setPassword(password: string) { return this.call<{ configured: boolean; can_reset: boolean }>('PUT', endpoint('password'), { password }); }
   health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }
   portals() { return this.call<Portal[]>('GET', endpoint('portals')); }
   profiles() { return this.call<ServerProfile[]>('GET', endpoint('profiles')); }
@@ -137,12 +144,31 @@ export class ServerApi {
   favorite(kind: ServerKind, id: string, value: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value });
   }
+  collections() { return this.call<ServerCollection[]>('GET', endpoint('collections')); }
+  collectionItems(id: number) { return this.call<ServerItem[]>('GET', endpoint('collections/' + id)); }
+  createCollection(name: string) { return this.call<ServerCollection>('POST', endpoint('collections'), { name }); }
+  renameCollection(id: number, name: string) { return this.call<{ updated: boolean }>('PUT', endpoint('collections/' + id), { name }); }
+  deleteCollection(id: number) { return this.call<{ updated: boolean }>('DELETE', endpoint('collections/' + id)); }
+  collectionAction(collection: number, kind: ServerKind, id: string, action: 'add' | 'remove' | 'up' | 'down') {
+    return this.call<{ updated: boolean }>('PUT', endpoint('collections/' + collection + '/items'), { kind, id, action });
+  }
   history(view: 'recent' | 'live' | 'resume' | 'next' = 'recent') { return this.call<HistoryRow[]>('GET', endpoint('history', { view })); }
   watch(kind: ServerKind, id: string) { return this.call<ServerItem>('GET', endpoint('watch', { kind, id })); }
   markMovie(id: string, watched: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'movie', id, watched }); }
   markEpisode(id: string, season: string, episode: string, watched: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'episode', id, season, episode, watched });
   }
+  markSeason(id: string, season: string, watched: boolean) {
+    return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'season', id, season, watched });
+  }
+  markSeries(id: string, watched: boolean) {
+    return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'series', id, watched });
+  }
+  archive(id: string, date: string) { return this.call<{items: ArchiveProgram[]}>('GET', endpoint('catchup', { id, date })); }
+  transfers() { return this.call<{items: Transfer[]}>('GET', endpoint('transfers')); }
+  enqueueTransfer(selection: TransferSelection) { return this.call<{id?: number; added?: number}>('POST', endpoint('transfers'), selection); }
+  changeTransfer(id: number, action: 'stop' | 'retry') { return this.call<{updated: boolean}>('PUT', endpoint('transfers/' + id), { action }); }
+  removeTransfer(id: number) { return this.call<{updated: boolean}>('DELETE', endpoint('transfers/' + id)); }
   start(selection: Selection, key: string, browser = false) { return this.call<Lease>('POST', endpoint(browser ? 'browser/playback' : 'playback'), selection, key); }
   checkpoint(id: number, progress: Checkpoint) { return this.call<{ updated: boolean }>('PUT', endpoint('playback/' + id), progress); }
   stop(id: number) { return this.call<{ closed: boolean }>('DELETE', endpoint('playback/' + id)); }

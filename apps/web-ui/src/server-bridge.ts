@@ -8,6 +8,7 @@ export interface ServerBridge {
   openExternal(grantId: string, url: string): Promise<void>;
   list(): Promise<SavedGrant[]>;
   save(label: string, url: string, token: string, allowHttpMedia?: boolean): Promise<SavedGrant[]>;
+  login?(label: string, url: string, client: string, password: string, allowHttpMedia?: boolean): Promise<SavedGrant[]>;
   remove(grantId: string): Promise<SavedGrant[]>;
   setMediaPolicy(grantId: string, allowHttpMedia: boolean): Promise<SavedGrant[]>;
   transport(grantId: string, profileId?: number): Transport;
@@ -62,6 +63,9 @@ export class NativeServerBridge implements ServerBridge {
   list() { return this.call<SavedGrant[]>({ type: 'list' }); }
   save(label: string, url: string, token: string, allowHttpMedia = false) {
     return this.call<SavedGrant[]>({ type: 'save', label, url, token, allowHttpMedia });
+  }
+  login(label: string, url: string, client: string, password: string, allowHttpMedia = false) {
+    return this.call<SavedGrant[]>({ type: 'login', label, url, client, password, allowHttpMedia });
   }
   remove(grantId: string) { return this.call<SavedGrant[]>({ type: 'remove', grantId }); }
   setMediaPolicy(grantId: string, allowHttpMedia: boolean) {

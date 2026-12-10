@@ -69,6 +69,10 @@ pub enum Command {
         Selection,
         Reply<(PlaybackSession, oneshot::Sender<()>)>,
     ),
+    ArchiveGuide {
+        profile: i64, channel: String, date: String,
+        reply: Reply<Vec<iptv_providers::stalker::ArchiveProgram>>,
+    },
     Capture {
         account: String,
         selection: Selection,
@@ -174,6 +178,7 @@ pub fn worker_with_store(
                 Command::PortalFavorites { .. } => "worker.portal_favorites",
                 Command::Finish(..) => "worker.finish",
                 Command::Epg { .. } => "worker.epg",
+                Command::ArchiveGuide { .. } => "worker.archive_guide",
                 Command::Disconnect => "worker.disconnect",
                 Command::Shutdown(..) => "worker.shutdown",
             });
@@ -595,6 +600,17 @@ pub fn worker_with_store(
                     }
                     continue;
                 }
+                Command::ArchiveGuide { profile, channel, date, reply } => {
+                    let account = if let Some(store) = &store {
+                        store.run(move |db| db.profile_account(profile)).await.ok()
+                    } else { active_account.clone() };
+                    let result = match portal.as_mut().filter(|_| account.is_some() && account == active_account) {
+                        Some(owner) => owner.archive_programs(&channel,&date).await.map_err(|e| e.to_string()),
+                        None => Err("Connect to this channel's portal first".into()),
+                    };
+                    let _ = reply.send(result);
+                    continue;
+                }
                 Command::Capture {
                     account,
                     selection,
@@ -727,6 +743,11 @@ async fn resolve_playback(
     let raw: Value = serde_json::from_str(&item.raw).map_err(|_| "Invalid item")?;
     let cmd = raw["cmd"].as_str().filter(|cmd| !cmd.trim().is_empty());
     match item.kind.as_str() {
+        "catchup" if !capture => {
+            let date = raw["date"].as_str().ok_or("Missing archive date")?;
+            let program = raw["program"].as_str().ok_or("Missing archive program")?;
+            portal.resolve_archive(&item.id,date,program).await
+        }
         "live" if capture => {
             portal
                 .create_link(Kind::Live, cmd.ok_or("Missing channel command")?, "")

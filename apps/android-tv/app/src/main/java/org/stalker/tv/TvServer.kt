@@ -176,10 +176,20 @@ internal class TvServer(private val context: Context) {
                         JSONObject()
                     }
                     "list" -> publicGrants(grants())
-                    "save" -> {
+                    "save", "login" -> {
                         val label = command.getString("label").trim()
-                        val token = command.getString("token").trim()
                         val url = origin(command.getString("url").trim())
+                        val token = if (command.getString("type") == "login") {
+                            val client = command.getString("client").trim()
+                            val password = command.getString("password")
+                            require(client.matches(Regex("[a-zA-Z0-9_-]{1,64}")) && password.length in 12..256)
+                            val body = JSONObject().put("client", client).put("password", password)
+                                .toString().toRequestBody("application/json".toMediaType())
+                            http.newCall(Request.Builder().url("$url/api/v1/login").post(body).build()).execute().use { response ->
+                                check(response.isSuccessful)
+                                JSONObject(response.body?.string().orEmpty()).getString("token")
+                            }
+                        } else command.getString("token").trim()
                         require(label.isNotEmpty() && label.length <= 100 && token.matches(Regex("[0-9a-fA-F]{64}")))
                         val all = grants()
                         val key = java.util.UUID.randomUUID().toString()
@@ -192,6 +202,9 @@ internal class TvServer(private val context: Context) {
                         val removing = command.getString("grantId")
                         val target = all.optJSONObject(removing)
                         require(target == null || leases.values.none { it.grant.getString("token") == target.getString("token") })
+                        if (target != null) {
+                            try { http.newCall(request(target, "/api/v1/login").delete().build()).execute().close() } catch (_: Exception) { }
+                        }
                         all.remove(removing)
                         save(all)
                         publicGrants(all)
@@ -220,6 +233,11 @@ internal class TvServer(private val context: Context) {
                             val raw = response.body?.string().orEmpty()
                             val parsed = try { JSONTokener(raw).nextValue() } catch (_: Exception) { JSONObject.NULL }
                             if (response.isSuccessful && method == "POST" && path == "/api/v1/playback" && parsed is JSONObject) {
+                                val url = parsed.getString("url")
+                                if (url.startsWith("/api/v1/saved/stream/")) {
+                                    require(url.matches(Regex("/api/v1/saved/stream/[a-zA-Z0-9_-]{1,64}/[a-f0-9]{64}")))
+                                    parsed.put("url", grant.getString("url") + url)
+                                }
                                 leases[parsed.getString("id")] = Lease(grant, parsed)
                             }
                             if (method == "DELETE" && path.startsWith("/api/v1/playback/") && (response.isSuccessful || response.code == 404)) {

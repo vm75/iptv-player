@@ -15,6 +15,7 @@ pub struct Grant {
     pub base_profile: i64,
     pub profile_name: String,
     digest: [u8; 32],
+    pub session_key: Option<[u8;32]>,
 }
 
 #[derive(Clone, Serialize)]
@@ -49,6 +50,9 @@ impl Events {
 
 pub struct App {
     pub youtube: crate::youtube::Youtube,
+    pub login: crate::login::Login,
+    pub transfers: HashMap<String, iptv_core::transfers::Transfers>,
+    _transfer_root_lock: Option<std::fs::File>,
     pub store: Store,
     pub reads: Store,
     pub history_reads: Store,
@@ -66,11 +70,24 @@ pub type Shared = Arc<App>;
 
 impl App {
     pub fn new(config: Config) -> Result<Shared, String> {
+        let youtube = crate::youtube::Youtube::new(&config.database)?;
+        let login = crate::login::Login::new();
+        let download_dir = std::env::var_os("IPTV_SERVER_DOWNLOAD_DIR").map(std::path::PathBuf::from);
+        Self::new_with_services(config, download_dir, youtube, login)
+    }
+
+    // Fixture configuration is explicit. Never mutate process environment
+    // while Rust tests run concurrently or reuse an operator's credentials.
+    #[cfg(test)]
+    pub(crate) fn new_for_test(config: Config, download_dir: Option<std::path::PathBuf>) -> Result<Shared, String> {
+        Self::new_with_services(config, download_dir, crate::youtube::Youtube::disabled()?, crate::login::Login::new())
+    }
+
+    fn new_with_services(config: Config, download_dir: Option<std::path::PathBuf>,
+        youtube: crate::youtube::Youtube, login: crate::login::Login) -> Result<Shared, String> {
         if config.accounts.len() > 32 || config.clients.is_empty() || config.clients.len() > 128 {
             return Err("Invalid server configuration or account/client limits".into());
         }
-        let youtube = crate::youtube::Youtube::new(&config.database)?;
-        youtube.validate_owner(&config.clients)?;
         let mut accounts = HashMap::new();
         let mut keys = HashSet::new();
         let browser_media = config.web_ui.as_ref().map(|_| crate::browser_media::BrowserMedia::new()).transpose()?;
@@ -121,7 +138,7 @@ impl App {
             };
             grants.push(Grant {
                 client: client.id, account: client.account, profile: profile.id, base_profile: profile.id,
-                profile_name: profile.name, digest: token_digest(&client.token),
+                profile_name: profile.name, digest: token_digest(&client.token), session_key: None,
             });
         }
         let mut migrated = HashSet::new();
@@ -143,17 +160,61 @@ impl App {
         let reads = reads.unwrap_or_else(|| store.clone());
         let history_reads = history_reads.unwrap_or_else(|| store.clone());
         drop(readers);
-        let portals = accounts.into_iter().map(|(id, (key, label, config, origins))|
+        let portals: HashMap<_,_> = accounts.into_iter().map(|(id, (key, label, config, origins))|
             (id, Arc::new(Portal::new(key, label, config, origins, store.clone())))).collect();
+        let mut transfers = HashMap::new();
+        let mut transfer_root_lock = None;
+        if let Some(root) = download_dir {
+            if !root.is_absolute() || config.database.as_os_str() == ":memory:" {
+                return Err("Downloads require an absolute media directory and persistent database".into());
+            }
+            let mut directory = std::fs::DirBuilder::new();
+            directory.recursive(true);
+            #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; directory.mode(0o700); }
+            directory.create(&root).map_err(|_| "Cannot create server download directory")?;
+            let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+                .open(root.join(".lock")).map_err(|_| "Cannot open server download lock")?;
+            lock.try_lock().map_err(|_| "Download directory is already in use")?;
+            transfer_root_lock = Some(lock);
+            for (id, portal) in &portals {
+                let worker = iptv_core::transfers::Transfers::open_scoped(root.clone(), store.clone(),
+                    portal.commands.clone(),portal.key.clone(),portal.playback_slot.clone())?;
+                transfers.insert(id.clone(),worker);
+            }
+        }
         let (shutdown, _) = watch::channel(false);
         let sessions = grants.iter().map(|grant| (grant.client.clone(), tokio::sync::Mutex::new(None))).collect();
-        Ok(Arc::new(Self { youtube, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
+        Ok(Arc::new(Self { youtube, login, transfers, _transfer_root_lock: transfer_root_lock, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
     }
 
     /// Deterministic default: the first configured grant on each account.
     pub fn default_grants(&self) -> Vec<Grant> {
         let mut seen = HashSet::new();
         self.grants.iter().filter(|g| seen.insert(g.account.clone())).cloned().collect()
+    }
+
+    pub async fn youtube_profile_ids(&self) -> Vec<i64> {
+        let scopes: Vec<_> = self.grants.iter().map(|grant|
+            (self.portal(grant).key.clone(), grant.client.clone(), grant.base_profile)).collect();
+        self.reads.run(move |db| {
+            let mut ids = HashSet::new();
+            for (account, client, base) in scopes {
+                ids.extend(db.connection_profiles(&account, &client, base)?.into_iter().map(|profile| profile.id));
+            }
+            Ok::<_, rusqlite::Error>(ids.into_iter().collect())
+        }).await.unwrap_or_default()
+    }
+
+    /// A replaced token, portal identity or base profile invalidates the old
+    /// password credential; an administrator can set a new one with the new token.
+    pub(crate) fn password_binding(&self, client: &str) -> Option<[u8;32]> {
+        let grant = self.grants.iter().find(|grant| grant.client == client)?;
+        let mut hash = Sha256::new();
+        hash.update(b"iptv-client-password-v1");
+        hash.update(grant.digest);
+        hash.update(grant.base_profile.to_be_bytes());
+        hash.update(self.portals[&grant.account].key.as_bytes());
+        Some(hash.finalize().into())
     }
 
     pub fn authenticate(&self, token: &str) -> Option<Grant> {
@@ -165,7 +226,15 @@ impl App {
                 result = Some(grant.clone());
             }
         }
-        result
+        if result.is_some() { return result; }
+        let (client,key) = self.login.client(token)?;
+        let mut grant = self.grants.iter().find(|grant| grant.client == client)?.clone();
+        grant.session_key = Some(key);
+        Some(grant)
+    }
+
+    pub fn session_current(&self, grant: &Grant) -> bool {
+        grant.session_key.as_ref().is_none_or(|key| self.login.valid(key))
     }
 
     pub fn portal(&self, grant: &Grant) -> Arc<Portal> {
@@ -175,6 +244,7 @@ impl App {
     pub async fn stop(&self) {
         self.shutdown.send_replace(true);
         crate::sessions::close_all(self).await;
+        for worker in self.transfers.values() { worker.shutdown().await; }
         for portal in self.portals.values() { portal.shutdown().await; }
         self.store.flush();
     }

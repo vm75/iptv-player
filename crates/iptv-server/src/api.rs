@@ -17,6 +17,8 @@ use tokio::sync::{broadcast, oneshot};
 pub fn router(app: Shared) -> Router {
     Router::new()
         .route("/api/v1/health", get(health))
+        .route("/api/v1/login", post(crate::login::login).delete(crate::login::logout))
+        .route("/api/v1/password", get(crate::login::password_status).put(crate::login::set_password))
         .route("/api/v1/youtube/status", get(crate::youtube::status))
         .route("/api/v1/youtube/connect", post(crate::youtube::connect).delete(crate::youtube::disconnect))
         .route("/api/v1/youtube/subscriptions", get(crate::youtube::subscriptions))
@@ -36,6 +38,9 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/catalog/sync", post(sync))
         .route("/api/v1/watch", get(watch).put(mark))
         .route("/api/v1/history", get(history))
+        .route("/api/v1/collections", get(collections).post(create_collection))
+        .route("/api/v1/collections/{id}", get(collection_items).put(rename_collection).delete(delete_collection))
+        .route("/api/v1/collections/{id}/items", put(change_collection_item))
         .route("/api/v1/events", get(events))
         .route("/api/v1/browser/events", get(browser_events))
         .route("/api/v1/browser/artwork", get(crate::artwork::get))
@@ -44,6 +49,10 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/browser/stream/{client}/{ticket}", get(crate::browser_media::stream))
         .route("/api/v1/details", get(crate::media::details))
         .route("/api/v1/epg", get(crate::media::epg))
+        .route("/api/v1/catchup", get(crate::media::archive))
+        .route("/api/v1/transfers", get(crate::transfers::list).post(crate::transfers::enqueue))
+        .route("/api/v1/transfers/{id}", put(crate::transfers::change).delete(crate::transfers::remove))
+        .route("/api/v1/saved/stream/{client}/{ticket}", get(crate::transfers::stream))
         .route("/api/v1/series", get(crate::media::series).post(crate::media::sync_series))
         .route("/api/v1/search", get(crate::media::search))
         .route("/api/v1/favorites", get(crate::media::favorites).put(crate::media::favorite))
@@ -153,9 +162,10 @@ pub(crate) fn entry(app: &Shared, row: Entry, artwork_base: &str) -> Value {
     let raw = serde_json::from_str(&row.item.raw).unwrap_or(Value::Null);
     let artwork = resolve_entry_artwork(&raw, artwork_base);
     let logo_available = row.item.kind == "live" && app.channel_logos.find(&row.item.title, &raw).is_some();
+    let catchup = row.item.kind == "live" && iptv_providers::stalker::archive_enabled(&raw);
     json!({"id": row.item.id, "kind": row.item.kind, "parent": row.item.parent,
         "title": row.item.title, "channel_number": row.channel_number, "added": row.item.added, "favorite": row.favorite, "portal_favorite": row.portal_favorite,
-        "watched": row.watched, "position": row.position, "artwork": artwork, "logo_available": logo_available})
+        "watched": row.watched, "position": row.position, "artwork": artwork, "logo_available": logo_available,"catchup":catchup})
 }
 
 pub(crate) fn entry_artwork(raw: &str, base: &str) -> Option<String> {
@@ -173,8 +183,8 @@ async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
 }
 
 async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
-    auth(&app, &headers).await?;
-    Ok(Json(json!({"api": 1, "cached_catalog": true, "catalog_refresh": true,
+    let grant = auth(&app, &headers).await?;
+    Ok(Json(json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true,
         "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true})))
 }
 
@@ -480,27 +490,40 @@ async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Quer
 enum Mark {
     Movie { id: String, watched: bool },
     Episode { id: String, season: String, episode: String, watched: bool },
+    Season { id: String, season: String, watched: bool },
+    Series { id: String, watched: bool },
 }
 
 async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Mark>) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
-    let (id, episode, watched) = match input {
-        Mark::Movie { id, watched } => (id, None, watched),
-        Mark::Episode { id, season, episode, watched } if identifier(&season) && identifier(&episode) => {
-            (id, Some((season, episode)), watched)
-        }
+    let (id, is_series, season, episode, watched) = match input {
+        Mark::Movie { id, watched } => (id, false, None, None, watched),
+        Mark::Episode { id, season, episode, watched } if identifier(&season) && identifier(&episode) =>
+            (id, true, Some(season), Some(episode), watched),
+        Mark::Season { id, season, watched } if identifier(&season) =>
+            (id, true, Some(season), None, watched),
+        Mark::Series { id, watched } => (id, true, None, None, watched),
         _ => return Err(Error::invalid()),
     };
     if !identifier(&id) { return Err(Error::invalid()); }
     let events = app.events.clone();
     let changed = app.store.run(move |db| {
-        if let Some((season, episode)) = episode {
+        if is_series {
             let Some(series) = db.entry(grant.profile, "series", &id)? else { return Ok(false); };
             let series = crate::media::series_id(&series);
-            let Some(episode) = db.series_status(grant.profile, &series)?.episodes.into_iter()
-                .find(|row| row.episode.season == season && row.episode.id == episode)
-                else { return Ok(false); };
-            db.mark(grant.profile, "episode", &episode.episode.watch_id, watched)?;
+            let status = db.series_status(grant.profile, &series)?;
+            if let Some(episode) = episode {
+                let Some(row) = status.episodes.into_iter().find(|row|
+                    Some(row.episode.season.as_str()) == season.as_deref() && row.episode.id == episode)
+                    else { return Ok(false); };
+                db.mark(grant.profile, "episode", &row.episode.watch_id, watched)?;
+            } else {
+                // Bulk actions require a complete provider traversal. Future uploads remain unwatched.
+                if !status.complete { return Ok(false); }
+                if db.mark_series(grant.profile, &series, season.as_deref(), None, watched)? == 0 {
+                    return Ok(false);
+                }
+            }
         } else {
             if db.entry(grant.profile, "movie", &id)?.is_none() { return Ok(false); }
             db.mark(grant.profile, "movie", &id, watched)?;
@@ -510,6 +533,110 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
     }).await.map_err(|_| Error::internal())?;
     if !changed { return Err(Error::missing()); }
     Ok(Json(json!({"updated": true})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CollectionName { name: String }
+
+fn collection_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+        return Err(Error::invalid());
+    }
+    Ok(name.to_owned())
+}
+
+async fn collections(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    let rows = app.reads.run(move |db| db.collections(grant.profile)).await.map_err(|_| Error::internal())?;
+    Ok(Json(json!(rows.into_iter().map(|row| json!({"id":row.id,"name":row.name})).collect::<Vec<_>>())))
+}
+
+async fn create_collection(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<CollectionName>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    let name = collection_name(&input.name)?;
+    let events = app.events.clone();
+    let row = app.store.run(move |db| {
+        if db.collections(grant.profile)?.iter().any(|row| row.name == name) { return Ok(None); }
+        let id = db.create_collection(grant.profile, &name)?;
+        events.publish(grant.account, Some(grant.profile), "collections");
+        Ok::<_,rusqlite::Error>(Some(json!({"id":id,"name":name})))
+    }).await.map_err(|_| Error::internal())?.ok_or_else(Error::conflict)?;
+    Ok(Json(row))
+}
+
+async fn collection_items(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    let portal = app.portal(&grant);
+    let rows = app.reads.clone().run(move |db| {
+        if !db.collections(grant.profile)?.iter().any(|row| row.id == id) { return Ok(None); }
+        let rows = db.personal_items(grant.profile, PersonalView::Collection(id), 500)?;
+        Ok::<_,rusqlite::Error>(Some(rows.into_iter().map(|row| entry(&app, row.entry, portal.artwork_base())).collect::<Vec<_>>()))
+    }).await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
+    Ok(Json(json!(rows)))
+}
+
+async fn rename_collection(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<CollectionName>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    let name = collection_name(&input.name)?;
+    let events = app.events.clone();
+    let changed = app.store.run(move |db| {
+        let rows = db.collections(grant.profile)?;
+        if !rows.iter().any(|row| row.id == id) { return Ok(0); }
+        if rows.iter().any(|row| row.id != id && row.name == name) { return Ok(1); }
+        db.rename_collection(grant.profile,id,&name)?;
+        events.publish(grant.account,Some(grant.profile),"collections");
+        Ok::<_,rusqlite::Error>(2)
+    }).await.map_err(|_| Error::internal())?;
+    match changed { 0 => Err(Error::missing()), 1 => Err(Error::conflict()), _ => Ok(Json(json!({"updated":true}))) }
+}
+
+async fn delete_collection(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    let events = app.events.clone();
+    let deleted = app.store.run(move |db| {
+        if !db.collections(grant.profile)?.iter().any(|row| row.id == id) { return Ok(false); }
+        db.delete_collection(grant.profile,id)?;
+        events.publish(grant.account,Some(grant.profile),"collections");
+        Ok::<_,rusqlite::Error>(true)
+    }).await.map_err(|_| Error::internal())?;
+    if !deleted { return Err(Error::missing()); }
+    Ok(Json(json!({"updated":true})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all="snake_case")]
+#[derive(Clone, Copy)]
+enum CollectionAction { Add, Remove, Up, Down }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CollectionChange { kind: String, id: String, action: CollectionAction }
+
+async fn change_collection_item(State(app): State<Shared>, headers: HeaderMap, Path(collection): Path<i64>, Json(input): Json<CollectionChange>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    kind(&input.kind)?;
+    if !identifier(&input.id) { return Err(Error::invalid()); }
+    let events = app.events.clone();
+    let updated = app.store.run(move |db| {
+        if !db.collections(grant.profile)?.iter().any(|row| row.id == collection) { return Ok(false); }
+        match input.action {
+            CollectionAction::Add => {
+                if db.entry(grant.profile,&input.kind,&input.id)?.is_none() { return Ok(false); }
+                db.set_collection_member(grant.profile,collection,&input.kind,&input.id,true)?;
+            }
+            CollectionAction::Remove => db.set_collection_member(grant.profile,collection,&input.kind,&input.id,false)?,
+            CollectionAction::Up | CollectionAction::Down => {
+                if !db.collection_member(grant.profile,collection,&input.kind,&input.id)? { return Ok(false); }
+                db.move_collection_item(grant.profile,collection,&input.kind,&input.id,matches!(input.action, CollectionAction::Up))?;
+            }
+        }
+        events.publish(grant.account,Some(grant.profile),"collections");
+        Ok::<_,rusqlite::Error>(true)
+    }).await.map_err(|_| Error::internal())?;
+    if !updated { return Err(Error::missing()); }
+    Ok(Json(json!({"updated":true})))
 }
 
 #[derive(Deserialize)]
@@ -556,7 +683,7 @@ async fn events(State(app): State<Shared>, headers: HeaderMap, ws: WebSocketUpgr
     let incoming = app.events.subscribe();
     let shutdown = app.shutdown.subscribe();
     Ok(ws.max_message_size(4096).max_frame_size(4096)
-        .on_upgrade(move |socket| event_socket(socket, grant, incoming, shutdown)))
+        .on_upgrade(move |socket| event_socket(socket, app, grant, incoming, shutdown)))
 }
 
 #[derive(Deserialize)]
@@ -599,14 +726,20 @@ async fn browser_socket(app: Shared, mut socket: WebSocket) {
     let shutdown = app.shutdown.subscribe();
     if !matches!(tokio::time::timeout(Duration::from_secs(5),
         socket.send(Message::Text(r#"{"topic":"resync"}"#.into()))).await, Ok(Ok(()))) { return; }
-    event_socket(socket, grant, incoming, shutdown).await;
+    event_socket(socket, app, grant, incoming, shutdown).await;
 }
 
-async fn event_socket(mut socket: WebSocket, grant: Grant, mut incoming: broadcast::Receiver<crate::state::Event>,
+async fn event_socket(mut socket: WebSocket, app: Shared, grant: Grant, mut incoming: broadcast::Receiver<crate::state::Event>,
     mut shutdown: tokio::sync::watch::Receiver<bool>) {
     if *shutdown.borrow() { return; }
+    let mut session_check = tokio::time::interval(std::time::Duration::from_secs(10));
     loop {
+        if !app.session_current(&grant) {
+            let _ = socket.send(Message::Close(Some(axum::extract::ws::CloseFrame { code: 1008, reason: "Session expired".into() }))).await;
+            break;
+        }
         tokio::select! {
+            _ = session_check.tick() => continue,
             _ = shutdown.changed() => break,
             message = socket.recv() => match message {
                 None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
