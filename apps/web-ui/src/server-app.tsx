@@ -405,6 +405,13 @@ function HomeShelf({ api, grantId, revision, retry, open, play, favorite, notice
       setSaving(false);
     }
   }
+  async function changeNext(row: HistoryRow, action: 'hide' | 'latest') {
+    if (!row.catalog_id) return;
+    setSaving(true); setError('');
+    try { await api.changeWatchNext(row.catalog_id, action); close(); retry(); }
+    catch (e) { setError(errorText(e)); }
+    finally { setSaving(false); }
+  }
   return <><Shelf title={title}>{!result.value?.length && <Status result={result} retry={retry} />}{result.value?.length
       ? result.value.map(row => <ItemCard key={itemKey(row.item.kind, row.item.id)} item={row.item} grantId={grantId} catalogId={row.catalog_id}
         favorite={row.item.kind !== 'episode' ? () => favorite(row.item) : undefined}
@@ -423,7 +430,8 @@ function HomeShelf({ api, grantId, revision, retry, open, play, favorite, notice
     {menu && <Dialog title={menu.item.title} close={close} initialFocus={markButton}>
       {error && <p role="alert">{error}</p>}
       <footer>{menu.item.kind !== 'episode' && <Button ref={menu.item.kind === 'live' ? markButton : undefined} disabled={saving} onClick={() => { favorite(menu.item); close(); }}>{menu.item.favorite ? 'Remove from favorites' : 'Add to favorites'}</Button>}
-      {(menu.item.kind === 'episode' || (menu.item.kind === 'movie' && view === 'resume')) && <Button primary ref={markButton} disabled={saving} onClick={() => void markWatched(menu)}>Mark as watched</Button>}</footer>
+      {(menu.item.kind === 'episode' || (menu.item.kind === 'movie' && view === 'resume')) && <Button primary ref={markButton} disabled={saving} onClick={() => void markWatched(menu)}>Mark as watched</Button>}
+      {view === 'next' && menu.catalog_id && <><Button disabled={saving} onClick={() => void changeNext(menu,'latest')}>Mark latest as watched</Button><Button disabled={saving} onClick={() => void changeNext(menu,'hide')}>Remove from Watch Next</Button></>}</footer>
     </Dialog>}</>;
 }
 
@@ -757,6 +765,8 @@ function ServerDetails({ api, grantId, revision, retry, play, favorite, back, it
         notice={notice} after={openDownloads} />}
       {kind === 'series' && <Button disabled={busy || series.loading || !series.value?.complete || !series.value.episodes.length}
         onClick={() => void mark(() => api.markSeries(item.id, !allWatched))}>{allWatched ? 'Mark series unwatched' : 'Mark series watched'}</Button>}
+      {kind === 'series' && watch.value && <Button disabled={busy} onClick={() => void mark(() => api.changeWatchNext(item.id,current.watch_next_hidden ? 'restore' : 'hide'))}>{current.watch_next_hidden ? 'Restore to Watch Next' : 'Remove from Watch Next'}</Button>}
+      {kind === 'series' && <Button disabled={busy || !series.value?.complete || !series.value.episodes.length} onClick={() => void mark(() => api.changeWatchNext(item.id,'latest'))}>Mark latest as watched</Button>}
       {kind === 'series' && <Button disabled={busy || series.loading} onClick={() => void refresh()}>{busy || series.loading ? 'Loading episodes…' : 'Refresh episodes'}</Button>}
     </div><Status result={details} retry={retry} /><p className="synopsis" style={{ whiteSpace: 'pre-wrap' }}>{details.value?.details}</p>
   </div></section>{kind === 'series' && <><Status result={series} retry={retry} />
