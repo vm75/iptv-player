@@ -678,3 +678,12 @@ dialog::backdrop { background: #080a10a8; }
   .youtube-video-dialog footer { grid-template-columns: minmax(0,1fr); }
   .portal-setting { padding: 12px; }
 }
+
+/* Profile-level parental access stays beside its owning profile. */
+.profile-rows .row { flex-wrap: wrap; padding: 10px 4px 10px 0; }
+.profile-row-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; max-width: 100%; }
+.profile-row-actions .button { white-space: normal; }
+@media (max-width: 520px) {
+  .profile-rows .row-main { flex-basis: 100%; }
+  .profile-row-actions { justify-content: flex-start; padding-left: 12px; }
+}
