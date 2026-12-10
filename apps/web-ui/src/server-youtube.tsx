@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Heart, ListVideo } from 'lucide-react';
+import { Heart, MoreHorizontal, Search } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import type { ServerApi, YouTubeChannel, YouTubeVideo, YouTubeStatus, YouTubePage } from './server-api';
 import type { SavedGrant, ServerBridge } from './server-bridge';
-import { ActionDialog, Button, Card, Empty, Filter, Heading } from './ui';
+import { ActionDialog, Button, Card, Empty, Favorite, Filter, Heading } from './ui';
 import { useBackLayer } from './navigation';
 
 type Props = { api: ServerApi; bridge: ServerBridge; grant: SavedGrant };
@@ -140,42 +140,73 @@ export function ServerYouTube({ api, bridge, grant, settings, revision }: Props 
   const [selected, setSelected] = useState<YouTubeVideo>();
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [actionError, setActionError] = useState('');
+  const [channelMenu, setChannelMenu] = useState(false);
+  const [channelBusy, setChannelBusy] = useState(false);
   useBackLayer(!!selected, () => setSelected(undefined));
+  useBackLayer(channelMenu, () => { if (!channelBusy) setChannelMenu(false); });
   const subs = usePage('subscriptions:' + revision, connected, page => api.youtubeSubscriptions(page));
   const videos = usePage((channel?.id ?? '') + ':' + query + ':' + revision, connected, page => api.youtubeVideos(channel?.id, query, page));
   const filtered = videos.items.filter(v => matches(v.title, filter) && (!favoritesOnly || v.favorite)).sort((a,b) => oldest ? -byDate(a,b) : byDate(a,b));
   const refresh = () => { void subs.fetchPage(); void videos.fetchPage(); };
   const currentChannel = subs.items.find(c => c.id === channel?.id) ?? channel;
-  async function changeChannelNext(id: string, action: 'hide' | 'restore' | 'latest') {
-    setActionError('');
-    try { await api.changeYouTubeWatchNext(id,action); refresh(); }
-    catch(e) { setActionError(message(e)); }
+  function selectChannel(next?: YouTubeChannel) {
+    setChannel(next); setFilter(''); setSearch(''); setQuery(''); setActionError('');
+  }
+  async function channelAction(channel: YouTubeChannel, action: 'hide' | 'restore' | 'latest' | 'favorite') {
+    if (channelBusy) return;
+    setChannelBusy(true); setActionError('');
+    try {
+      if (action === 'favorite') {
+        await api.setYouTubeFavorite(channel.id,!channel.favorite);
+        setChannel(old => old?.id === channel.id ? {...old, favorite: !channel.favorite} : old);
+      } else {
+        await api.changeYouTubeWatchNext(channel.id,action);
+        if (action !== 'latest') setChannel(old => old?.id === channel.id ? {...old, watch_next_hidden: action === 'hide'} : old);
+      }
+      setChannelMenu(false); refresh();
+    } catch(e) { setActionError(message(e)); }
+    finally { setChannelBusy(false); }
   }
   return <>
-    <Heading title="YouTube"><Filter label="Filter videos..." value={filter} change={setFilter} />
-      <Button primary={favoritesOnly} onClick={() => setFavoritesOnly(!favoritesOnly)}><Heart /> Favorites</Button><Button onClick={settings}>Account</Button></Heading>
-    {actionError && <p role="alert">{actionError}</p>}
+    <Heading title="YouTube">{connected && <Filter label="Filter videos..." value={filter} change={setFilter} />}
+      <div className="browse-actions youtube-page-actions" role="group" aria-label="Browse actions">
+        {connected && <Button onClick={refresh}>Refresh</Button>}
+        <Button onClick={settings}>Account</Button>
+      </div></Heading>
+    {actionError && !channelMenu && <p role="alert">{actionError}</p>}
     {status.error && <p role="alert">{status.error} <Button onClick={() => void status.refresh()}>Retry</Button></p>}
     {!status.value ? (!status.error && <p role="status">Checking YouTube account…</p>) : !connected ?
       <section className="panel connection-empty"><h2>Connect YouTube</h2>
         <p>{status.value.configured ? 'Connect a Google account to load subscriptions for this profile.' : 'YouTube must be configured on the server.'}</p>
         <Button primary onClick={settings}>YouTube Settings</Button></section> :
-      <div className="youtube-layout"><aside className="panel subscriptions"><h3>Subscriptions ({subs.items.length}{subs.next ? '+' : ''})</h3>
-        <Button primary={!channel} onClick={() => setChannel(undefined)}><span className="monogram"><ListVideo /></span><strong>All subscriptions</strong></Button>
-        {[...subs.items].sort((a,b) => Number(!!b.favorite)-Number(!!a.favorite)).map(c => <div key={c.id} className="youtube-channel-row"><Button primary={channel?.id === c.id} onClick={() => setChannel(c)}><strong>{c.title}</strong></Button><Button tabIndex={-1} aria-label={(c.favorite ? 'Remove favorite ' : 'Favorite ') + c.title} onClick={() => void api.setYouTubeFavorite(c.id,!c.favorite).then(() => subs.fetchPage(), e => setActionError(message(e)))}><Heart fill={c.favorite ? 'currentColor' : 'none'} /></Button></div>)}
+      <div className="browse-layout youtube-browse"><aside className="panel categories subscriptions youtube-subscriptions" aria-label="Subscriptions">
+        <header><h3>Subscriptions ({subs.items.length}{subs.next ? '+' : ''})</h3></header>
+        <Button primary={!channel} aria-pressed={!channel} onClick={() => selectChannel()}>All subscriptions</Button>
+        {[...subs.items].sort((a,b) => Number(!!b.favorite)-Number(!!a.favorite) || a.title.localeCompare(b.title)).map(c =>
+          <div key={c.id} className={'subscription-row' + (channel?.id === c.id ? ' is-current' : '')}>
+            <Button primary={channel?.id === c.id} aria-pressed={channel?.id === c.id} aria-label={c.title} onClick={() => selectChannel(c)}><span>{c.title}</span></Button>
+            <Favorite title={c.title} active={!!c.favorite} action={() => void channelAction(c,'favorite')} />
+          </div>)}
         {subs.loading && <p role="status">Loading subscriptions…</p>}{subs.error && <p role="alert">{subs.error}</p>}
         {subs.next && <Button disabled={subs.loading} onClick={() => void subs.fetchPage(true)}>More channels</Button>}
         {subs.error && <Button onClick={() => void subs.fetchPage()}>Retry subscriptions</Button>}
-      </aside><section className="youtube-feed"><div className="feed-title">
-        {channel && <span className="avatar">{channel.title[0]}</span>}<div><h2>{channel?.title ?? 'All subscriptions'}</h2>
-        <small>{query ? 'YouTube search results' : channel ? 'Channel uploads' : 'New unwatched uploads across subscriptions'}</small></div>
-        <Button onClick={refresh}>Refresh</Button>
-        {currentChannel && <><Button onClick={() => void changeChannelNext(currentChannel.id,currentChannel.watch_next_hidden ? 'restore' : 'hide')}>{currentChannel.watch_next_hidden ? 'Restore to Watch Next' : 'Remove from Watch Next'}</Button>
-        <Button onClick={() => void changeChannelNext(currentChannel.id,'latest')}>Mark latest as watched</Button></>}</div>
-        <div className="feed-controls"><form onSubmit={e => { e.preventDefault(); setQuery(search.trim()); }}>
-          <input type="search" aria-label="Search YouTube" value={search} maxLength={200} onChange={e => setSearch(e.target.value)} placeholder="Search YouTube..." />
-          <Button type="submit">Search</Button>{query && <Button onClick={() => { setQuery(''); setSearch(''); }}>Clear search</Button>}
-        </form><select aria-label="Sort videos" value={oldest ? 'old' : 'new'} onChange={e => setOldest(e.target.value === 'old')}><option value="new">Newest first</option><option value="old">Oldest first</option></select></div>
+      </aside><section className="youtube-feed">
+        <div className="youtube-feed-heading">
+          <div className="youtube-feed-label"><h3>{channel?.title ?? 'All subscriptions'}</h3>
+            <small>{query ? 'YouTube search results' : channel ? 'Channel uploads' : 'New unwatched uploads'}</small>
+            {currentChannel?.watch_next_hidden && <small className="youtube-next-status">Hidden from Watch Next</small>}</div>
+          {currentChannel && <Button className="youtube-channel-menu" aria-label="Channel actions" disabled={channelBusy} onClick={() => { setActionError(''); setChannelMenu(true); }}><MoreHorizontal size={18} />Channel actions</Button>}
+        </div>
+        <div className="youtube-toolbar">
+          <form className="youtube-search" onSubmit={e => { e.preventDefault(); setQuery(search.trim()); }}>
+            <label className="filter"><Search size={16} /><input type="search" aria-label="Search YouTube" value={search} maxLength={200} onChange={e => setSearch(e.target.value)} placeholder="Search YouTube..." /></label>
+            <Button type="submit">Search</Button>{query && <Button onClick={() => { setQuery(''); setSearch(''); }}>Clear</Button>}
+          </form>
+          <div className="youtube-view-actions">
+            <Button primary={favoritesOnly} aria-pressed={favoritesOnly} onClick={() => setFavoritesOnly(!favoritesOnly)}><Heart size={16} />Favorites</Button>
+            <select aria-label="Sort videos" value={oldest ? 'old' : 'new'} onChange={e => setOldest(e.target.value === 'old')}><option value="new">Newest first</option><option value="old">Oldest first</option></select>
+          </div>
+        </div>
         {videos.loading && <p role="status">Loading videos…</p>}
         {videos.error && <p role="alert">{videos.error} <Button onClick={() => void videos.fetchPage()}>Retry videos</Button></p>}
         {videos.partial && <p role="status">Some channel uploads could not be loaded. Refresh to retry.</p>}
@@ -185,6 +216,12 @@ export function ServerYouTube({ api, bridge, grant, settings, revision }: Props 
         }} open={() => setSelected(v)} onHold={() => setSelected(v)} active={v.favorite} favorite={() => void api.setYouTubeFavorite(v.id,!v.favorite).then(() => videos.fetchPage(), e => setActionError(message(e)))} caption={v.watched ? v.channel + ' · Watched' : v.channel} />)}</div> : !videos.loading && !videos.error && <Empty>No videos found</Empty>}
         {videos.next && <div className="show-more"><Button disabled={videos.loading} onClick={() => void videos.fetchPage(true)}>Show more videos</Button></div>}
       </section></div>}
+    {channelMenu && currentChannel && connected && <ActionDialog title={currentChannel.title} subtitle="YouTube subscription" close={() => setChannelMenu(false)} error={actionError} busy={channelBusy}
+      actions={[
+        {label:currentChannel.watch_next_hidden ? 'Restore to Watch Next' : 'Remove from Watch Next',run:()=>void channelAction(currentChannel,currentChannel.watch_next_hidden?'restore':'hide')},
+        {label:'Mark latest as watched',run:()=>void channelAction(currentChannel,'latest')},
+        {label:currentChannel.favorite?'Remove from favorites':'Add to favorites',run:()=>void channelAction(currentChannel,'favorite')},
+      ]} />}
     {selected && connected && <VideoDetails key={selected.id} api={api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} queueChanged={() => void videos.fetchPage()} />}
   </>;
 }
