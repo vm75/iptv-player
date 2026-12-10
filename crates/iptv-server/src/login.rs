@@ -169,15 +169,11 @@ pub async fn login(State(app): State<Shared>, headers: HeaderMap, Json(input): J
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PasswordRequest { password: String, token: Option<String> }
+pub struct PasswordRequest { password: String }
 
-/// Require explicit proof of the original token for the current client, even
-/// if the request is already authenticated by a saved provisioned grant.
-pub(crate) fn verify_recovery_token(app: &Shared, grant: &Grant, token: Option<&str>) -> Result<()> {
-    let recovery = token.and_then(|token| app.authenticate(token)).ok_or_else(Error::forbidden)?;
-    if recovery.session_key.is_some() || recovery.client != grant.client {
-        return Err(Error::forbidden());
-    }
+/// Only an authenticated original provisioned token authorizes credential resets.
+pub(crate) fn verify_recovery_grant(grant: &Grant) -> Result<()> {
+    if grant.session_key.is_some() { return Err(Error::forbidden()); }
     Ok(())
 }
 
@@ -187,13 +183,13 @@ pub async fn password_status(State(app): State<Shared>, headers: HeaderMap) -> R
     let client = grant.client;
     let configured = app.store.run(move |db| db.client_password(&client, &binding))
         .await.map_err(|_| Error::internal())?.is_some();
-    Ok(Json(json!({"configured": configured, "can_reset": true})))
+    Ok(Json(json!({"configured": configured, "can_reset": grant.session_key.is_none()})))
 }
 
 pub async fn set_password(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<PasswordRequest>) -> Result<Json<Value>> {
     check_origin(&headers)?;
     let grant = api::auth(&app, &headers).await?;
-    verify_recovery_token(&app, &grant, input.token.as_deref())?;
+    verify_recovery_grant(&grant)?;
     if !valid_password(&input.password) { return Err(Error::invalid()); }
     let binding = app.password_binding(&grant.client).ok_or_else(Error::unauthorized)?;
     let permit = app.login.capacity.clone().try_acquire_owned().map_err(|_| Error::busy())?;
