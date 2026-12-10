@@ -51,11 +51,23 @@ impl Library {
         tx.commit()?;
         Ok(Some(Named{id,name:name.to_owned()}))
     }
+    /// Keep a name-configured connection bound to its original profile after a display-name rename.
+    pub fn resolve_connection_profile(&self, account: &str, client: &str, name: &str) -> Result<Named> {
+        let key = format!("connection_base:{}", serde_json::json!([client, name.trim()]));
+        if let Some(profile) = self.db.query_row("SELECT p.id,p.name FROM profiles p
+            JOIN profile_preferences x ON x.profile=p.id WHERE p.account=?1 AND x.key=?2 AND x.value='1'",
+            params![account,key], |r| Ok(Named{id:r.get(0)?,name:r.get(1)?})).optional()? {
+            return Ok(profile);
+        }
+        let profile = self.resolve_profile(account, None, name)?;
+        self.set_preference(profile.id, &key, "1")?;
+        Ok(profile)
+    }
     pub fn rename_connection_profile(&self, account: &str, client: &str, base: i64, id: i64, name: &str) -> Result<bool> {
         let name = name.trim();
         if name.is_empty() || name.len()>128 { return Ok(false); }
         Ok(self.db.execute("UPDATE OR IGNORE profiles SET name=?5 WHERE account=?1 AND id=?4 AND
-            EXISTS(SELECT 1 FROM client_profiles WHERE client=?2 AND base_profile=?3 AND profile=?4)",
+            (id=?3 OR EXISTS(SELECT 1 FROM client_profiles WHERE client=?2 AND base_profile=?3 AND profile=?4))",
             params![account,client,base,id,name])? == 1)
     }
     pub fn rename_profile(&self,account:&str,id:i64,name:&str)->Result<()> {
@@ -394,7 +406,10 @@ impl Library {
             format!("(SELECT DISTINCT i.account,i.series FROM profiles p
                 JOIN episode_identity i ON i.account=p.account
                 JOIN watch ew ON ew.profile=p.id AND ew.kind='episode' AND ew.id=i.watch_id
-                WHERE p.id=?1 AND (ew.last_played IS NOT NULL OR ew.position>0 OR ew.watched=1)) played
+                WHERE p.id=?1 AND (ew.last_played IS NOT NULL OR ew.position>0 OR ew.watched=1)
+                 UNION SELECT p.account,substr(x.key,length('watch_next_added:')+1) FROM profiles p
+                 JOIN profile_preferences x ON x.profile=p.id WHERE p.id=?1
+                 AND x.key GLOB 'watch_next_added:*' AND x.value='1') played
                 CROSS JOIN media m INDEXED BY media_provider_video ON m.account=played.account
                 AND m.kind IN ('movie','series') AND {SERIES_ID}=+played.series")
         } else {
@@ -448,6 +463,23 @@ impl Library {
             let episode=if let Some(series)=series{Some((series,r.get(10)?,r.get(11)?,r.get(12)?))}else{None};
             Ok(PersonalItem{entry:Entry{channel_number:None,item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(14)?},episode,last_played:r.get(13)?})
         })?;rows.collect()
+    }
+    /// Explicit inclusion is independent of playback and does not mark any episodes watched.
+    pub fn add_watch_next(&mut self, profile:i64, series:&str)->Result<()> {
+        let tx=self.db.transaction()?;
+        for (key,value) in [(format!("watch_next_added:{series}"),"1"),(format!("watch_next_hidden:{series}"),"0")] {
+            tx.execute("INSERT INTO profile_preferences VALUES(?1,?2,?3) ON CONFLICT(profile,key) DO UPDATE SET value=excluded.value",
+                params![profile,key,value])?;
+        }
+        tx.commit()
+    }
+    pub fn watch_next_tracked(&self,profile:i64,series:&str)->Result<bool> {
+        if self.watch_next_hidden(profile,series)? {return Ok(false);}
+        if self.preference(profile,&format!("watch_next_added:{series}"))?.as_deref()==Some("1") {return Ok(true);}
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM profiles p JOIN episode_identity i ON i.account=p.account
+            JOIN watch w ON w.profile=p.id AND w.kind='episode' AND w.id=i.watch_id
+            WHERE p.id=?1 AND i.series=?2 AND (w.last_played IS NOT NULL OR w.position>0 OR w.watched=1))",
+            params![profile,series],|r|r.get(0))
     }
     /// A persistent Watch Next opt-out is independent of playback and watched flags.
     pub fn watch_next_hidden(&self, profile:i64, series:&str)->Result<bool>{
@@ -610,6 +642,24 @@ mod tests {
         assert!(db.next_episode(a,"s").unwrap().is_none());
         assert!(db.personal_items(a,PersonalView::Resume,20).unwrap().is_empty());
         assert_eq!(db.watch_state(a,"episode",&id).unwrap(),Some((45,false)));
+    }
+    #[test]
+    fn explicitly_added_series_is_profile_scoped_and_does_not_change_watch_state() {
+        let (mut db,a,b)=fixture();
+        db.cache_series_nodes("portal","s",None,&[node("1","Season 1")]).unwrap();
+        db.cache_series_nodes("portal","s",Some("1"),&[node("1","One"),node("2","Two")]).unwrap();
+        assert!(!db.watch_next_tracked(a,"s").unwrap());
+        assert!(db.personal_items(a,PersonalView::ContinueSeries,20).unwrap().is_empty());
+        db.add_watch_next(a,"s").unwrap();
+        assert!(db.watch_next_tracked(a,"s").unwrap());
+        assert_eq!(db.personal_items(a,PersonalView::ContinueSeries,20).unwrap().len(),1);
+        assert_eq!(db.watch_next_episode(a,"s").unwrap().unwrap().episode.unwrap().2,"1");
+        assert!(db.series_status(a,"s").unwrap().episodes.iter().all(|e|!e.watched));
+        assert!(db.personal_items(b,PersonalView::ContinueSeries,20).unwrap().is_empty());
+        db.set_watch_next_hidden(a,"s",true).unwrap();
+        assert!(db.personal_items(a,PersonalView::ContinueSeries,20).unwrap().is_empty());
+        db.add_watch_next(a,"s").unwrap();
+        assert_eq!(db.personal_items(a,PersonalView::ContinueSeries,20).unwrap().len(),1);
     }
     #[test]
     fn watch_next_opt_out_and_catch_up_are_independent_and_scoped(){
@@ -804,6 +854,20 @@ mod collection_crud_tests {
 #[cfg(test)]
 mod profile_restore_tests {
     use super::*;
+
+    #[test]
+    fn name_configured_connection_can_rename_base_without_losing_identity() {
+        let mut db=Library::memory().unwrap();
+        let base=db.resolve_connection_profile("portal","client","Original").unwrap();
+        let child=db.create_connection_profile("portal","client",base.id,"Child").unwrap().unwrap();
+        assert!(db.rename_connection_profile("portal","client",base.id,base.id,"Renamed").unwrap());
+        let restored=db.resolve_connection_profile("portal","client","Original").unwrap();
+        assert_eq!(restored.id,base.id);
+        assert_eq!(restored.name,"Renamed");
+        assert_eq!(db.connection_profiles("portal","client",base.id).unwrap().len(),2);
+        assert!(!db.rename_connection_profile("portal","other",base.id,child.id,"Forbidden").unwrap());
+        assert!(!db.rename_connection_profile("portal","client",base.id,base.id,"Child").unwrap());
+    }
 
     #[test]
     fn profile_restore_uses_stable_identity_after_rename_but_never_across_accounts() {
