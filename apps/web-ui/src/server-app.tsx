@@ -178,7 +178,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     stack.current = [];
     restore.current = undefined;
     setRevision(value => value + 1);
-    if (!unlocked) { setRoute({page:'Home'}); setEntry(++nextEntry); }
+    if (!unlocked) { setRoute(current => current.page === 'Settings' ? current : {page:'Home'}); }
   }, [api]);
   useEffect(() => {
     const lock = () => { if (api.isAdultUnlocked()) { void api.lockAdult().catch(() => {}); api.clearAdultSession(); } };
@@ -390,7 +390,7 @@ function ServerHome({ bridge, grant, ...actions }: Actions & { bridge: ServerBri
     id: 'youtube:' + video.id, title: video.title, kind: 'YouTube', color: '#374958',
     meta: video.channel, category: video.channel,
     artwork: video.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: video.artwork }) : video.artwork) : undefined,
-  }} open={() => setSelected(video)} />);
+  }} open={() => setSelected(video)} onHold={() => setSelected(video)} />);
   return <div className="home"><Heading title="Home" />
     <HomeShelf {...actions} view="live" title="Recently Opened Channels" />
     <HomeShelf {...actions} view="resume" title="Continue Watching" />
@@ -863,7 +863,7 @@ function ProfileManagement({ api, profile, profiles, switchProfile, refreshProfi
     } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }
-  return <><Heading title="Profile Management" subtitle="Separate Home, watch history and resume. Favorites are shared for this portal.">
+  return <><Heading title="Profile Management" subtitle="Separate Home, watch history, favorites and adult channel access.">
     <Button primary onClick={() => edit('new')}>+ Add Profile</Button></Heading>
     <div className="rows">{profiles.map(row => <Row key={row.id} title={row.name}
       detail={row.id === profile.id ? 'Active' : 'Switch profile'} open={() => switchProfile(row.id)}
@@ -883,39 +883,39 @@ function ClientPasswordSettings({ api }: { api: ServerApi }) {
   const [revision, setRevision] = useState(0);
   const status = useLoad('client-password', revision, () => api.passwordStatus());
   const [open, setOpen] = useState(false);
+  const [token, setToken] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
   const length = new TextEncoder().encode(password).length;
-  const valid = length >= 12 && length <= 256 && password === confirm;
+  const valid = /^[a-fA-F0-9]{64}$/.test(token.trim()) && length >= 12 && length <= 256 && password === confirm;
   const close = () => {
     if (busy) return;
-    setOpen(false); setPassword(''); setConfirm(''); setError('');
+    setOpen(false); setToken(''); setPassword(''); setConfirm(''); setError('');
   };
   useBackLayer(open, close);
   async function save() {
     if (!valid || busy) return;
     setBusy(true); setError('');
     try {
-      await api.setPassword(password);
-      setPassword(''); setConfirm(''); setOpen(false); setSaved(true);
+      await api.setPassword(password, token.trim());
+      setToken(''); setPassword(''); setConfirm(''); setOpen(false); setSaved(true);
       setRevision(value => value + 1);
     } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }
-  return <div className="setting-block vertical">
-    <h3>Client password</h3>
-    <p className="muted">One password per connection, shared across its profiles. Use the original client token to set or reset it.</p>
+  return <section className="portal-setting">
+    <div><h3>Client password</h3><p className="muted">Shared by profiles on this connection. The original client token is required to set or reset it.</p></div>
     <Status result={status} retry={() => setRevision(value => value + 1)} />
-    {status.value && <><p>{status.value.configured ? 'Password configured' : 'No password configured'}</p>
-      {status.value.can_reset ? <Button onClick={() => { setSaved(false); setOpen(true); }}>{status.value.configured ? 'Reset password' : 'Set password'}</Button>
-        : <p className="muted">To reset the password, connect using the original client token.</p>}</>}
+    {status.value && <div className="portal-setting-actions"><span className="muted">{status.value.configured ? 'Password configured' : 'No password configured'}</span>
+      <Button onClick={() => { setSaved(false); setOpen(true); }}>{status.value.configured ? 'Reset password' : 'Set password'}</Button></div>}
     {saved && <p role="status">Password saved. Existing password sessions have been signed out.</p>}
     {open && <Dialog className="password-dialog" title={status.value?.configured ? 'Reset password' : 'Set password'} close={close}>
-      <p className="password-description">Choose a new password for this connection. Your original client token stays valid.</p>
+      <p className="password-description">Enter the original client token to authorize a new password.</p>
       <div className="password-fields">
+        <label>Client token<input type="password" autoComplete="off" spellCheck={false} maxLength={64} value={token} disabled={busy} onChange={event => setToken(event.target.value)} /></label>
         <label>New password<input type="password" autoComplete="new-password" maxLength={256} value={password} disabled={busy} onChange={event => setPassword(event.target.value)} /></label>
         <small>12–256 UTF-8 bytes</small>
         <label>Confirm password<input type="password" autoComplete="new-password" maxLength={256} value={confirm} disabled={busy} onChange={event => setConfirm(event.target.value)} /></label>
@@ -925,10 +925,10 @@ function ClientPasswordSettings({ api }: { api: ServerApi }) {
       <p className="password-note">Saving signs out all existing password sessions for this connection.</p>
       <footer><Button disabled={busy} onClick={close}>Cancel</Button><Button primary disabled={!valid || busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save password'}</Button></footer>
     </Dialog>}
-  </div>;
+  </section>;
 }
 
-function ParentalSettings({api,changed,revision}: {api:ServerApi; changed:(unlocked:boolean)=>void; revision:number}) {
+function ParentalSettings({api,changed,revision,scope,profileName}: {api:ServerApi; changed:(unlocked:boolean)=>void; revision:number; scope:'global'|'profile'; profileName?:string}) {
   const [localRevision,setLocalRevision]=useState(0);
   const status=useLoad('parental',revision+localRevision,()=>api.parentalStatus());
   const [mode,setMode]=useState<'setup'|'change'|'reset'|'unlock'>();
@@ -937,14 +937,18 @@ function ParentalSettings({api,changed,revision}: {api:ServerApi; changed:(unloc
   const [credential,setCredential]=useState('');
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
+  const valid = /^\d{4}$/.test(pin) && (mode==='unlock' || pin===confirm)
+    && (mode!=='change' || /^\d{4}$/.test(credential))
+    && (mode!=='setup' || !!credential)
+    && (mode!=='reset' || /^[a-fA-F0-9]{64}$/.test(credential.trim()));
   function close(){setMode(undefined);setPin('');setConfirm('');setCredential('');setError('');}
-  useBackLayer(!!mode,close);
+  useBackLayer(!!mode,()=>{if(!busy)close();});
   async function submit(){
-    if(!mode||busy||!/^\d{4}$/.test(pin)||(mode!=='unlock'&&pin!==confirm))return;
+    if(!mode||busy||!valid)return;
     setBusy(true);setError('');
     try {
       if(mode==='unlock')await api.unlockAdult(pin);
-      else await api.setParentalPin(pin,mode==='change'?credential:undefined,mode==='setup'?credential:undefined,mode==='reset');
+      else await api.setParentalPin(pin,mode==='change'?credential:undefined,mode==='setup'?credential:undefined,mode==='reset',mode==='reset'?credential.trim():undefined);
       close();setLocalRevision(n=>n+1);changed(mode==='unlock');
     }catch(e){setError(errorText(e));}finally{setBusy(false);}
   }
@@ -953,25 +957,31 @@ function ParentalSettings({api,changed,revision}: {api:ServerApi; changed:(unloc
     try{await api.lockAdult();}catch(e){setError(errorText(e));}
     finally{setBusy(false);setLocalRevision(n=>n+1);changed(false);}
   }
-  return <section className="panel"><h3>Parental controls</h3>
-    <p className="muted">Adult live channels are locked by default. Unlock applies only to this profile for this app session.</p>
+  const global=scope==='global';
+  return <section className="portal-setting">
+    <div><h3>{global?'Parental PIN':'Adult channel access'}</h3>
+    <p className="muted">{global?'One PIN for all profiles and portal connections on this server.': 'Adult channels are locked on app restart or profile switch. Unlock only applies to '+profileName+' in this session.'}</p></div>
     <Status result={status} retry={()=>setLocalRevision(n=>n+1)}/>
-    {status.value && <><p role="status">{status.value.unlocked?'Adult channels unlocked':status.value.configured?'Adult channels locked':'Adult channels locked · PIN not configured'}</p>
-      <div className="actions">
-        {!status.value.configured?<Button disabled={busy} onClick={()=>setMode('setup')}>Set PIN</Button>:<>
-          {status.value.unlocked?<Button disabled={busy} onClick={()=>void lock()}>Lock adult channels</Button>:<Button disabled={busy} onClick={()=>setMode('unlock')}>Unlock adult channels</Button>}
-          <Button disabled={busy} onClick={()=>setMode('change')}>Change PIN</Button></>}
-        {status.value.can_reset&&<Button disabled={busy} onClick={()=>setMode('reset')}>{status.value.configured?'Reset PIN using token':'Set PIN using token'}</Button>}
-      </div></>}
+    {status.value && <div className="portal-setting-actions">
+      <span className="muted" role="status">{global?(status.value.configured?'PIN configured':'No PIN configured'):(status.value.unlocked?'Adult channels unlocked':'Adult channels locked')}</span>
+      {global ? <>
+        <Button disabled={busy} onClick={()=>setMode(status.value?.configured?'change':'setup')}>{status.value.configured?'Change PIN':'Set PIN'}</Button>
+        <Button disabled={busy} onClick={()=>setMode('reset')}>{status.value.configured?'Reset PIN using token':'Set PIN using token'}</Button>
+      </> : status.value.configured ? (status.value.unlocked?<Button disabled={busy} onClick={()=>void lock()}>Lock adult channels</Button>:<Button disabled={busy} onClick={()=>setMode('unlock')}>Unlock adult channels</Button>) : <small>Set a PIN in Portal Management first.</small>}
+    </div>}
     {error&&!mode&&<p role="alert">{error}</p>}
-    {mode&&<Dialog title={mode==='unlock'?'Unlock adult channels':mode==='change'?'Change parental PIN':mode==='reset'?'Reset parental PIN':'Set parental PIN'} close={close}>
-      {mode==='setup'&&<label>Server password<input type="password" autoComplete="current-password" value={credential} onChange={e=>setCredential(e.target.value)}/></label>}
-      {mode==='change'&&<label>Current PIN<input type="password" inputMode="numeric" maxLength={4} value={credential} onChange={e=>setCredential(e.target.value.replace(/\D/g,''))}/></label>}
-      {mode==='reset'&&<p>Reset using this connection's original provisioned token. All existing unlocks will be revoked.</p>}
-      <label>{mode==='unlock'?'PIN':'New PIN'}<input type="password" inputMode="numeric" maxLength={4} value={pin} onChange={e=>setPin(e.target.value.replace(/\D/g,''))}/></label>
-      {mode!=='unlock'&&<label>Confirm PIN<input type="password" inputMode="numeric" maxLength={4} value={confirm} onChange={e=>setConfirm(e.target.value.replace(/\D/g,''))}/></label>}
-      {error&&<p role="alert">{error}</p>}
-      <footer><Button onClick={close}>Cancel</Button><Button primary disabled={busy||!/^\d{4}$/.test(pin)||(mode!=='unlock'&&pin!==confirm)||((mode==='setup'||mode==='change')&&!credential)} onClick={()=>void submit()}>{busy?'Saving…':mode==='unlock'?'Unlock':'Save PIN'}</Button></footer>
+    {mode&&<Dialog className="password-dialog pin-dialog" title={mode==='unlock'?'Unlock adult channels':mode==='change'?'Change parental PIN':mode==='reset'?'Reset parental PIN':'Set parental PIN'} close={()=>{if(!busy)close();}}>
+      <p className="password-description">{mode==='unlock'?'Enter the global PIN to unlock adult channels for '+profileName+'.':mode==='reset'?'Enter the original client token. Changing the global PIN revokes all unlocks.':'Choose a four-digit PIN for all profiles. Saving revokes existing unlocks.'}</p>
+      <div className="password-fields">
+        {mode==='setup'&&<label>Server password<input type="password" autoComplete="current-password" maxLength={256} disabled={busy} value={credential} onChange={e=>setCredential(e.target.value)}/></label>}
+        {mode==='change'&&<label>Current PIN<input type="password" inputMode="numeric" autoComplete="off" maxLength={4} disabled={busy} value={credential} onChange={e=>setCredential(e.target.value.replace(/\D/g,''))}/></label>}
+        {mode==='reset'&&<label>Client token<input type="password" autoComplete="off" spellCheck={false} maxLength={64} disabled={busy} value={credential} onChange={e=>setCredential(e.target.value)}/></label>}
+        <label>{mode==='unlock'?'PIN':'New PIN'}<input type="password" inputMode="numeric" autoComplete="off" maxLength={4} disabled={busy} value={pin} onChange={e=>setPin(e.target.value.replace(/\D/g,''))}/></label>
+        {mode!=='unlock'&&<label>Confirm PIN<input type="password" inputMode="numeric" autoComplete="off" maxLength={4} disabled={busy} value={confirm} onChange={e=>setConfirm(e.target.value.replace(/\D/g,''))}/></label>}
+        {mode!=='unlock'&&confirm&&confirm!==pin&&<p className="password-error" role="alert">PINs do not match.</p>}
+        {error&&<p className="password-error" role="alert">{error}</p>}
+      </div>
+      <footer><Button disabled={busy} onClick={close}>Cancel</Button><Button primary disabled={busy||!valid} onClick={()=>void submit()}>{busy?'Saving…':mode==='unlock'?'Unlock':'Save PIN'}</Button></footer>
     </Dialog>}
   </section>;
 }
@@ -1000,14 +1010,25 @@ function ServerSettings({ api, bridge, grant, portal, portalId, profile, profile
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   return <><Heading title="Settings" /><div className="settings-layout"><aside className="panel settings-nav">{['Portal Management', 'Profile Management', 'Local Library', 'YouTube'].map(name => <Button key={name} primary={name === tab} aria-pressed={name === tab} onClick={() => setTab(name)}>{name}</Button>)}</aside>
-    <section className="panel settings-main">{tab !== 'Profile Management' && <h2>{tab}</h2>}{tab === 'Profile Management' ? <ProfileManagement api={api} profile={profile} profiles={profiles} switchProfile={switchProfile} refreshProfiles={refreshProfiles} /> : tab === 'Portal Management' ? <><p>{portal}</p>
-      <p className="muted">Portal connections are provisioned on the server.</p><Button onClick={choose}>Choose connection</Button>
-      {tab === 'Portal Management' && <><Button disabled={busy} onClick={() => { setBusy(true); void api.connection(portalId, true).then(() => setStatus('Portal connected'), e => setStatus(errorText(e))).finally(() => setBusy(false)); }}>Connect portal</Button>
-        {!browser && <p><label><input type="checkbox" checked={allowHttpMedia} onChange={() => {
-          if (busy) return;
-          setBusy(true);
-          void setMediaPolicy(!allowHttpMedia).then(() => setStatus('Media setting saved'), e => setStatus(errorText(e))).finally(() => setBusy(false));
-        }} /> Allow unencrypted provider media and artwork</label></p>}</>}<p role="status">{status}</p><ClientPasswordSettings api={api} /><ParentalSettings api={api} changed={parentalChanged} revision={revision} /></> : tab === 'YouTube' ? <YouTubeSettings api={api} bridge={bridge} grant={grant} /> : <Empty>Not available in A3.</Empty>}</section>
+    <section className="panel settings-main">{tab !== 'Profile Management' && <h2>{tab}</h2>}
+      {tab === 'Profile Management' ? <>
+        <ProfileManagement api={api} profile={profile} profiles={profiles} switchProfile={switchProfile} refreshProfiles={refreshProfiles} />
+        <ParentalSettings key={'profile:'+profile.id} api={api} changed={parentalChanged} revision={revision} scope="profile" profileName={profile.name} />
+      </> : tab === 'Portal Management' ? <div className="portal-settings">
+        <section className="portal-setting">
+          <div><h3>{portal}</h3><p className="muted">Portal connections are provisioned on the server.</p></div>
+          <div className="portal-setting-actions"><Button onClick={choose}>Choose connection</Button>
+            <Button disabled={busy} onClick={() => { setBusy(true); void api.connection(portalId, true).then(() => setStatus('Portal connected'), e => setStatus(errorText(e))).finally(() => setBusy(false)); }}>Connect portal</Button></div>
+          {!browser && <label className="portal-policy"><input type="checkbox" checked={allowHttpMedia} onChange={() => {
+            if (busy) return;
+            setBusy(true);
+            void setMediaPolicy(!allowHttpMedia).then(() => setStatus('Media setting saved'), e => setStatus(errorText(e))).finally(() => setBusy(false));
+          }} /> Allow unencrypted provider media and artwork</label>}
+          {status&&<p role="status">{status}</p>}
+        </section>
+        <ClientPasswordSettings api={api} />
+        <ParentalSettings key="global" api={api} changed={parentalChanged} revision={revision} scope="global" />
+      </div> : tab === 'YouTube' ? <YouTubeSettings api={api} bridge={bridge} grant={grant} /> : <Empty>Not available in A3.</Empty>}</section>
   </div></>;
 }
 
