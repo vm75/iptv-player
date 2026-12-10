@@ -19,6 +19,9 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/health", get(health))
         .route("/api/v1/login", post(crate::login::login).delete(crate::login::logout))
         .route("/api/v1/password", get(crate::login::password_status).put(crate::login::set_password))
+        .route("/api/v1/parental", get(crate::parental::status).put(crate::parental::set_pin))
+        .route("/api/v1/parental/unlock", post(crate::parental::unlock).delete(crate::parental::lock))
+        .route("/api/v1/parental/override", put(crate::parental::set_override))
         .route("/api/v1/youtube/status", get(crate::youtube::status))
         .route("/api/v1/youtube/connect", post(crate::youtube::connect).delete(crate::youtube::disconnect))
         .route("/api/v1/youtube/subscriptions", get(crate::youtube::subscriptions))
@@ -133,6 +136,9 @@ pub(crate) async fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
             grant.profile = profile.id;
             grant.profile_name = profile.name;
         }
+    }
+    if let Some(token)=headers.get("x-adult-session").and_then(|v|v.to_str().ok()){
+        grant.adult_session=app.parental.authorize(&grant,token);
     }
     Ok(grant)
 }
@@ -261,7 +267,8 @@ struct CategoryQuery { kind: String }
 async fn categories(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<CategoryQuery>) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
-    let rows = app.reads.run(move |db| db.cached_categories(grant.profile, kind))
+    let locked=grant.adult_session.is_none();
+    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db| db.cached_categories(grant.profile, kind)))
         .await.map_err(|_| Error::internal())?;
     Ok(Json(json!(rows.into_iter().map(|r| json!({"id": r.id, "name": r.name,
         "hidden": r.hidden})).collect::<Vec<_>>())))
@@ -270,7 +277,8 @@ async fn categories(State(app): State<Shared>, headers: HeaderMap, Query(query):
 async fn catalog_counts(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<CategoryQuery>) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
-    let counts = app.reads.run(move |db| db.catalog_counts(grant.profile, kind)).await.map_err(|_| Error::internal())?;
+    let locked=grant.adult_session.is_none();
+    let counts = app.reads.run(move |db| db.with_parental_lock(locked,|db| db.catalog_counts(grant.profile, kind))).await.map_err(|_| Error::internal())?;
     Ok(Json(json!({"all": counts.all, "favorites": counts.favorites, "categories": counts.categories})))
 }
 
@@ -283,8 +291,9 @@ async fn category_visibility(State(app): State<Shared>, headers: HeaderMap, Json
     let kind = kind_name(kind(&input.kind)?);
     if input.id == "*" || !identifier(&input.id) { return Err(Error::invalid()); }
     let events = app.events.clone();
+    let locked=grant.adult_session.is_none();
     let updated = app.store.run(move |db| {
-        if !db.cached_categories(grant.profile, kind)?.iter().any(|row| row.id == input.id) {
+        if !db.with_parental_lock(locked,|db|db.cached_categories(grant.profile, kind))?.iter().any(|row| row.id == input.id) {
             return Ok(false);
         }
         db.exclude(grant.profile, kind, &input.id, input.hidden)?;
@@ -331,8 +340,9 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
     let sort = browse_sort(query.sort.as_deref(),Some(kind))?;
     let pin = query.pin_favorites.unwrap_or(true);
     diagnostics::log(format_args!("catalog order sort={sort:?} pin_favorites={pin}"));
-    let rows = app.reads.run(move |db| db.server_catalog(grant.profile, kind, query.category.as_deref(),
-        &query.q, limit, query.offset, sort, pin)).await.map_err(|_| Error::internal())?;
+    let locked=grant.adult_session.is_none();
+    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db|db.server_catalog(grant.profile, kind, query.category.as_deref(),
+        &query.q, limit, query.offset, sort, pin))).await.map_err(|_| Error::internal())?;
     let portal = app.portal(&grant);
     diagnostics::log(format_args!("catalog result kind={kind} rows={}", rows.len()));
     let _trace = diagnostics::Span::new("catalog.serialize");
@@ -348,6 +358,13 @@ async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Jso
     let kind = kind(&input.kind)?;
     if input.category.as_ref().is_some_and(|c| c == "*" || !identifier(c)) {
         return Err(Error::invalid());
+    }
+    if grant.adult_session.is_none() && kind==Kind::Live {
+        if let Some(id)=input.category.clone(){
+            let visible=app.reads.run(move |db|db.with_parental_lock(true,|db|db.cached_categories(grant.profile,"live")))
+                .await.map_err(|_|Error::internal())?;
+            if !visible.iter().any(|row|row.id==id){return Err(Error::missing());}
+        }
     }
     let portal = app.portal(&grant);
     tokio::spawn(async move {
@@ -479,8 +496,9 @@ async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Quer
     let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
     if !identifier(&query.id) { return Err(Error::invalid()); }
+    let locked=grant.adult_session.is_none();
     let (row,hidden) = app.reads.run(move |db| {
-        let Some(row)=db.entry(grant.profile,kind,&query.id)? else{return Ok::<_,rusqlite::Error>(None);};
+        let Some(row)=db.with_parental_lock(locked,|db|db.entry(grant.profile,kind,&query.id))? else{return Ok::<_,rusqlite::Error>(None);};
         let hidden=kind=="series" && db.watch_next_hidden(grant.profile,&crate::media::series_id(&row))?;
         Ok(Some((row,hidden)))
     }).await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
@@ -576,7 +594,8 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
     };
     let portal = app.portal(&grant);
     diagnostics::log(format_args!("history read view={}", query.view.as_deref().filter(|v| matches!(*v,"recent"|"live"|"resume"|"next")).unwrap_or("recent")));
-    let rows = app.history_reads.clone().run(move |db| {
+    let locked=grant.adult_session.is_none();
+    let rows = app.history_reads.clone().run(move |db| db.with_parental_lock(locked,|db|{
         let mut rows = Vec::new();
         for mut row in db.personal_items(grant.profile, view, 50)? {
             let mut known_catalog_id = None;
@@ -596,7 +615,7 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
                 "catalog_id": catalog_id, "last_played": row.last_played}));
         }
         Ok::<_, rusqlite::Error>(rows)
-    }).await.map_err(|_| Error::internal())?;
+    })).await.map_err(|_| Error::internal())?;
     Ok(Json(json!(rows)))
 }
 
