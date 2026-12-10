@@ -39,10 +39,10 @@ if run "Web UI dependencies" npm --prefix apps/web-ui ci; then
         browser_ready=true
     fi
     # CI mode prevents Playwright from reusing an unrelated local dev server.
-    run "Shared UI Playwright" env CI=1 npm --prefix apps/web-ui test
+    run "Shared UI Playwright" env CI=1 npm --prefix apps/web-ui test -- --output=test-results/regression/shared-ui
     if [[ $server_ready == true && $browser_ready == true ]]; then
-        run "Production Chromium" env CI=1 IPTV_BROWSER_TEST_FORMAT=mp4 npm --prefix apps/web-ui run test:browser -- --browser=chromium
-        run "Production Firefox" env -u PLAYWRIGHT_CHROMIUM_EXECUTABLE CI=1 IPTV_BROWSER_TEST_FORMAT=webm npm --prefix apps/web-ui run test:browser -- --browser=firefox
+        run "Production Chromium" env CI=1 IPTV_BROWSER_TEST_FORMAT=mp4 npm --prefix apps/web-ui run test:browser -- --browser=chromium --output=test-results/regression/chromium
+        run "Production Firefox" env -u PLAYWRIGHT_CHROMIUM_EXECUTABLE CI=1 IPTV_BROWSER_TEST_FORMAT=webm npm --prefix apps/web-ui run test:browser -- --browser=firefox --output=test-results/regression/firefox
     else
         skip "Production Chromium" "server or browser build failed"
         skip "Production Firefox" "server or browser build failed"
