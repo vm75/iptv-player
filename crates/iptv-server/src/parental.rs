@@ -66,18 +66,18 @@ async fn verify(app:&Shared,grant:&Grant,secret:String,raw:Option<String>)->Resu
 pub async fn status(State(app):State<Shared>,headers:HeaderMap)->Result<Json<Value>>{
     let grant=api::auth(&app,&headers).await?;
     let configured=app.reads.run(|db|db.parental_pin()).await.map_err(|_|Error::internal())?.is_some();
-    Ok(Json(json!({"configured":configured,"unlocked":app.parental.current(&grant),"can_reset":grant.session_key.is_none()})))
+    Ok(Json(json!({"configured":configured,"unlocked":app.parental.current(&grant),"can_reset":true})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SetPin{pin:String,current_pin:Option<String>,password:Option<String>,#[serde(default)] reset:bool}
+pub struct SetPin{pin:String,current_pin:Option<String>,password:Option<String>,token:Option<String>,#[serde(default)] reset:bool}
 pub async fn set_pin(State(app):State<Shared>,headers:HeaderMap,Json(input):Json<SetPin>)->Result<Json<Value>>{
     login::check_origin(&headers)?;
     let grant=api::auth(&app,&headers).await?;
     if !valid_pin(&input.pin){return Err(Error::invalid());}
     let old=app.store.run(|db|db.parental_pin()).await.map_err(|_|Error::internal())?;
     if input.reset {
-        if grant.session_key.is_some(){return Err(Error::forbidden());}
+        login::verify_recovery_token(&app,&grant,input.token.as_deref())?;
     }else if old.is_some(){
         let current=input.current_pin.filter(|p|valid_pin(p)).ok_or_else(Error::forbidden)?;
         verify(&app,&grant,current,old.clone()).await?;
@@ -101,7 +101,7 @@ pub async fn set_pin(State(app):State<Shared>,headers:HeaderMap,Json(input):Json
     if !changed{return Err(Error::conflict());}
     crate::sessions::close_revoked(&app).await;
     for account in app.portals.keys(){app.events.publish(account.clone(),None,"parental");}
-    Ok(Json(json!({"configured":true,"unlocked":false,"can_reset":grant.session_key.is_none()})))
+    Ok(Json(json!({"configured":true,"unlocked":false,"can_reset":true})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
