@@ -21,11 +21,11 @@ Use the approved mockup as the visual baseline. Develop common features once in 
 | Phase | Scope |
 | --- | --- |
 | A5.2a | Global parental PIN and session-scoped adult channel access; persistent Watch Next opt-out and latest watched action; unified profile favorites with portal union. [Verification](A5.2a-VERIFICATION.md). |
-| A5.3 | Consolidate UI/navigation/focus/history/artwork layout; fix excessive client refresh; complete Stalker configuration; add container deployment; rebrand as Media Hub (`media-hub`) with installation/data compatibility. See the [A5.3 implementation scope](ANDROID-TV-FIRST-IMPLEMENTATION.md#a53--consolidation-configuration-deployment-and-media-hub-rebrand). |
-| A5.3a | Authenticated MCP server — independent implementation and acceptance after A5.3. [Scope](ANDROID-TV-FIRST-IMPLEMENTATION.md#a53a--authenticated-mcp-server). |
-| A5.4 | Local Library — last planned feature: server-local folders organized for Jellyfin, including multiple libraries and existing folder metadata/artwork; scan and play from both clients. No Jellyfin server dependency. |
-| A5.5a — Hardening | Investigate browser stream compatibility, missing artwork and authorized concurrent playback; resolve or document findings before deciding on a desktop wrapper. |
-| A5.5 — conditional | Only after browser playback investigation demonstrates an unresolved need, evaluate/implement a desktop wrapper reusing the same UI and server; no separate native UI. Otherwise skip. |
+| A5.3 | Rebranding as Media Hub (`media-hub`), refresh fixes, full Stalker configuration, containerization (native Cargo and Docker/Podman including rootless), and playback hardening (browser compatibility, missing artwork and authorized concurrency). |
+| A5.4 | Local Library — server-local folders organized for Jellyfin, including multiple libraries and existing folder metadata/artwork; scan and play from both clients. No Jellyfin server dependency. |
+| A5.5 | UI and navigation fixes — mockup alignment, focus, browser history, dialogs and artwork layout across both clients. |
+| A5.6 | Authenticated MCP server — independent implementation and acceptance. |
+| A5.7 | Conditional desktop wrapper — only if playback hardening demonstrates an unresolved need; reuse the same UI and server. Otherwise skip. |
 | A6 | Release qualification: both clients, real media, recovery, security, performance and stability. |
 
 See the [implementation plan](ANDROID-TV-FIRST-IMPLEMENTATION.md#11-milestones-and-acceptance-gates) for gates and [known issues](KNOWN-ISSUES.md) for the deferred backlog. Historical acceptance records do not imply that every release check has passed.
