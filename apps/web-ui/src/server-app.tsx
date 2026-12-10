@@ -980,7 +980,7 @@ function ClientPasswordSettings({ api }: { api: ServerApi }) {
       </div>
       <p className="password-note">Saving signs out all existing password sessions for this connection.</p>
       <footer><Button disabled={busy} onClick={close}>Cancel</Button><Button primary disabled={!valid || busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save password'}</Button></footer>
-    </Dialog>
+    </Dialog>}
   </div>;
 }
 
