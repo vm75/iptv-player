@@ -8,7 +8,7 @@ const directions: Record<string, [number, number]> = {
 const textInputTypes = ['search', 'text', 'password', 'url', 'email', 'number', 'tel'];
 const zone = '[data-focus-zone],.rail,.categories,.channel-list,.season-list,.episode-list,.settings-nav,.settings-main,.profile-popover,nav';
 const topControls = 'header,.shelf-heading,.tabs,.detail-hero .actions,.feed-title,.feed-controls,.filter';
-const scrollable = 'main,.rail,.sidebar nav,.channel-list,.phone-queue';
+const scrollable = 'main,.rail,.sidebar nav,.channel-list,.phone-queue,.browse-layout > .categories,.browse-layout > section,.live-layout > .categories,.live-preview';
 const surface = () => document.querySelector('dialog[open],.tv-fullscreen') ?? document;
 const focusables = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>(selector)].filter(element =>
   element.tabIndex >= 0 && !element.closest('[inert],details:not([open]) > :not(summary)') &&
