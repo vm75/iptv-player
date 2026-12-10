@@ -770,3 +770,62 @@ dialog::backdrop { background: #080a10a8; }
 .row-artwork:has(> .thumbnail.is-loaded:not([hidden])) > .row-artwork-placeholder { visibility: hidden; }
 .row-artwork > .thumbnail-observer { position: absolute; inset: 0; }
 .row-main:has(.row-artwork) > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+
+
+/* Side-by-side browse panels use the actual space below the toolbar.
+   Keep narrow/stacked layouts in normal document flow. */
+@media (min-width: 651px) {
+  :is(.page-movies, .page-tv-series, .page-youtube) > main,
+  :is(.page-movies, .page-tv-series, .page-youtube) > main > .route-view,
+  :is(.page-movies, .page-tv-series, .page-youtube) > main > .route-view > div {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  :is(.page-movies, .page-tv-series, .page-youtube) > main > .route-view,
+  :is(.page-movies, .page-tv-series, .page-youtube) > main > .route-view > div {
+    flex: 1;
+  }
+  :is(.page-movies, .page-tv-series, .page-youtube) .heading { flex: none; }
+  :is(.page-movies, .page-tv-series, .page-youtube) .browse-layout {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  :is(.page-movies, .page-tv-series, .page-youtube) .browse-layout > :is(.categories, section) {
+    height: auto;
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  :is(.page-movies, .page-tv-series, .page-youtube) .browse-layout > section {
+    padding: 4px 4px 6px;
+  }
+}
+@media (min-width: 901px) {
+  .page-live-tv > main,
+  .page-live-tv > main > .route-view,
+  .page-live-tv > main > .route-view > div {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .page-live-tv > main > .route-view,
+  .page-live-tv > main > .route-view > div { flex: 1; }
+  .page-live-tv .heading { flex: none; }
+  .page-live-tv .live-layout {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .page-live-tv .live-layout > :is(.categories, .channel-list, .live-preview) {
+    height: auto;
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}
