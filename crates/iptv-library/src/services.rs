@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 13 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 14 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -144,6 +144,14 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             hash TEXT NOT NULL
         );
         PRAGMA user_version=13;")?;
+        tx.commit()?;
+    }
+    if version < 14 {
+        let tx=db.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS parental_pin(singleton INTEGER PRIMARY KEY CHECK(singleton=1),hash TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS adult_overrides(account TEXT NOT NULL,target TEXT NOT NULL CHECK(target IN ('category','channel')),
+                id TEXT NOT NULL,protected INTEGER NOT NULL CHECK(protected IN(0,1)),PRIMARY KEY(account,target,id));
+            PRAGMA user_version=14;")?;
         tx.commit()?;
     }
     Ok(())
@@ -378,9 +386,9 @@ mod migration_tests {
         db.execute("INSERT INTO watch VALUES(1,'movie','1',120,600,0,1)",[]).unwrap();
         migrate(&db).unwrap();
         migrate(&db).unwrap();
-        let lib=Library { db, server_favorites: false };
+        let lib=Library { db, server_favorites:false, adult_locked:false };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),13);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),14);
     }
     #[test]
     fn v2_episode_cache_and_legacy_watch_upgrade_without_losing_state() {
@@ -400,7 +408,7 @@ mod migration_tests {
         db.execute("INSERT INTO collection_items VALUES(1,'episode',?1)",[&id]).unwrap();
         migrate(&db).unwrap();
         migrate(&db).unwrap();
-        let lib=Library{db,server_favorites:false};
+        let lib=Library { db, server_favorites:false, adult_locked:false };
         assert_eq!(lib.watch_state(1,"episode",&id).unwrap(),Some((50,false)));
         assert_eq!(lib.series_status(1,"s").unwrap().episodes[0].episode.watch_id,id);
         assert!(lib.collection_member(1,1,"episode",&id).unwrap());
@@ -426,12 +434,13 @@ impl Library {
     pub fn search(&self,profile:i64,term:&str,limit:u32,offset:u32)->Result<Vec<Entry>> {
         let portal_favorite = portal_favorite_sql();
         let favorite_join = self.favorite_join("p.id", "m.account", "m.kind", "m.id");
+        let adult=self.adult_item_visible_sql();
         let sql=format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0),{portal_favorite}
             FROM profiles p JOIN media m ON m.account=p.account
             {favorite_join}
             LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
             LEFT JOIN metadata d ON d.account=m.account AND d.kind=m.kind AND d.id=m.id
-            WHERE p.id=?1 AND (instr(lower(m.title),lower(?2))>0 OR instr(lower(COALESCE(d.payload,'')),lower(?2))>0)
+            WHERE p.id=?1 AND {adult} AND (instr(lower(m.title),lower(?2))>0 OR instr(lower(COALESCE(d.payload,'')),lower(?2))>0)
             AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category))
             ORDER BY (f.id IS NOT NULL) DESC,m.title COLLATE NOCASE,m.kind,m.id LIMIT ?3 OFFSET ?4").replace("COALESCE(w.watched,0)",&series_watched_sql("p.id"));
         let mut stmt=self.db.prepare(&sql)?;
