@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useState, useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
-import { ChevronLeft, ChevronRight, Heart, Play, Search, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Film, Heart, Play, Search, Tv, X } from 'lucide-react';
 import { clock, type Media } from './catalog';
 
 export function Button({ primary, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; ref?: Ref<HTMLButtonElement> }) {
@@ -157,6 +157,15 @@ export function Shelf({ title, children }: { title: string; children: ReactNode 
     <IconButton label={`Previous ${title}`} onClick={() => scroll(-1)}><ChevronLeft /></IconButton>
     <IconButton label={`More ${title}`} onClick={() => scroll(1)}><ChevronRight /></IconButton>
   </div></div><div className="rail" ref={rail}>{children}</div></section>;
+}
+
+/** Reserve a consistent artwork slot, even while loading or on image failure. */
+export function RowArtwork({ src, fallback, kind }: { src?: string; fallback?: string; kind?: string }) {
+  const Glyph = kind === 'live' || kind === 'series' || kind === 'episode' ? Tv : kind === 'video' || kind === 'channel' ? Play : Film;
+  return <span className="row-artwork" aria-hidden="true">
+    <Glyph className="row-artwork-placeholder" size={20} />
+    <Thumbnail src={src} fallback={fallback} />
+  </span>;
 }
 
 export function Row({ title, detail, open, trailing, leading, onFocus }: { title: string; detail?: string; open?: (event: MouseEvent<HTMLButtonElement>) => void; trailing?: ReactNode; leading?: ReactNode; onFocus?: () => void }) {
