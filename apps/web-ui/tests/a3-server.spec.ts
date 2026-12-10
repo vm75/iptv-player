@@ -380,6 +380,35 @@ test('Home shows ready shelves and long-press marks only the selected title watc
   }
 });
 
+test('all four Home media menus share the same layout and first action focus', async ({page}) => {
+  await page.addInitScript(()=>localStorage.setItem('test-recent-live','1'));
+  await page.goto('/');
+  await page.evaluate(() => (window as any).a3Test.connectYouTube());
+  await page.evaluate(() => (window as any).a3Test.event('youtube'));
+  const cases=[
+    ['Recently Opened Channels','Authorized test channel', /favorites/,1],
+    ['Continue Watching','Authorized test movie', /Mark as watched/,2],
+    ['Watch Next','Next test episode', /Mark latest as watched/,2],
+    ['Watch Next','Test YouTube upload', /Mark as watched/,3],
+  ] as const;
+  for(const [shelf,title,primary,count] of cases){
+    const card=page.getByRole('region',{name:shelf,exact:true}).getByRole('button',{name:new RegExp(title)});
+    await expect(card).toBeVisible();
+    await card.click({button:'right'});
+    const dialog=page.getByRole('dialog',{name:title,exact:true});
+    await expect(dialog).toHaveClass('media-action-dialog');
+    await expect(dialog.locator('footer button')).toHaveCount(count);
+    await expect(dialog.getByRole('button',{name:primary})).toBeFocused();
+    expect(await dialog.locator('footer').evaluate(footer=>{
+      const buttons=Array.from(footer.querySelectorAll('button'),b=>b.getBoundingClientRect());
+      return buttons.every((r,i)=>Math.abs(r.left-buttons[0].left)<2 &&
+        Math.abs(r.width-buttons[0].width)<2 && (i===0 || r.top>=buttons[i-1].bottom));
+    })).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+  }
+});
+
 test('a long channel artwork label stays inside its Home card', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('test-recent-long', '1'));
   await page.goto('/');
@@ -604,7 +633,7 @@ test('YouTube device sign-in and successful external handoff only mark launched 
   await page.evaluate(() => (window as any).a3Test.failYouTube(true));
   await dialog.getByRole('button', { name: 'Play on YouTube' }).click();
   await expect(dialog.getByRole('alert')).toContainText('No compatible YouTube app');
-  await expect(dialog.getByRole('button', { name: 'Mark watched' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Mark as watched' })).toBeVisible();
   await page.evaluate(() => (window as any).a3Test.failYouTube(false));
   await dialog.getByRole('button', { name: 'Play on YouTube' }).click();
   await expect(dialog).toHaveCount(0);
@@ -614,8 +643,8 @@ test('YouTube device sign-in and successful external handoff only mark launched 
   expect(requests).toContainEqual(expect.objectContaining({ type: 'openExternal', url: 'https://www.youtube.com/watch?v=abcdefghijk' }));
   await page.getByRole('button', { name: 'Test YouTube channel', exact: true }).click();
   await video.click();
-  await dialog.getByRole('button', { name: 'Mark unwatched' }).click();
-  await expect(dialog.getByRole('button', { name: 'Mark watched' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Mark as unwatched' }).click();
+  await expect(dialog.getByRole('button', { name: 'Mark as watched' })).toBeVisible();
 });
 
 test('latest YouTube subscription upload appears in Watch Next without a manual add', async ({ page }) => {
@@ -635,7 +664,7 @@ test('latest YouTube subscription upload appears in Watch Next without a manual 
   await expect(menu).toBeVisible();
   await expect(menu.getByRole('button', { name: 'Remove subscription from Watch Next' })).toBeVisible();
   const dialog = page.getByRole('dialog', { name: 'Test YouTube upload' });
-  await expect(dialog.getByText('Latest subscription upload.', {exact:true})).toBeVisible();
+  await expect(dialog.getByText('Test YouTube channel · YouTube · Watch Next', {exact:true})).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Remove from Watch Next' })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Play on YouTube' }).click();
   await expect(dialog).toHaveCount(0);
