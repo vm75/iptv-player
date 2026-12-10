@@ -1,8 +1,8 @@
 //! Server-owned, account-scoped transfer queue. Clients never supply a path or URL.
-use crate::{api::{self, Error, Result}, media, state::{Grant, Shared}};
+use crate::{api::{self, Error, Result}, media, state::{App, Grant, Shared}};
 use axum::{body::Body, extract::{Path, State}, http::{header, HeaderMap, StatusCode}, response::{IntoResponse, Response}, Json};
 use iptv_core::{Command, Episode, Selection, transfers::Transfers};
-use iptv_library::{Transfer, TransferState};
+use iptv_library::{Transfer, TransferState, TransferTarget};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -36,9 +36,36 @@ pub async fn maintain(app: Shared, grant: Grant) {
     }
 }
 
+pub(crate) async fn allow_saved(app:&App,grant:&Grant,id:i64)->Result<()> {
+    if !app.session_current(grant) { return Err(Error::missing()); }
+    if grant.adult_session.is_some() { return Ok(()); }
+    let (account,profile)=(app.portal(grant).key.clone(),grant.profile);
+    let allowed=app.reads.run(move|db|{
+        let job=db.transfer(&account,id)?;
+        match job.target {
+            TransferTarget::Live(channel)=>db.adult_channel(profile,&channel).map(|adult|!adult),
+            _=>Ok(true),
+        }
+    }).await.map_err(|_|Error::missing())?;
+    if allowed { Ok(()) } else { Err(Error::missing()) }
+}
+
 pub async fn list(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
     let jobs = worker(&app,&grant)?.list(app.portal(&grant).key.clone()).await.map_err(|_|Error::internal())?;
+    let jobs=if grant.adult_session.is_none(){
+        let profile=grant.profile;
+        app.reads.run(move|db|{
+            let mut visible=Vec::new();
+            for job in jobs {
+                if let TransferTarget::Live(ref channel)=job.target {
+                    if db.adult_channel(profile,channel)? { continue; }
+                }
+                visible.push(job);
+            }
+            Ok::<_,rusqlite::Error>(visible)
+        }).await.map_err(|_|Error::internal())?
+    }else{jobs};
     Ok(Json(json!({"items":jobs.into_iter().map(row).collect::<Vec<_>>()})))
 }
 
@@ -103,6 +130,7 @@ pub async fn change(State(app): State<Shared>, headers: HeaderMap, Path(id): Pat
     let grant = api::auth(&app,&headers).await?;
     let worker = worker(&app,&grant)?;
     let key = app.portal(&grant).key.clone();
+    allow_saved(&app,&grant,id).await?;
     let result = match q.action { Action::Stop => worker.stop(key,id).await, Action::Retry => worker.retry(key,id).await };
     result.map_err(|_|Error::missing())?;
     app.events.publish(grant.account,None,"transfers");
@@ -113,6 +141,7 @@ pub async fn remove(State(app): State<Shared>, headers: HeaderMap, Path(id): Pat
     let grant = api::auth(&app,&headers).await?;
     let portal = app.portal(&grant);
     let _guard = portal.saved_media.lock().await;
+    allow_saved(&app,&grant,id).await?;
     if crate::sessions::saved_in_use(&app,&grant.account,id).await? { return Err(Error::busy()); }
     worker(&app,&grant)?.remove(portal.key.clone(),id).await.map_err(|_|Error::conflict())?;
     app.events.publish(grant.account,None,"transfers");
