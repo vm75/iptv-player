@@ -2,6 +2,7 @@ use rusqlite::{params, Connection, OptionalExtension, Result};
 use std::{collections::HashSet, path::Path};
 mod epg;
 mod personalization;
+mod parental;
 mod services;
 mod transfers;
 pub use epg::*;
@@ -11,6 +12,7 @@ pub use transfers::*;
 pub struct Library {
     db: Connection,
     server_favorites: bool,
+    adult_locked: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -112,7 +114,7 @@ impl Library {
     pub fn open_server_reader(path: impl AsRef<Path>) -> Result<Self> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000;")?;
-        Ok(Self { db, server_favorites: true })
+        Ok(Self { db, server_favorites: true, adult_locked:false })
     }
     pub fn enable_server_wal(&self) -> Result<()> {
         self.db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL;")
@@ -123,7 +125,7 @@ impl Library {
     fn init(db: Connection) -> Result<Self> {
         db.execute_batch("PRAGMA foreign_keys=ON;")?;
         services::migrate(&db)?;
-        Ok(Self { db, server_favorites: false })
+        Ok(Self { db, server_favorites: false, adult_locked:false })
     }
     /// Enable server-specific visibility for titles imported from provider favorites.
     pub fn enable_server_favorites(&mut self) {
@@ -153,12 +155,13 @@ impl Library {
     }
 
     pub fn cached_categories(&self, profile: i64, kind: &str) -> Result<Vec<Category>> {
-        let mut stmt = self.db.prepare(
+        let adult = self.adult_category_visible_sql("c");
+        let mut stmt = self.db.prepare(&format!(
             "SELECT c.id,c.name,x.category IS NOT NULL
              FROM profiles p JOIN categories c ON c.account=p.account
              LEFT JOIN exclusions x ON x.profile=p.id AND x.kind=c.kind AND x.category=c.id
-             WHERE p.id=?1 AND c.kind=?2 AND c.id!='*' ORDER BY c.name COLLATE NOCASE,c.id",
-        )?;
+             WHERE p.id=?1 AND c.kind=?2 AND c.id!='*' AND {adult} ORDER BY c.name COLLATE NOCASE,c.id",
+        ))?;
         let rows = stmt.query_map(params![profile, kind], |row| {
             Ok(Category {
                 id: row.get(0)?,
@@ -172,11 +175,13 @@ impl Library {
         let account = self.profile_account(profile)?;
         let visible = visible_membership("?2");
         let favorite = visible_favorite("?2");
+        let adult=self.adult_item_visible_sql();
+        let adult_category=self.adult_membership_visible_sql("c");
         let mut stmt = self.db.prepare_cached(&format!(
             "WITH visible_items AS MATERIALIZED (
                 SELECT c.id,c.category FROM membership c
                 JOIN media m ON m.account=c.account AND m.kind=c.kind AND m.id=c.id
-                WHERE c.account=?1 AND c.kind=?3 AND {visible}
+                WHERE c.account=?1 AND c.kind=?3 AND {visible} AND {adult} AND {adult_category}
              )
              SELECT 'all',NULL,COUNT(DISTINCT id) FROM visible_items
              UNION ALL
@@ -184,7 +189,7 @@ impl Library {
              UNION ALL
              SELECT 'favorites',NULL,COUNT(*) FROM favorites f
              JOIN media m ON m.account=?1 AND m.kind=f.kind AND m.id=f.id
-             WHERE f.profile=?2 AND f.kind=?3 AND {favorite}",
+             WHERE f.profile=?2 AND f.kind=?3 AND {favorite} AND {adult}",
         ))?;
         let mut counts = CatalogCounts { all: 0, favorites: 0, categories: Default::default() };
         let mut rows = stmt.query(params![account, profile, kind])?;
@@ -439,12 +444,13 @@ impl Library {
         } else {
             String::new()
         };
+        let adult=self.adult_item_visible_sql();
         let sql = format!(
             "SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0),{portal_favorite}
              FROM {source}
              {favorite_join}
              LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
-             WHERE p.id=?1 AND instr(lower(m.title),lower(?4))>0 AND ({visibility} {favorite_visibility}) {favorite_filter}
+             WHERE p.id=?1 AND instr(lower(m.title),lower(?4))>0 AND ({visibility} {favorite_visibility}) {favorite_filter} AND {adult}
              ORDER BY (f.id IS NOT NULL) DESC,{order},m.id LIMIT ?5 OFFSET ?6"
         );
         let mut stmt = self.db.prepare(&sql)?;
@@ -477,13 +483,15 @@ impl Library {
         let account=self.profile_account(profile)?;
         let visible_membership = visible_membership("?4");
         let category_match = if category.is_some() { "AND c.category=?3" } else { "" };
-        let visible = format!("EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account
-            AND c.kind=m.kind AND c.id=m.id AND {visible_membership} {category_match})");
         let channel_constraint=if sort.is_channel_number() {
             if kind!="live" { return Err(rusqlite::Error::InvalidQuery); }
             "AND m.kind='live'"
         } else { "" };
-        let matches=format!("m.account=?1 AND m.kind=?2 {channel_constraint} AND (?5='' OR instr(lower(m.title),lower(?5))>0) AND {visible}");
+        let adult=self.adult_item_visible_sql();
+        let adult_category=if category.is_some(){self.adult_membership_visible_sql("c")}else{"1".into()};
+        let visible=format!("EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account
+            AND c.kind=m.kind AND c.id=m.id AND {visible_membership} {category_match} AND {adult_category})");
+        let matches=format!("m.account=?1 AND m.kind=?2 {channel_constraint} AND (?5='' OR instr(lower(m.title),lower(?5))>0) AND {visible} AND {adult}");
         // Keep favorites-first ordering without sorting every title in All Movies.
         // For a narrow category start at its membership index instead.
         let regular_source=if category.is_some() {
@@ -534,12 +542,13 @@ impl Library {
         let uncategorized_favorite = if self.server_favorites {
             format!("({}) OR (f.id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*') AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=m.kind))",uncategorized_portal_favorite_sql())
         } else { uncategorized_portal_favorite_sql() };
+        let adult=self.adult_item_visible_sql();
         self.db.query_row(
             &format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0),{portal_favorite}
                 FROM profiles p JOIN media m ON m.account=p.account AND m.kind=?2
                 {favorite_join}
                 LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
-                WHERE p.id=?1 AND m.id=?3 AND (EXISTS(
+                WHERE p.id=?1 AND m.id=?3 AND {adult} AND (EXISTS(
                     SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
                     AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category)
                 ) OR ({uncategorized_favorite})) LIMIT 1"),
