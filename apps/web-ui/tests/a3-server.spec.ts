@@ -70,13 +70,12 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true };
       else if (path === 'collections') data = [];
       else if (path === 'password') {
-        if (request.method === 'PUT') { if (request.body.token !== 'a'.repeat(64)) status = 403; else passwordConfigured = true; }
+        if (request.method === 'PUT') passwordConfigured = true;
         data = { configured: passwordConfigured, can_reset: true };
       }
       else if (path === 'parental') {
         if (request.method === 'PUT') {
-          if (request.body.reset && request.body.token !== 'a'.repeat(64)) status = 403;
-          else { parentalPin = request.body.pin; adultUnlocked = false; }
+          parentalPin = request.body.pin; adultUnlocked = false;
         }
         data = { configured: !!parentalPin, can_reset: true, unlocked: adultUnlocked && !!request.adultSession };
       }
@@ -738,7 +737,6 @@ test('token connection can set and reset its password in Settings', async ({ pag
   const set = page.getByRole('button', { name: 'Set password', exact: true });
   await set.click();
   const dialog = page.getByRole('dialog', { name: 'Set password', exact: true });
-  await dialog.getByLabel('Client token', { exact: true }).fill('a'.repeat(64));
   await dialog.getByLabel('New password', { exact: true }).fill('initial-test-password');
   await dialog.getByLabel('Confirm password', { exact: true }).fill('different-password');
   await expect(dialog.getByRole('button', { name: 'Save password' })).toBeDisabled();
@@ -760,15 +758,11 @@ test('token connection can set and reset its password in Settings', async ({ pag
   expect(second.y).toBeGreaterThan(first.y + first.height);
   await reset.getByRole('button', { name: 'Close', exact: true }).focus();
   await page.keyboard.press('ArrowDown');
-  await expect(reset.getByLabel('Client token', { exact: true })).toBeFocused();
-  await page.keyboard.press('ArrowDown');
   await expect(newPassword).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(confirmPassword).toBeFocused();
   await reset.getByLabel('New password', { exact: true }).fill('replacement-test-password');
   await reset.getByLabel('Confirm password', { exact: true }).fill('replacement-test-password');
-  await expect(reset.getByRole('button', { name: 'Save password' })).toBeDisabled();
-  await reset.getByLabel('Client token', { exact: true }).fill('a'.repeat(64));
   await reset.getByRole('button', { name: 'Save password' }).click();
   await expect(reset).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.filter(
@@ -799,22 +793,21 @@ test('Google device authorization renders a large square QR code and readable co
 test('global PIN settings are separate from profile unlock and use aligned credential fields', async ({page}) => {
   await page.goto('/');
   await page.getByRole('link', {name:'Settings', exact:true}).click();
-  await page.getByRole('button',{name:'Set PIN using token',exact:true}).click();
-  const pin = page.getByRole('dialog',{name:'Reset parental PIN'});
-  const token = pin.getByLabel('Client token',{exact:true});
+  await page.getByRole('button',{name:'Reset PIN',exact:true}).click();
+  const pin = page.getByRole('dialog',{name:'Reset PIN'});
+  await expect(pin.getByLabel('Client token',{exact:true})).toHaveCount(0);
   const next = pin.getByLabel('New PIN',{exact:true});
   const confirm = pin.getByLabel('Confirm PIN',{exact:true});
-  await next.fill('1234'); await confirm.fill('1234');
+  await next.fill('1234'); await confirm.fill('4321');
   await expect(pin.getByRole('button',{name:'Save PIN'})).toBeDisabled();
-  const first=(await token.boundingBox())!, second=(await next.boundingBox())!, third=(await confirm.boundingBox())!;
+  const first=(await next.boundingBox())!, second=(await confirm.boundingBox())!;
   expect(Math.abs(first.x-second.x)).toBeLessThan(2);
-  expect(Math.abs(second.x-third.x)).toBeLessThan(2);
   expect(second.y).toBeGreaterThan(first.y+first.height);
-  expect(third.y).toBeGreaterThan(second.y+second.height);
-  await token.fill('a'.repeat(64));
+  await confirm.fill('1234');
   await pin.getByRole('button',{name:'Save PIN'}).click();
   await expect(pin).toHaveCount(0);
-  await expect(page.getByRole('button',{name:'Change PIN',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Change PIN',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Reset PIN',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Unlock adult channels',exact:true})).toHaveCount(0);
   await page.locator('.settings-nav').getByRole('button',{name:'Profile Management',exact:true}).click();
   await page.getByRole('button',{name:'Unlock adult channels',exact:true}).click();
