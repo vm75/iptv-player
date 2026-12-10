@@ -135,7 +135,7 @@ impl App {
             let profile = match client.profile_id {
                 Some(id) => library.profiles(key).map_err(|_| "Cannot read profiles")?
                     .into_iter().find(|p| p.id == id).ok_or("Profile outside account")?,
-                None => library.resolve_profile(key, None, &client.profile)
+                None => library.resolve_connection_profile(key, &client.id, &client.profile)
                     .map_err(|_| "Cannot create profile")?,
             };
             grants.push(Grant {
