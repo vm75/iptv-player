@@ -760,3 +760,13 @@ dialog::backdrop { background: #080a10a8; }
 @media (max-width: 650px) {
   .global-search-form .filter { flex-basis: 100%; }
 }
+
+/* Media list artwork has a fixed slot, independent of image availability. */
+.row-leading:has(> .row-artwork) { display: block; flex: 0 0 48px; width: 48px; height: 48px; }
+.row-artwork { display: grid; place-items: center; position: relative; width: 48px; height: 48px; overflow: hidden; border-radius: 6px; background: var(--panel); color: var(--muted); }
+.row-artwork > .thumbnail { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.row-artwork > .thumbnail:not(.is-loaded) { visibility: hidden; }
+.row-artwork > .thumbnail[hidden] { display: none; }
+.row-artwork:has(> .thumbnail.is-loaded:not([hidden])) > .row-artwork-placeholder { visibility: hidden; }
+.row-artwork > .thumbnail-observer { position: absolute; inset: 0; }
+.row-main:has(.row-artwork) > span:last-child { min-width: 0; overflow-wrap: anywhere; }
