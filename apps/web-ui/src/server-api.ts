@@ -113,8 +113,8 @@ export class ServerApi {
   setYouTubeWatched(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/watched'), { id, value }); }
   setYouTubeFavorite(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/favorite'), { id, value }); }
   parentalStatus() { return this.call<ParentalStatus>('GET', endpoint('parental')); }
-  async setParentalPin(pin: string, current_pin?: string, password?: string, reset = false) {
-    const result = await this.call<ParentalStatus>('PUT', endpoint('parental'), {pin, current_pin, password, reset});
+  async setParentalPin(pin: string, current_pin?: string, password?: string, reset = false, token?: string) {
+    const result = await this.call<ParentalStatus>('PUT', endpoint('parental'), {pin, current_pin, password, reset, token});
     this.clearAdultSession();
     return result;
   }
@@ -132,7 +132,7 @@ export class ServerApi {
     return this.call<{updated: boolean}>('PUT', endpoint('parental/override'), {target, id, protected: protectedValue});
   }
   passwordStatus() { return this.call<{ configured: boolean; can_reset: boolean }>('GET', endpoint('password')); }
-  setPassword(password: string) { return this.call<{ configured: boolean; can_reset: boolean }>('PUT', endpoint('password'), { password }); }
+  setPassword(password: string, token: string) { return this.call<{ configured: boolean; can_reset: boolean }>('PUT', endpoint('password'), { password, token }); }
   health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }
   portals() { return this.call<Portal[]>('GET', endpoint('portals')); }
   profiles() { return this.call<ServerProfile[]>('GET', endpoint('profiles')); }
