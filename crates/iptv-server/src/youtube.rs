@@ -383,7 +383,7 @@ fn video_row(row: &Value) -> Option<Value> {
     let s = &row["snippet"];
     let id = row["id"]["videoId"].as_str().or_else(|| s["resourceId"]["videoId"].as_str()).filter(|s| valid_video(s))?;
     if s["title"] == "Private video" || s["title"] == "Deleted video" { return None; }
-    Some(json!({"id":id,"title":text(s,"title"),"channel":s["videoOwnerChannelTitle"].as_str().unwrap_or_else(||s["channelTitle"].as_str().unwrap_or("")),"published":row["contentDetails"]["videoPublishedAt"].as_str().unwrap_or_else(|| s["publishedAt"].as_str().unwrap_or("")),"artwork":thumbnail(s)}))
+    Some(json!({"id":id,"title":text(s,"title"),"channel":s["videoOwnerChannelTitle"].as_str().unwrap_or_else(||s["channelTitle"].as_str().unwrap_or("")),"channel_id":s["videoOwnerChannelId"].as_str().or_else(||s["channelId"].as_str()).filter(|id|valid_channel(id)),"published":row["contentDetails"]["videoPublishedAt"].as_str().unwrap_or_else(|| s["publishedAt"].as_str().unwrap_or("")),"artwork":thumbnail(s)}))
 }
 async fn refresh_feed(app: &Shared, profile: i64) -> Result<Value> {
     use futures_util::{stream, StreamExt};
@@ -465,6 +465,13 @@ fn automatic_next(feed: &Value, watched: &HashSet<String>) -> Vec<Value> {
     sort_uploads(&mut items);
     items
 }
+fn channel_visible(row:&Value,hidden:&HashSet<String>)->bool {
+    !row["channel_id"].as_str().is_some_and(|id|hidden.contains(id))
+}
+fn visible_next(feed:&Value,watched:&HashSet<String>,hidden:&HashSet<String>)->Vec<Value>{
+    automatic_next(feed,watched).into_iter().filter(|row|channel_visible(row,hidden)).collect()
+}
+const HIDDEN_KEY: &str = "youtube_watch_next_hidden";
 const WATCHED_KEY: &str = "youtube_watched";
 const FAVORITES_KEY: &str = "youtube_favorites";
 fn read_ids(raw: Option<String>) -> HashSet<String> {
@@ -478,7 +485,8 @@ async fn subscription_feed(app: &Shared, headers: &HeaderMap, _query: &Browse) -
     let mut value = refresh_feed(app, grant.profile).await?;
     let watched = profile_ids(app,grant.profile,WATCHED_KEY).await?;
     let favorites = profile_ids(app,grant.profile,FAVORITES_KEY).await?;
-    let automatic: HashSet<_> = automatic_next(&value,&watched).into_iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
+    let hidden=profile_ids(app,grant.profile,HIDDEN_KEY).await?;
+    let automatic: HashSet<_> = visible_next(&value,&watched,&hidden).into_iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
     if let Some(obj) = value.as_object_mut() { obj.remove("latest"); }
     if let Some(items) = value["items"].as_array_mut() {
         items.retain(|row| !watched.contains(row["id"].as_str().unwrap_or("")));
@@ -530,9 +538,10 @@ pub async fn subscriptions(State(app): State<Shared>, headers: HeaderMap, Query(
     let value = data(&app,&headers,"subscriptions",&params).await?;
     let grant = api::auth(&app,&headers).await?;
     let favorites = profile_ids(&app,grant.profile,FAVORITES_KEY).await?;
+    let hidden=profile_ids(&app,grant.profile,HIDDEN_KEY).await?;
     Ok(page(&value, |row| {
         let s = &row["snippet"]; let id = s["resourceId"]["channelId"].as_str().filter(|s| valid_channel(s))?;
-        Some(json!({"id":id,"title":text(s,"title"),"artwork":thumbnail(s),"favorite":favorites.contains(id)}))
+        Some(json!({"id":id,"title":text(s,"title"),"artwork":thumbnail(s),"favorite":favorites.contains(id),"watch_next_hidden":hidden.contains(id)}))
     }))
 }
 pub async fn videos(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<Browse>) -> Result<Json<Value>> {
@@ -559,10 +568,11 @@ pub async fn videos(State(app): State<Shared>, headers: HeaderMap, Query(query):
     let grant = api::auth(&app,&headers).await?;
     let watched = profile_ids(&app,grant.profile,WATCHED_KEY).await?;
     let favorites = profile_ids(&app,grant.profile,FAVORITES_KEY).await?;
+    let hidden=profile_ids(&app,grant.profile,HIDDEN_KEY).await?;
     let automatic: HashSet<_> = {
         let state = app.youtube.profile(grant.profile).await?;
         let feed = state.feed.lock().await;
-        feed.as_ref().map(|(_,value)| automatic_next(value,&watched)).unwrap_or_default()
+        feed.as_ref().map(|(_,value)| visible_next(value,&watched,&hidden)).unwrap_or_default()
             .into_iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect()
     };
     Ok(page(&value, |row| {
@@ -596,14 +606,15 @@ pub async fn queue(State(app): State<Shared>, headers: HeaderMap) -> Result<Json
     }
     let feed = refresh_feed(&app, grant.profile).await?;
     let profile = grant.profile;
-    let (rows, watched) = app.store.run(move |db| {
+    let (rows, watched, hidden) = app.store.run(move |db| {
         let mut rows = read_queue(db.preference(profile,QUEUE_KEY)?,epoch());
         let watched = read_ids(db.preference(profile,WATCHED_KEY)?);
         rows.retain(|row| !watched.contains(&row.id));
         db.set_preference(profile,QUEUE_KEY,&queue_json(&rows))?;
-        Ok::<_,rusqlite::Error>((rows, watched))
+        let hidden=read_ids(db.preference(profile,HIDDEN_KEY)?);
+        Ok::<_,rusqlite::Error>((rows, watched, hidden))
     }).await.map_err(|_| Error::internal())?;
-    let mut items = automatic_next(&feed,&watched);
+    let mut items = visible_next(&feed,&watched,&hidden);
     let mut seen: HashSet<String> = items.iter().filter_map(|item| item["id"].as_str().map(str::to_owned)).collect();
     // Reuse the feed metadata where possible; only look up explicit additions outside the cache.
     let cached: HashMap<_,_> = feed["items"].as_array().into_iter().flatten()
@@ -623,12 +634,38 @@ pub async fn queue(State(app): State<Shared>, headers: HeaderMap) -> Result<Json
         for row in value["items"].as_array().into_iter().flatten() {
             let Some(id) = row["id"].as_str().filter(|id| valid_video(id) && !watched.contains(*id)) else { continue; };
             let snippet = &row["snippet"];
-            items.push(json!({"id":id,"title":text(snippet,"title"),"channel":text(snippet,"channelTitle"),"published":text(snippet,"publishedAt"),"artwork":thumbnail(snippet)}));
+            items.push(json!({"id":id,"title":text(snippet,"title"),"channel":text(snippet,"channelTitle"),"channel_id":snippet["channelId"].as_str().filter(|id|valid_channel(id)),"published":text(snippet,"publishedAt"),"artwork":thumbnail(snippet)}));
         }
     }
+    items.retain(|row|channel_visible(row,&hidden));
     sort_uploads(&mut items);
     Ok(Json(json!({"items":items,"partial":feed["partial"]})))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelWatchNextChange { id:String, action:String }
+pub async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(input):Json<ChannelWatchNextChange>)->Result<Json<Value>>{
+    let grant=api::auth(&app,&headers).await?;
+    app.youtube.configured()?;
+    if !valid_channel(&input.id) || !matches!(input.action.as_str(),"hide"|"restore"|"latest"){return Err(Error::invalid());}
+    if input.action=="latest" {
+        let feed=refresh_feed(&app,grant.profile).await?;
+        let id=feed["latest"].as_array().into_iter().flatten()
+            .find(|row|row["channel_id"].as_str()==Some(input.id.as_str()))
+            .and_then(|row|row["id"].as_str()).filter(|id|valid_video(id)).ok_or_else(Error::missing)?.to_owned();
+        return set_flag(app,headers,FlagChange{id,value:true},WATCHED_KEY).await;
+    }
+    let events=app.events.clone();
+    app.store.run(move |db|{
+        let mut hidden=read_ids(db.preference(grant.profile,HIDDEN_KEY)?);
+        if input.action=="hide"{hidden.insert(input.id);}else{hidden.remove(&input.id);}
+        db.set_preference(grant.profile,HIDDEN_KEY,&serde_json::to_string(&hidden).expect("serializable IDs"))?;
+        events.publish(grant.account,Some(grant.profile),"watch");
+        Ok::<_,rusqlite::Error>(())
+    }).await.map_err(|_|Error::internal())?;
+    Ok(Json(json!({"updated":true})))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QueueChange { id: String, add: bool }
@@ -748,6 +785,19 @@ mod tests {
         assert!(!status.to_string().contains("secret"));
     }
 
+    #[test]
+    fn hidden_channel_stays_hidden_when_new_upload_arrives(){
+        let hidden=HashSet::from(["UCaaaaaaaaaaaaaaaaaaaaaa".to_owned()]);
+        let watched=HashSet::new();
+        for id in ["aaaaaaaaaaa","bbbbbbbbbbb"] {
+            let feed=json!({"latest":[{"id":id,"channel_id":"UCaaaaaaaaaaaaaaaaaaaaaa","published":"2026-12-09"},
+                {"id":"ccccccccccc","channel_id":"UCbbbbbbbbbbbbbbbbbbbbbb","published":"2026-12-09"}]});
+            let result=visible_next(&feed,&watched,&hidden);
+            assert_eq!(result.len(),1);
+            assert_eq!(result[0]["id"],"ccccccccccc");
+            assert_eq!(visible_next(&feed,&watched,&HashSet::new()).len(),2);
+        }
+    }
     #[test]
     fn watch_next_uses_latest_per_channel_without_falling_back() {
         let feed = json!({"latest":[
