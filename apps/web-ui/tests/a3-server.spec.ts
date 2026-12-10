@@ -955,3 +955,25 @@ test('media list artwork slots align loaded, missing and failed images', async (
   const missing=await series.locator('.row-main strong').boundingBox();
   expect(Math.abs(failed!.x-missing!.x)).toBeLessThan(2);
 });
+
+
+test('browse panels fill the available height at desktop and TV sizes', async ({page}) => {
+  await page.goto('/');
+  await page.evaluate(()=> (window as any).a3Test.connectYouTube());
+  for(const section of ['Live TV','Movies','TV Series','YouTube']){
+    await page.getByRole('link',{name:section,exact:true}).click();
+    const layout=page.locator(section==='Live TV'?'.live-layout':'.browse-layout');
+    await expect(layout.locator('.categories')).toBeVisible();
+    for(const height of [720,1080]){
+      await page.setViewportSize({width:1440,height});
+      await expect.poll(()=>layout.evaluate(element=>{
+        const main=element.closest('main')!;
+        const bottom=main.getBoundingClientRect().bottom-parseFloat(getComputedStyle(main).paddingBottom);
+        const categories=element.querySelector('.categories')!.getBoundingClientRect();
+        const content=element.querySelector(':scope > section')!.getBoundingClientRect();
+        return Math.abs(categories.bottom-bottom)<3 && Math.abs(content.bottom-bottom)<3 &&
+          categories.height>0 && getComputedStyle(element.querySelector('.categories')!).overflowY==='auto';
+      })).toBe(true);
+    }
+  }
+});
