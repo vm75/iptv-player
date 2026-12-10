@@ -27,10 +27,10 @@ export type Checkpoint = { position: number; duration: number; played: number; f
 export type ServerEvent = { topic: string; account?: string; profile?: number; revision?: number };
 export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null };
 export type YouTubeStatus = { configured: boolean; connected: boolean; can_manage: boolean; pending: boolean };
-export type YouTubeChannel = { id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_hidden?: boolean };
+export type YouTubeChannel = { id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_hidden?: boolean; video_count?: number | null };
 export type YouTubeVideo = { id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; favorite?: boolean; automatic_next?: boolean };
 export type YouTubeLibraryItem = ({kind: 'video'; watched_at?: number | null} & YouTubeVideo) | ({kind: 'channel'} & YouTubeChannel);
-export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean };
+export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean; total?: number | null };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 export type ParentalStatus = { configured: boolean; unlocked: boolean; can_reset: boolean };
 export interface Transport {
