@@ -37,6 +37,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/catalog/refresh", post(refresh))
         .route("/api/v1/catalog/sync", post(sync))
         .route("/api/v1/watch", get(watch).put(mark))
+        .route("/api/v1/watch-next", put(change_watch_next))
         .route("/api/v1/history", get(history))
         .route("/api/v1/collections", get(collections).post(create_collection))
         .route("/api/v1/collections/{id}", get(collection_items).put(rename_collection).delete(delete_collection))
@@ -480,9 +481,37 @@ async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Quer
     let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
     if !identifier(&query.id) { return Err(Error::invalid()); }
-    let row = app.reads.run(move |db| db.entry(grant.profile, kind, &query.id))
-        .await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
-    Ok(Json(entry(&app, row, app.portal(&grant).artwork_base())))
+    let (row,hidden) = app.reads.run(move |db| {
+        let Some(row)=db.entry(grant.profile,kind,&query.id)? else{return Ok::<_,rusqlite::Error>(None);};
+        let hidden=kind=="series" && db.watch_next_hidden(grant.profile,&crate::media::series_id(&row))?;
+        Ok(Some((row,hidden)))
+    }).await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
+    let mut value=entry(&app,row,app.portal(&grant).artwork_base());
+    value["watch_next_hidden"]=json!(hidden);
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WatchNextChange { id:String, action:String }
+async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(input):Json<WatchNextChange>)->Result<Json<Value>>{
+    let grant=auth(&app,&headers).await?;
+    if !identifier(&input.id) || !matches!(input.action.as_str(),"hide"|"restore"|"latest") {return Err(Error::invalid());}
+    let events=app.events.clone();
+    let changed=app.store.run(move |db|{
+        let Some(row)=db.entry(grant.profile,"series",&input.id)? else{return Ok::<_,rusqlite::Error>(false);};
+        let series=crate::media::series_id(&row);
+        match input.action.as_str(){
+            "hide"=>db.set_watch_next_hidden(grant.profile,&series,true)?,
+            "restore"=>db.set_watch_next_hidden(grant.profile,&series,false)?,
+            "latest"=>{if !db.catch_up_watch_next(grant.profile,&series)? {return Ok(false);}},
+            _=>unreachable!(),
+        }
+        events.publish(grant.account,Some(grant.profile),"watch");
+        Ok(true)
+    }).await.map_err(|_|Error::internal())?;
+    if !changed{return Err(Error::missing());}
+    Ok(Json(json!({"updated":true})))
 }
 
 #[derive(Deserialize)]
@@ -658,7 +687,7 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
         for mut row in db.personal_items(grant.profile, view, 50)? {
             let mut known_catalog_id = None;
             if matches!(view, PersonalView::ContinueSeries) {
-                let Some(mut next) = db.next_episode(grant.profile, &crate::media::series_id(&row.entry))? else { continue; };
+                let Some(mut next) = db.watch_next_episode(grant.profile, &crate::media::series_id(&row.entry))? else { continue; };
                 if row.entry.item.kind == "series" { known_catalog_id = Some(row.entry.item.id.clone()); }
                 next.entry.item.title = format!("{} · {}", row.entry.item.title, next.entry.item.title);
                 next.entry.item.raw = row.entry.item.raw;
