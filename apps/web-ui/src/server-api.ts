@@ -8,6 +8,7 @@ export type ServerItem = {
   logo_available?: boolean;
   channel_number?: number | null;
   portal_favorite?: boolean;
+  watch_next_hidden?: boolean;
   catchup?: boolean;
 };
 export type ServerCategory = { id: string; name: string; hidden: boolean };
@@ -154,6 +155,7 @@ export class ServerApi {
   }
   history(view: 'recent' | 'live' | 'resume' | 'next' = 'recent') { return this.call<HistoryRow[]>('GET', endpoint('history', { view })); }
   watch(kind: ServerKind, id: string) { return this.call<ServerItem>('GET', endpoint('watch', { kind, id })); }
+  changeWatchNext(id: string, action: 'hide' | 'restore' | 'latest') { return this.call<{updated: boolean}>('PUT', endpoint('watch-next'), {id, action}); }
   markMovie(id: string, watched: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'movie', id, watched }); }
   markEpisode(id: string, season: string, episode: string, watched: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'episode', id, season, episode, watched });
