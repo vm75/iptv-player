@@ -242,9 +242,13 @@ test('Watch Next YouTube context menu fits desktop and narrow browser screens', 
     await page.setViewportSize({width,height:800});
     const fits=await dialog.evaluate(element=>{
       const box=element.getBoundingClientRect();
-      return Array.from(element.querySelectorAll('footer button')).every(button=>{
+      const buttons=Array.from(element.querySelectorAll('footer button'));
+      const first=buttons[0].getBoundingClientRect();
+      return buttons.length===3 && buttons.every((button,i)=>{
         const r=button.getBoundingClientRect();
-        return r.left>=box.left && r.right<=box.right && button.scrollWidth<=button.clientWidth+1;
+        return r.left>=box.left && r.right<=box.right && button.scrollWidth<=button.clientWidth+1 &&
+          Math.abs(r.left-first.left)<2 && Math.abs(r.width-first.width)<2 &&
+          (i===0 || r.top>=buttons[i-1].getBoundingClientRect().bottom);
       });
     });
     expect(fits).toBe(true);
