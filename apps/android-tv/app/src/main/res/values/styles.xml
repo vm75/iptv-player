@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name">Stalker TV</string>
-    <string name="webview_update_required">Update Android System WebView to run Stalker TV.</string>
-    <string name="webview_stopped">The app interface stopped. Select Retry to reopen Stalker TV.</string>
+    <string name="app_name">Media Hub</string>
+    <string name="webview_update_required">Update Android System WebView to run Media Hub.</string>
+    <string name="webview_stopped">The app interface stopped. Select Retry to reopen Media Hub.</string>
     <string name="retry">Retry</string>
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>

@@ -20,6 +20,8 @@ test('serves the real application, authenticates events and keeps the grant on t
   } });
   expect(wrongOrigin.status()).toBe(403);
   await signIn(page, 'x'.repeat(64));
+  await expect(page).toHaveTitle('Media Hub');
+  await expect(page.getByRole('heading', { name: 'Connect to Media Hub server' })).toBeVisible();
   await expect(page.getByRole('alert')).toHaveText('Invalid server grant');
   await page.getByLabel('Client token', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
@@ -27,6 +29,7 @@ test('serves the real application, authenticates events and keeps the grant on t
   await page.reload();
   await expect(page.getByText('Server connected')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+  await expect(page.locator('.sidebar-brand strong')).toHaveText('Media Hub');
   expect(await page.evaluate(secret => JSON.stringify(localStorage).includes(secret), token)).toBe(false);
   const closeCode = await page.evaluate(async () => {
     const socket = new WebSocket('ws://' + location.host + '/api/v1/browser/events');

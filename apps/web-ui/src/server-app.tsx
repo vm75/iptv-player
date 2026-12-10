@@ -125,7 +125,7 @@ export function ServerApp({ bridge }: { bridge: ServerBridge }) {
   if (selected) return <ProfileConnection key={selected.id} bridge={bridge} grant={selected} chooseGrant={() => choose('')}
     setMediaPolicy={async value => setGrants(await bridge.setMediaPolicy(selected.id, value))} />;
   return <div className="list-page" style={{ padding: '40px', maxWidth: '960px', margin: 'auto' }}>
-    <Heading title="Connect to IPTV server" subtitle="Select an administrator-provisioned portal connection." />
+    <Heading title="Connect to Media Hub server" subtitle="Select an administrator-provisioned portal connection." />
     {loading && <p role="status">Loading…</p>}{error && <p role="alert">{error}</p>}
     {grants.map(grant => <Row key={grant.id} title={grant.label} detail={grant.url} open={() => choose(grant.id)}
       trailing={<Button disabled={loading} onClick={() => {
@@ -429,7 +429,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
   }
   if (route.page === 'Player' && info.value) return <ViewEntry.Provider value={entry}>{content}</ViewEntry.Provider>;
   return <div className={'shell server-shell page-' + route.page.toLowerCase().replace(/ /g, '-')}>
-    <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><div className="sidebar-brand"><span><Play fill="currentColor" /></span><strong>IPTV Desktop</strong>
+    <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><div className="sidebar-brand"><span><Play fill="currentColor" /></span><strong>Media Hub</strong>
       {bridge.platform === 'browser' && <IconButton ref={menuButton} className="mobile-menu" label={mobileOpen ? 'Close navigation' : 'Open navigation'}
         aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}>{mobileOpen ? <X /> : <Menu />}</IconButton>}
     </div>

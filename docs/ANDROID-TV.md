@@ -1,6 +1,6 @@
 # Android TV client
 
-Stalker TV packages React in Android WebView and plays server-authorized streams with Media3. A3 integrates the Rust API through a native HTTPS and WebSocket bridge. The browser fixture client remains for A1 regression tests. See [A3 verification](A3-VERIFICATION.md) for setup and the authorized Chromecast checklist; the historical fixture checklist below is retained for A1.
+Media Hub packages React in Android WebView and plays server-authorized streams with Media3. A3 integrates the Rust API through a native HTTPS and WebSocket bridge. The browser fixture client remains for A1 regression tests. See [A3 verification](A3-VERIFICATION.md) for setup and the authorized Chromecast checklist; the historical fixture checklist below is retained for A1.
 
 ## Build and install
 
@@ -25,7 +25,7 @@ adb -s TV_IP:DEBUG_PORT install -r apps/android-tv/app/build/outputs/apk/debug/a
 adb -s TV_IP:DEBUG_PORT shell am start -n org.stalker.tv/.TvActivity
 ```
 
-Omit `adb pair` when using the device's direct network debugging mode, and use the serial reported by `adb devices -l` for `-s`. The app also appears as **Stalker TV** in the TV launcher.
+Omit `adb pair` when using the device's direct network debugging mode, and use the serial reported by `adb devices -l` for `-s`. The app also appears as **Media Hub** in the TV launcher. The application ID remains `org.stalker.tv` so upgrades signed with the same key retain existing connections and credentials.
 
 ## Server-backed browsing and playback
 

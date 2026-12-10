@@ -1,6 +1,6 @@
 # Repository guide
 
-This project is a Stalker IPTV client with [Android TV](docs/ANDROID-TV.md) and [browser](docs/A4-VERIFICATION.md) clients. The Rust workspace contains a UI-independent backend and a GTK/GStreamer reference client. The browser is the desktop client; develop common features in the shared React UI for both production clients. A desktop wrapper is conditional on unresolved browser playback compatibility and must reuse the UI. The Python/Textual client remains runnable as a protocol and behavior reference. See the [Android TV-first implementation plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) for current architecture and [roadmap](docs/ROADMAP.md) for sequencing. See [known issues](docs/KNOWN-ISSUES.md).
+Media Hub is a media player with Stalker IPTV support and [Android TV](docs/ANDROID-TV.md) and [browser](docs/A4-VERIFICATION.md) clients. The Rust workspace contains a UI-independent backend and a GTK/GStreamer reference client. The browser is the desktop client; develop common features in the shared React UI for both production clients. A desktop wrapper is conditional on unresolved browser playback compatibility and must reuse the UI. The Python/Textual client remains runnable as a protocol and behavior reference. See the [Android TV-first implementation plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) for current architecture and [roadmap](docs/ROADMAP.md) for sequencing. See [known issues](docs/KNOWN-ISSUES.md).
 
 ## Required engineering principles
 

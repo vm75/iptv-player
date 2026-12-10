@@ -36,6 +36,12 @@ test.beforeEach(async ({ page }) => {
 const back = (page: Page) => page.evaluate(() => window.stalkerBack?.());
 const commands = (page: Page) => page.evaluate(() => window.tvTest.commands);
 
+test('shows Media Hub branding in the TV fixture', async ({ page }) => {
+  await page.goto('/');
+  await expect(page).toHaveTitle('Media Hub');
+  await expect(page.locator('.sidebar-brand strong')).toHaveText('Media Hub');
+});
+
 test('D-pad scrolls a Home shelf and Back restores the exact card and horizontal offset', async ({ page }) => {
   await page.goto('/');
   const shelf = page.getByRole('region', { name: 'Recently Opened Channels' });

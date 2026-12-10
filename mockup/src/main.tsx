@@ -33,7 +33,7 @@ function Sidebar({ page }: { page: string }) {
   const active = ({ catchup: 'live', pair: 'youtube', profiles: 'settings', portals: 'settings', categories: 'settings' } as Record<string, string>)[page] ?? page;
   const visit = (path: string) => { setMobile(false); setExpanded(false); go(path); };
   return <aside className={`sidebar ${mobile ? 'mobile-open' : ''}`}>
-    <div className="sidebar-brand"><span><Play fill="currentColor" /></span><strong>IPTV Desktop</strong>
+    <div className="sidebar-brand"><span><Play fill="currentColor" /></span><strong>Media Hub</strong>
       <IconButton label={mobile ? 'Close navigation' : 'Open navigation'} className="mobile-menu" aria-expanded={mobile} onClick={() => setMobile(!mobile)}>{mobile ? <X /> : <Menu />}</IconButton>
     </div>
     <div className="sidebar-body"><div className="profile-control">
