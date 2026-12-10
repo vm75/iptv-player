@@ -485,11 +485,13 @@ async fn token_sets_persistent_password_and_reset_revokes_only_its_client() {
     assert_eq!(request(&router,"GET",path,None,None).await.0,StatusCode::UNAUTHORIZED);
     assert_eq!(request(&router,"PUT",path,None,Some(json!({"password":old}))).await.0,StatusCode::UNAUTHORIZED);
     assert_eq!(request(&router,"GET",path,Some(A),None).await.1,json!({"configured":false,"can_reset":true}));
-    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":"short"}))).await.0,StatusCode::BAD_REQUEST);
+    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":"short","token":A}))).await.0,StatusCode::BAD_REQUEST);
     assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":old}))).await.0,StatusCode::UNAUTHORIZED);
-    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":old}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":old}))).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":old,"token":B}))).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":old,"token":A}))).await.0,StatusCode::OK);
     assert_eq!(request(&router,"GET",path,Some(B),None).await.1["configured"],false);
-    assert_eq!(request(&router,"PUT",path,Some(B),Some(json!({"password":other}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"PUT",path,Some(B),Some(json!({"password":other,"token":B}))).await.0,StatusCode::OK);
     let (status, body)=request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":old}))).await;
     assert_eq!(status,StatusCode::OK);
     let first=body["token"].as_str().unwrap().to_owned();
@@ -502,13 +504,14 @@ async fn token_sets_persistent_password_and_reset_revokes_only_its_client() {
     let (status, body)=request(&router,"POST","/api/v1/login",None,Some(json!({"client":"b","password":other}))).await;
     assert_eq!(status,StatusCode::OK);
     let independent=body["token"].as_str().unwrap().to_owned();
-    assert_eq!(request(&router,"GET",path,Some(&first),None).await.1,json!({"configured":true,"can_reset":false}));
+    assert_eq!(request(&router,"GET",path,Some(&first),None).await.1,json!({"configured":true,"can_reset":true}));
     assert_eq!(request(&router,"PUT",path,Some(&first),Some(json!({"password":new}))).await.0,StatusCode::FORBIDDEN);
     let binding=app.password_binding("a").unwrap();
     let hash=app.store.run(move |db| db.client_password("a",&binding)).await.unwrap().unwrap();
     assert!(hash.starts_with("pbkdf2-sha256$600000$"));
     assert!(!hash.contains(old));
-    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":new}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"PUT",path,Some(&first),Some(json!({"password":new,"token":B}))).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(request(&router,"PUT",path,Some(&first),Some(json!({"password":new,"token":A}))).await.0,StatusCode::OK);
     for token in [&first,&second] {
         assert_eq!(request(&router,"GET","/api/v1/portals",Some(token),None).await.0,StatusCode::UNAUTHORIZED);
     }
@@ -542,7 +545,7 @@ async fn token_sets_persistent_password_and_reset_revokes_only_its_client() {
     let router=api::router(app.clone());
     assert_eq!(request(&router,"GET",path,Some(&rotated),None).await.1["configured"],false);
     assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":new}))).await.0,StatusCode::UNAUTHORIZED);
-    assert_eq!(request(&router,"PUT",path,Some(&rotated),Some(json!({"password":new}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"PUT",path,Some(&rotated),Some(json!({"password":new,"token":&rotated}))).await.0,StatusCode::OK);
     assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":new}))).await.0,StatusCode::OK);
     app.stop().await;
 }
@@ -566,7 +569,8 @@ async fn parental_pin_is_global_but_unlock_is_profile_and_client_scoped(){
     assert_eq!(request(&router,"GET",catalog,Some(A),None).await.1["items"].as_array().unwrap().len(),1);
     assert_eq!(request(&router,"GET","/api/v1/details?kind=live&id=restricted",Some(A),None).await.0,StatusCode::NOT_FOUND);
     assert_eq!(request(&router,"POST","/api/v1/playback",Some(A),Some(json!({"kind":"live","id":"restricted"}))).await.0,StatusCode::NOT_FOUND);
-    assert_eq!(request(&router,"PUT",parental,Some(A),Some(json!({"pin":"1234","reset":true}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"PUT",parental,Some(A),Some(json!({"pin":"1234","reset":true}))).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(request(&router,"PUT",parental,Some(A),Some(json!({"pin":"1234","reset":true,"token":A}))).await.0,StatusCode::OK);
     assert_eq!(request(&router,"GET",parental,Some(C),None).await.1["configured"],true);
     assert_eq!(request(&router,"POST",unlock,Some(A),Some(json!({"pin":"9999"}))).await.0,StatusCode::FORBIDDEN);
     let (status,body)=request(&router,"POST",unlock,Some(A),Some(json!({"pin":"1234"}))).await;
@@ -580,7 +584,7 @@ async fn parental_pin_is_global_but_unlock_is_profile_and_client_scoped(){
     assert_eq!(adult_request(&router,"DELETE",unlock,Some(A),None,Some(session),None).await.0,StatusCode::OK);
     assert_eq!(adult_request(&router,"GET",catalog,Some(A),None,Some(session),None).await.1["items"].as_array().unwrap().len(),1);
     let (_,body)=request(&router,"POST",unlock,Some(A),Some(json!({"pin":"1234"}))).await;
-    assert_eq!(request(&router,"PUT",parental,Some(B),Some(json!({"pin":"4321","reset":true}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"PUT",parental,Some(B),Some(json!({"pin":"4321","reset":true,"token":B}))).await.0,StatusCode::OK);
     assert_eq!(adult_request(&router,"GET",catalog,Some(A),None,body["session"].as_str(),None).await.1["items"].as_array().unwrap().len(),1);
     drop(router);
 }
