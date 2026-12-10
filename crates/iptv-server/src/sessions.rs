@@ -208,14 +208,8 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
             // Keep the provider lookup as a fallback for missing cached nodes.
             let (account, cached_movie, cached_season, cached_id) =
                 (portal.key.clone(), movie.clone(), season.clone(), id.clone());
-            let cached = app.store.run(move |db| {
-                if !db.cached_series_nodes(&account, &cached_movie, None)?
-                    .is_some_and(|nodes| nodes.iter().any(|node| node.id == cached_season)) {
-                    return Ok::<_, rusqlite::Error>(None);
-                }
-                Ok(db.cached_series_nodes(&account, &cached_movie, Some(&cached_season))?
-                    .and_then(|nodes| nodes.into_iter().find(|node| node.id == cached_id)))
-            }).await.map_err(|_| Error::internal())?;
+            let cached = app.reads.run(move |db| db.cached_series_episode(&account, &cached_movie, &cached_season, &cached_id))
+                .await.map_err(|_| Error::internal())?;
             let (episode_title, number) = if let Some(node) = cached {
                 (node.title, node.number)
             } else {

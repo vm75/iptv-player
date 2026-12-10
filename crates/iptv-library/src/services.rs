@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 14 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 15 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -152,6 +152,12 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             CREATE TABLE IF NOT EXISTS adult_overrides(account TEXT NOT NULL,target TEXT NOT NULL CHECK(target IN ('category','channel')),
                 id TEXT NOT NULL,protected INTEGER NOT NULL CHECK(protected IN(0,1)),PRIMARY KEY(account,target,id));
             PRAGMA user_version=14;")?;
+        tx.commit()?;
+    }
+    if version < 15 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch("CREATE INDEX episode_identity_by_watch ON episode_identity(account,watch_id);
+            PRAGMA user_version=15;")?;
         tx.commit()?;
     }
     Ok(())
@@ -359,7 +365,8 @@ mod migration_tests {
             parent: None, raw: "{}".into(), added: None,
         }], true).unwrap();
         lib.enqueue_transfer(&old, &crate::TransferTarget::Live("42".into()), "Channel").unwrap();
-        lib.db.execute_batch("DROP INDEX media_browse_updated;
+        lib.db.execute_batch("DROP INDEX episode_identity_by_watch;
+            DROP INDEX media_browse_updated;
             ALTER TABLE media DROP COLUMN updated_at;
             DROP TABLE portal_favorites;
             CREATE TABLE portal_favorites(account TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(account,id));
@@ -388,7 +395,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db, server_favorites:false, adult_locked:false };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),14);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),15);
     }
     #[test]
     fn v2_episode_cache_and_legacy_watch_upgrade_without_losing_state() {
@@ -488,6 +495,17 @@ impl Library {
         let mut stmt=self.db.prepare("SELECT id,title,number FROM series_nodes WHERE account=?1 AND series=?2 AND season=?3 ORDER BY rank,id")?;
         let rows=stmt.query_map(params![account,series,scope],|r|Ok(SeriesNode{id:r.get(0)?,title:r.get(1)?,number:r.get(2)?}))?;
         Ok(Some(rows.collect::<Result<Vec<_>>>()?))
+    }
+
+    /// Resolve a selected episode only when both cached lists confirm it.
+    pub fn cached_series_episode(&self, account: &str, series: &str, season: &str, id: &str) -> Result<Option<SeriesNode>> {
+        self.db.prepare_cached("SELECT e.id,e.title,e.number FROM series_nodes e
+            WHERE e.account=?1 AND e.series=?2 AND e.season=?3 AND e.id=?4
+            AND EXISTS(SELECT 1 FROM series_nodes s WHERE s.account=e.account AND s.series=e.series AND s.season='' AND s.id=e.season)
+            AND EXISTS(SELECT 1 FROM series_scopes s WHERE s.account=e.account AND s.series=e.series AND s.season='')
+            AND EXISTS(SELECT 1 FROM series_scopes s WHERE s.account=e.account AND s.series=e.series AND s.season=e.season)")?
+            .query_row(params![account,series,season,id], |r| Ok(SeriesNode { id:r.get(0)?, title:r.get(1)?, number:r.get(2)? }))
+            .optional()
     }
 }
 

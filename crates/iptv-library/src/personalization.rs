@@ -10,6 +10,15 @@ pub struct PersonalItem {
     pub episode:Option<(String,String,String,Option<String>)>,
     pub last_played:i64,
 }
+
+fn episode_parent_rows() -> String {
+    format!("SELECT direct.rowid FROM media direct WHERE direct.account=e.account
+                AND direct.kind IN ('movie','series') AND direct.id=e.series
+             UNION
+             SELECT m.rowid FROM media m INDEXED BY media_provider_video WHERE m.account=e.account
+                AND m.kind IN ('movie','series') AND {SERIES_ID}=+e.series")
+}
+
 impl Library {
     /// Restore a stable local profile only within its own portal account.
     /// Legacy settings store only the profile name; create that name if missing.
@@ -320,6 +329,7 @@ impl Library {
     fn collection_items(&self, profile: i64, collection: i64, limit: u32) -> Result<Vec<PersonalItem>> {
         let watched = series_watched_sql("?1");
         let portal_favorites = portal_favorite_sql();
+        let parents = episode_parent_rows();
         let sql = format!("WITH members AS MATERIALIZED (
             SELECT p.account,ci.kind,ci.id,ci.rank
             FROM collections co JOIN profiles p ON p.id=co.profile
@@ -342,12 +352,7 @@ impl Library {
                 AND i.season=CASE WHEN json_valid(k.id) THEN json_extract(k.id,'$[1]') END
                 AND i.id=CASE WHEN json_valid(k.id) THEN json_extract(k.id,'$[2]') END AND i.watch_id=k.id
             CROSS JOIN series_episodes e ON e.account=i.account AND e.series=i.series AND e.season=i.season AND e.id=i.id
-            CROSS JOIN media m ON m.rowid IN (
-                SELECT direct.rowid FROM media direct WHERE direct.account=e.account
-                    AND direct.kind IN ('movie','series') AND direct.id=e.series
-                UNION
-                SELECT m.rowid FROM media m INDEXED BY media_provider_video WHERE m.account=e.account
-                    AND m.kind IN ('movie','series') AND {SERIES_ID}=e.series)
+            CROSS JOIN media m ON m.rowid IN ({parents})
             LEFT JOIN series_nodes n ON n.account=e.account AND n.series=e.series AND n.season=e.season AND n.id=e.id
             WHERE {SERIES_ROW} AND EXISTS(
                 SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
@@ -386,59 +391,71 @@ impl Library {
         } else {
             String::new()
         };
-        // History only needs media with qualifying watch rows. Joining those IDs before
-        // expanding the catalog avoids looking up watch state for every movie and episode.
+        // Drive history from watch IDs so sparse profiles visit only their own
+        // catalog items and episodes.
         let candidates = match view {
             PersonalView::Recent => Some("SELECT kind,id FROM watch WHERE profile=?1 AND last_played IS NOT NULL
                 UNION SELECT kind,media_id FROM recent WHERE last IS NOT NULL"),
             PersonalView::Resume => Some("SELECT kind,id FROM watch WHERE profile=?1 AND position>0 AND watched=0"),
+            PersonalView::LiveHistory => Some("SELECT kind,media_id AS id FROM recent WHERE kind='live' AND last IS NOT NULL"),
             _ => None,
         };
-        let candidates_cte = candidates.map_or_else(String::new, |sql| format!("candidates AS ({sql}),"));
-        let movie_candidates = candidates.map_or("", |_| "JOIN candidates k ON k.kind='movie' AND k.kind=m.kind AND k.id=m.id");
-        let episode_candidates = candidates.map_or("", |_| "JOIN candidates k ON k.kind='episode' AND k.id=i.watch_id");
+        let candidates_cte = candidates.map_or_else(String::new, |sql| format!("candidates AS MATERIALIZED ({sql}),"));
         // Live and Watch Next return only catalog rows. Expanding the entire
         // episode hierarchy for these views wastes CPU and blocks the shared store.
         let catalog_only = matches!(view, PersonalView::LiveHistory | PersonalView::ContinueSeries);
         // Drive Watch Next from the small set of played series. Look up their
         // catalog entries through the provider-ID index, including movie aliases.
         let catalog_source = if matches!(view, PersonalView::ContinueSeries) {
-            format!("(SELECT DISTINCT i.account,i.series FROM profiles p
-                JOIN episode_identity i ON i.account=p.account
-                JOIN watch ew ON ew.profile=p.id AND ew.kind='episode' AND ew.id=i.watch_id
-                WHERE p.id=?1 AND (ew.last_played IS NOT NULL OR ew.position>0 OR ew.watched=1)
+            format!("(SELECT i.account,i.series FROM watch k
+                CROSS JOIN profiles p ON p.id=k.profile
+                CROSS JOIN episode_identity i ON i.account=p.account AND i.watch_id=k.id
+                WHERE k.profile=?1 AND k.kind='episode' AND (k.last_played IS NOT NULL OR k.position>0 OR k.watched=1)
                  UNION SELECT p.account,substr(x.key,length('watch_next_added:')+1) FROM profiles p
                  JOIN profile_preferences x ON x.profile=p.id WHERE p.id=?1
                  AND x.key GLOB 'watch_next_added:*' AND x.value='1') played
                 CROSS JOIN media m INDEXED BY media_provider_video ON m.account=played.account
                 AND m.kind IN ('movie','series') AND {SERIES_ID}=+played.series")
+        } else if candidates.is_some() {
+            let kind = if matches!(view, PersonalView::LiveHistory) { "live" } else { "movie" };
+            format!("candidates k CROSS JOIN profiles p ON p.id=?1
+                CROSS JOIN media m ON m.account=p.account AND m.kind='{kind}' AND k.kind=m.kind AND k.id=m.id")
         } else {
             "profiles p JOIN media m ON m.account=p.account AND p.id=?1".to_owned()
         };
         let visible_filter = match view {
-            PersonalView::LiveHistory => "AND m.kind='live' AND EXISTS(SELECT 1 FROM recent r WHERE r.kind='live' AND r.media_id=m.id AND r.last IS NOT NULL)".to_owned(),
             PersonalView::ContinueSeries => format!("AND {SERIES_ROW} AND NOT EXISTS(SELECT 1 FROM profile_preferences x WHERE x.profile=?1 AND x.key=\'watch_next_hidden:\'||{SERIES_ID} AND x.value=\'1\')"),
             _ => String::new(),
         };
-        let episode_rows = if catalog_only { String::new() } else { format!("
+        let adult=self.adult_item_visible_sql();
+        let visibility = format!("{adult} AND (EXISTS(
+            SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
+            AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=?1 AND x.kind=c.kind AND x.category=c.category)) {favorite_visibility})");
+        let episode_rows = if catalog_only { String::new() } else {
+            let (from, episode_visibility) = if candidates.is_some() {
+                let parents = episode_parent_rows();
+                (format!("candidates k CROSS JOIN profiles p ON p.id=?1
+                    CROSS JOIN episode_identity i ON k.kind='episode' AND i.account=p.account AND i.watch_id=k.id
+                    CROSS JOIN series_episodes e ON e.account=i.account AND e.series=i.series AND e.season=i.season AND e.id=i.id
+                    CROSS JOIN media m ON m.rowid IN ({parents})"), format!("AND {visibility}"))
+            } else {
+                (format!("visible m JOIN series_episodes e ON e.account=m.account AND (e.series=m.id OR e.series={SERIES_ID})
+                    JOIN episode_identity i ON i.account=e.account AND i.series=e.series AND i.season=e.season AND i.id=e.id"), String::new())
+            };
+            format!("
             UNION ALL
             SELECT e.account,'episode',i.watch_id,e.series,MIN(m.title)||' · '||e.title,'{{}}',NULL,e.series,e.season,e.id,n.number
-            FROM visible m JOIN series_episodes e ON e.account=m.account AND (e.series=m.id OR e.series={SERIES_ID})
-            JOIN episode_identity i ON i.account=e.account AND i.series=e.series AND i.season=e.season AND i.id=e.id
-            {episode_candidates}
+            FROM {from}
             LEFT JOIN series_nodes n ON n.account=e.account AND n.series=e.series AND n.season=e.season AND n.id=e.id
-            WHERE {SERIES_ROW}
+            WHERE {SERIES_ROW} {episode_visibility}
             GROUP BY e.account,e.series,e.season,e.id,i.watch_id,e.title,n.number") };
-        let adult=self.adult_item_visible_sql();
         let source=format!("WITH recent AS (
           SELECT kind,media_id,MAX(CASE WHEN played>=30 OR finished=1 THEN started END) AS last,MAX(CASE WHEN played>0 OR finished=1 THEN started END) AS latest FROM watch_sessions WHERE profile=?1 GROUP BY kind,media_id),
           {candidates_cte}
           visible AS NOT MATERIALIZED (
-          SELECT m.* FROM {catalog_source} WHERE {adult} {visible_filter} AND (EXISTS(
-            SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
-            AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=?1 AND x.kind=c.kind AND x.category=c.category)) {favorite_visibility})),
+          SELECT m.* FROM {catalog_source} WHERE {visibility} {visible_filter}),
           items AS (
-            SELECT m.account,m.kind,m.id,m.parent,m.title,m.raw,m.added,NULL AS series,NULL AS season,NULL AS episode,NULL AS number FROM visible m {movie_candidates}
+            SELECT m.account,m.kind,m.id,m.parent,m.title,m.raw,m.added,NULL AS series,NULL AS season,NULL AS episode,NULL AS number FROM visible m
             {episode_rows})
           SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0),m.series,m.season,m.episode,m.number,COALESCE(r.last,w.last_played,0),{portal_favorites}
           FROM items m LEFT JOIN watch w ON w.profile=?1 AND w.kind=m.kind AND w.id=m.id
@@ -457,7 +474,7 @@ impl Library {
             PersonalView::ContinueSeries=>(continue_condition.as_str(),"m.title COLLATE NOCASE",0),
         };
         let sql=format!("{source} WHERE {condition} AND ?3>=0 ORDER BY {order},m.kind,m.id LIMIT ?2");
-        let mut s=self.db.prepare(&sql)?;
+        let mut s=self.db.prepare_cached(&sql)?;
         let rows=s.query_map(params![profile,limit,collection],|r|{
             let series:Option<String>=r.get(9)?;
             let episode=if let Some(series)=series{Some((series,r.get(10)?,r.get(11)?,r.get(12)?))}else{None};
@@ -770,8 +787,8 @@ mod tests {
         assert_eq!(db.personal_items(profile, PersonalView::AllFavorites, 100).unwrap().len(), 1);
     }
     #[test]
-    fn collection_reads_do_not_expand_unrelated_series() {
-        let (db,a,b)=fixture();
+    fn profile_reads_do_not_expand_unrelated_series() {
+        let (mut db,a,b)=fixture();
         // A large provider snapshot with many unrelated series and episodes.
         db.db.execute_batch("
             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
@@ -802,6 +819,25 @@ mod tests {
         assert_eq!(db.personal_items(a,PersonalView::Collection(c),500).unwrap().len(),1);
         // Generous guard against the original catalog x hierarchy join; setup is excluded.
         assert!(start.elapsed()<std::time::Duration::from_secs(5),"collection queries exceeded five seconds: {:?}",start.elapsed());
+
+        let mut alias = item("movie", "alias", "Provider series");
+        alias.raw = r#"{"is_series":1,"movie_id":"s"}"#.into();
+        db.merge_category("portal","movie","c",&[alias],true).unwrap();
+        let legacy_id = "legacy/2";
+        db.db.execute("UPDATE episode_identity SET watch_id=?1 WHERE account='portal' AND watch_id=?2",params![legacy_id,episode_id]).unwrap();
+        let session = db.begin_session(a,"episode",legacy_id,"Selected episode").unwrap();
+        db.checkpoint_session(session,40,100,40,false,true).unwrap();
+        let start = std::time::Instant::now();
+        for view in [PersonalView::Recent, PersonalView::Resume] {
+            let rows = db.personal_items(a,view,50).unwrap();
+            assert_eq!(rows.len(),1);
+            assert_eq!(rows[0].entry.item.id,legacy_id);
+            assert_eq!(rows[0].entry.item.title,"Provider series · Selected episode");
+            assert!(db.personal_items(b,view,50).unwrap().is_empty());
+        }
+        assert_eq!(db.personal_items(a,PersonalView::ContinueSeries,50).unwrap()[0].entry.item.id,"alias");
+        assert!(db.personal_items(b,PersonalView::ContinueSeries,50).unwrap().is_empty());
+        assert!(start.elapsed()<std::time::Duration::from_secs(5),"history queries exceeded five seconds: {:?}",start.elapsed());
     }
 
     #[test]

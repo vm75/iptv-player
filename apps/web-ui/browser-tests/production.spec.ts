@@ -164,12 +164,11 @@ test('live preview expands and returns to the focused row with the same lease', 
   expect(conflict.status()).toBe(429);
   expect((await conflict.json()).error.code).toBe('playback_active');
   const stream = await video.evaluate(element => element.currentSrc);
-  // Browser autoplay may initially require mute, but preview audio controls
-  // must be available without entering fullscreen.
-  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  const previewControls = page.locator('.live-title');
+  await expect(previewControls.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Exit fullscreen' })).toHaveCount(0);
-  const unmute = page.getByRole('button', { name: 'Unmute', exact: true });
-  const mute = page.getByRole('button', { name: 'Mute', exact: true });
+  const unmute = previewControls.getByRole('button', { name: 'Unmute', exact: true });
+  const mute = previewControls.getByRole('button', { name: 'Mute', exact: true });
   if (await video.evaluate(element => element.muted)) {
     await unmute.click();
   }
@@ -203,9 +202,9 @@ test('keeps the catalog navigable on a narrow viewport', async ({ page }) => {
 
 test('YouTube external browser handoff uses a new tab and persists watched', async ({ page, context }) => {
   let watched = false;
+  const video = { id: 'abcdefghijk', title: 'Browser YouTube upload', channel: 'Channel', published: '2026-01-01' };
   await page.route('**/api/v1/youtube/**', async route => {
     const path = new URL(route.request().url()).pathname;
-    const video = { id: 'abcdefghijk', title: 'Browser YouTube upload', channel: 'Channel', published: '2026-01-01' };
     let data: unknown = { items: [] };
     if (path.endsWith('/status')) data = { configured: true, connected: true, can_manage: true, pending: false };
     if (path.endsWith('/videos')) data = { items: watched ? [] : [video] };
@@ -219,21 +218,24 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   await expect(page.locator('.subscriptions input')).toHaveCount(0);
   await expect(page.locator('.subscriptions')).toHaveClass(/categories/);
   await expect(page.getByRole('searchbox',{name:'Search YouTube',exact:true})).toBeVisible();
-  for(const width of [1440,900,390]){
-    await page.setViewportSize({width,height:800});
+  for(const width of [390,900,1440]){
+    await page.setViewportSize({width,height:900});
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width);
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   }
-  await page.setViewportSize({width:1440,height:900});
-  await page.getByRole('button', { name: /Browser YouTube upload/ }).first().click();
-  const popup = page.waitForEvent('popup');
-  const watchedUpdate = page.waitForResponse(response =>
-    response.request().method() === 'PUT' && new URL(response.url()).pathname === '/api/v1/youtube/watched');
-  await page.getByRole('button', { name: 'Play on YouTube' }).click();
-  const target = await popup;
+  await page.getByText(video.title, { exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: video.title });
+  await expect(dialog).toBeVisible();
+  const [target, watchedUpdate] = await Promise.all([
+    page.waitForEvent('popup'),
+    page.waitForResponse(response =>
+      response.request().method() === 'PUT' && new URL(response.url()).pathname === '/api/v1/youtube/watched'),
+    dialog.getByRole('button', { name: 'Play on YouTube' }).click(),
+  ]);
   await expect(target).toHaveURL('https://www.youtube.com/watch?v=abcdefghijk');
   // Return to the IPTV tab before checking its refreshed UI in Firefox.
   await target.close();
-  expect((await watchedUpdate).ok()).toBe(true);
+  expect(watchedUpdate.ok()).toBe(true);
   await expect(page.getByText('No videos found')).toBeVisible();
   expect(watched).toBe(true);
 });

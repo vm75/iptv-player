@@ -59,3 +59,7 @@ A nullable `media.updated_at` records the last observed change to a catalog reco
 ## Schema v12 — Live TV channel ordering
 
 Two partial expression indexes on live media support channel-number ascending and descending, with missing or invalid numbers last. The number is read from the cached provider `number` field, never from the opaque media ID. Non-live catalog rows are excluded from these indexes.
+
+## Schema v15 — episode history lookup
+
+`episode_identity_by_watch` indexes existing episode watch IDs by portal account. Recent history, Continue Watching, and Watch Next can resolve episodes from a profile's watch records. The migration preserves stored watch IDs and progress.
