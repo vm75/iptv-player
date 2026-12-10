@@ -30,6 +30,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/youtube/watch-next", put(crate::youtube::change_watch_next))
         .route("/api/v1/youtube/watched", put(crate::youtube::watched))
         .route("/api/v1/youtube/favorite", put(crate::youtube::favorite))
+        .route("/api/v1/youtube/library", get(crate::youtube::library))
         .route("/api/v1/capabilities", get(capabilities))
         .route("/api/v1/portals", get(portals))
         .route("/api/v1/portals/{id}/connection", get(connection).post(connect))
