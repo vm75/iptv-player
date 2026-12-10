@@ -847,6 +847,7 @@ function ServerDetails({ api, grantId, revision, retry, play, favorite, back, it
   const watch = useLoad('watch-' + item.id, revision, () => api.watch(kind, item.id));
   const series = useLoad('series-' + item.id, revision, () => api.series(item.id), kind === 'series');
   const [season, setSeason] = useViewState('server-season', '');
+  const [reverseEpisodes, setReverseEpisodes] = useViewState('server-episode-reverse', false);
   const [busy, setBusy] = useState(false);
   const current = watch.value ?? item;
   const seasons = new Map<string, NonNullable<typeof series.value>['episodes']>();
@@ -884,7 +885,7 @@ function ServerDetails({ api, grantId, revision, retry, play, favorite, back, it
         notice={notice} after={openDownloads} />}
       {kind === 'series' && <Button disabled={busy || series.loading || !series.value?.complete || !series.value.episodes.length}
         onClick={() => void mark(() => api.markSeries(item.id, !allWatched))}>{allWatched ? 'Mark series unwatched' : 'Mark series watched'}</Button>}
-      {kind === 'series' && watch.value && <Button disabled={busy} onClick={() => void mark(() => api.changeWatchNext(item.id,current.watch_next_hidden ? 'restore' : 'hide'))}>{current.watch_next_hidden ? 'Restore to Watch Next' : 'Remove from Watch Next'}</Button>}
+      {kind === 'series' && watch.value && <Button disabled={busy} onClick={() => void mark(() => api.changeWatchNext(item.id,current.watch_next_tracked ? 'hide' : 'add'))}>{current.watch_next_tracked ? 'Remove from Watch Next' : 'Add to Watch Next'}</Button>}
       {kind === 'series' && <Button disabled={busy || !series.value?.complete || !series.value.episodes.length} onClick={() => void mark(() => api.changeWatchNext(item.id,'latest'))}>Mark latest as watched</Button>}
       {kind === 'series' && <Button disabled={busy || series.loading} onClick={() => void refresh()}>{busy || series.loading ? 'Loading episodes…' : 'Refresh episodes'}</Button>}
     </div><Status result={details} retry={retry} /><p className="synopsis" style={{ whiteSpace: 'pre-wrap' }}>{details.value?.details}</p>
@@ -897,8 +898,9 @@ function ServerDetails({ api, grantId, revision, retry, play, favorite, back, it
           notice={notice} after={openDownloads} />}
         {currentSeason && <Button disabled={busy || series.loading || !series.value?.complete || !episodes.length}
           onClick={() => void mark(() => api.markSeason(item.id, currentSeason, !seasonWatched))}>{seasonWatched ? 'Mark season unwatched' : 'Mark season watched'}</Button>}
+        {currentSeason && <Button aria-pressed={reverseEpisodes} onClick={() => setReverseEpisodes(value => !value)}>{reverseEpisodes ? 'Oldest first' : 'Newest first'}</Button>}
         {series.value && !series.value.complete && <p className="muted">Refresh episodes to enable season and series watch actions.</p>}
-        {episodes.map(episode => <Row key={episode.id} title={episode.title} detail={episode.watched ? 'Watched' : episode.position > 0 ? 'Resume at ' + clock(episode.position) : undefined}
+        {(reverseEpisodes ? [...episodes].reverse() : episodes).map(episode => <Row key={episode.id} title={episode.title} detail={episode.watched ? 'Watched' : episode.position > 0 ? 'Resume at ' + clock(episode.position) : undefined}
         open={() => play(item, { kind: 'series', id: item.id, season: episode.season, episode: episode.id }, episode.title)}
         trailing={<div className="actions"><Button disabled={busy} onClick={() => void mark(() => api.markEpisode(item.id, episode.season, episode.id, !episode.watched))}>{episode.watched ? 'Mark unwatched' : 'Mark watched'}</Button>
           {transfersEnabled && <TransferButton api={api} selection={{kind:'series',id:item.id,season:episode.season,episode:episode.id}}
@@ -1061,7 +1063,7 @@ function ProfileManagement({ api, profile, profiles, switchProfile, refreshProfi
             else if(active){setAdultError('');setUnlockOpen(true);}
             else switchProfile(row.id,true);
           }}>{unlocked?'Lock adult channels':'Unlock adult channels'}</Button>
-          {!row.default && <IconButton label={'Edit ' + row.name} disabled={adultBusy} onClick={() => edit(row)}><Pencil /></IconButton>}
+          <IconButton label={'Edit ' + row.name} disabled={adultBusy} onClick={() => edit(row)}><Pencil /></IconButton>
         </div>} />;
     })}</div>
     {unlockOpen&&<Dialog className="password-dialog pin-dialog" title="Unlock adult channels" close={closeUnlock}>
@@ -1268,7 +1270,7 @@ function ServerVideo({ playback, selection, title, episode, live, back, backToHo
     : ['loading', 'buffering'].includes(state.status) ? <div className="tv-status" role="status">Opening stream…</div> : null;
   return live ? <><div ref={ref} onKeyDown={navigatePlayback} className={'live-video native-video ' + (full ? 'tv-fullscreen' : '')}>
     {browserVideo}<span className="live-badge">LIVE</span>{status}{full && <>{tracks}{controls}</>}</div>
-    <div className="live-title"><h2>{title}</h2>{!full && failed && retry}</div>
+    <div className="live-title"><h2>{title}</h2>{!full && failed && retry}{!full && !isTv && !failed && <div className="actions"><IconButton label={play ? 'Pause' : 'Play'} onClick={() => send?.({ type: play ? 'pause' : 'play' })}>{play ? <Pause /> : <Play />}</IconButton><IconButton label={state?.muted ? 'Unmute' : 'Mute'} onClick={() => { send?.({ type: 'setMute', value: !state?.muted }); if (state?.muted && !play) send?.({ type: 'play' }); }}>{state?.muted ? <VolumeX /> : <Volume2 />}</IconButton></div>}</div>
     {state?.status !== 'loading' && live.guide}</>
     : <div onKeyDown={navigatePlayback} className={'player video ' + (full ? 'tv-fullscreen' : '')}><header><h1><IconButton label="Back" onClick={back}><ChevronLeft /></IconButton>{title} {episode && <span>{episode}</span>}</h1></header>
       <div className="player-content"><div ref={ref} className="video-surface native-video">{browserVideo}{status}</div></div>
