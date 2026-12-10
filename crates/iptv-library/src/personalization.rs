@@ -188,12 +188,12 @@ impl Library {
 
     /// Preserve old per-profile rows and assign formerly shared favorites
     /// without an owner to the configured default profile, once per account.
-    pub fn migrate_shared_favorites(&mut self, account: &str, default: i64) -> Result<()> {
+    pub fn migrate_shared_favorites(&mut self, account: &str, _default: i64) -> Result<()> {
         let tx=self.db.transaction()?;
         tx.execute("INSERT OR IGNORE INTO favorites(profile,kind,id)
-            SELECT ?2,s.kind,s.id FROM server_favorites s WHERE s.account=?1
+            SELECT owner.id,s.kind,s.id FROM server_favorites s JOIN profiles owner ON owner.account=s.account WHERE s.account=?1
             AND NOT EXISTS(SELECT 1 FROM profiles p JOIN favorites f ON f.profile=p.id
-                WHERE p.account=s.account AND f.kind=s.kind AND f.id=s.id)",params![account,default])?;
+                WHERE p.account=s.account AND f.kind=s.kind AND f.id=s.id)",[account])?;
         tx.execute("DELETE FROM server_favorites WHERE account=?1",[account])?;
         tx.commit()
     }
@@ -222,9 +222,9 @@ impl Library {
         self.db.query_row("SELECT NOT EXISTS(SELECT 1 FROM server_favorite_import WHERE account=?1 AND scope=?2)",
             params![account,if vod {"vod"} else {"live"}],|r|r.get(0))
     }
-    /// Import the first verified provider snapshot into the default profile.
+    /// Import the first verified provider snapshot into existing profiles only.
     /// Never mark the import complete if any provider ID cannot be mapped.
-    pub fn import_portal_favorites(&mut self, account:&str, default:i64, vod:bool) -> Result<bool> {
+    pub fn import_portal_favorites(&mut self, account:&str, _default:i64, vod:bool) -> Result<bool> {
         let scope=if vod {"vod"} else {"live"};
         let tx=self.db.transaction()?;
         let match_sql=if vod {format!("SELECT 1 FROM media m INDEXED BY media_provider_video WHERE m.account=pf.account AND m.kind IN ('movie','series') AND {SERIES_ID}=+pf.id")}
@@ -234,13 +234,13 @@ impl Library {
             params![account,scope],|r|r.get::<_,bool>(0))?;
         if missing { return Ok(false); }
         tx.execute(&format!("INSERT OR IGNORE INTO favorites(profile,kind,id)
-            SELECT ?3,m.kind,m.id FROM portal_favorites pf CROSS JOIN media m
+            SELECT owner.id,m.kind,m.id FROM portal_favorites pf JOIN profiles owner ON owner.account=pf.account CROSS JOIN media m
             ON m.account=pf.account AND m.kind='live' AND m.id=pf.id
             WHERE pf.account=?1 AND pf.scope=?2 AND pf.scope='live'
             UNION
-            SELECT ?3,m.kind,m.id FROM portal_favorites pf CROSS JOIN media m INDEXED BY media_provider_video
+            SELECT owner.id,m.kind,m.id FROM portal_favorites pf JOIN profiles owner ON owner.account=pf.account CROSS JOIN media m INDEXED BY media_provider_video
             ON m.account=pf.account AND m.kind IN ('movie','series') AND {SERIES_ID}=+pf.id
-            WHERE pf.account=?1 AND pf.scope=?2 AND pf.scope='vod'"),params![account,scope,default])?;
+            WHERE pf.account=?1 AND pf.scope=?2 AND pf.scope='vod'"),params![account,scope])?;
         tx.execute("INSERT OR IGNORE INTO server_favorite_import VALUES(?1,?2)",params![account,scope])?;
         tx.commit()?;
         Ok(true)
@@ -667,7 +667,7 @@ mod tests {
             assert_eq!(rows[0].item.id,id);
             assert!(rows[0].favorite);
             assert!(!rows[0].portal_favorite);
-            assert!(db.server_favorite_entries(second,Some(kind),false,100,0).unwrap().is_empty());
+            assert_eq!(db.server_favorite_entries(second,Some(kind),false,100,0).unwrap().len(),1);
             assert!(db.server_favorite_entries(other,Some(kind),false,100,0).unwrap().is_empty());
         }
         assert_eq!(db.server_favorite_entries(p,None,false,1,1).unwrap().len(),1);
