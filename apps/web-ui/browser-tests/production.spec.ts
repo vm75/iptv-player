@@ -184,6 +184,7 @@ test('sets password from token-connected settings and signs in with the new pass
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: /^(Set|Reset) password$/ }).click();
   const dialog = page.getByRole('dialog', { name: /^(Set|Reset) password$/ });
+  await dialog.getByLabel('Client token', { exact: true }).fill(originalToken);
   await dialog.getByLabel('New password', { exact: true }).fill(password);
   await dialog.getByLabel('Confirm password', { exact: true }).fill(password);
   await dialog.getByRole('button', { name: 'Save password', exact: true }).click();
@@ -208,10 +209,9 @@ test('sets password from token-connected settings and signs in with the new pass
   await page.reload();
   await expect(page.getByText('Server connected')).toBeVisible();
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  await expect(page.getByText('To reset the password, connect using the original client token.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Reset password', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Reset password', exact: true })).toBeVisible();
   expect((await request.put('/api/v1/password', { headers: { Authorization: 'Bearer ' + session }, data: { password: 'unauthorized-reset' } })).status()).toBe(403);
-  expect((await request.put('/api/v1/password', { headers: { Authorization: 'Bearer ' + originalToken }, data: { password: 'replacement-fixture-password' } })).status()).toBe(200);
+  expect((await request.put('/api/v1/password', { headers: { Authorization: 'Bearer ' + originalToken }, data: { password: 'replacement-fixture-password', token: originalToken } })).status()).toBe(200);
   expect((await request.get('/api/v1/portals', { headers: { Authorization: 'Bearer ' + session } })).status()).toBe(401);
   expect((await request.get('/api/v1/portals', { headers: { Authorization: 'Bearer ' + originalToken } })).status()).toBe(200);
 });
