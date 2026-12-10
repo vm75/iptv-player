@@ -568,7 +568,7 @@ test('YouTube device sign-in and successful external handoff only mark launched 
   await page.getByRole('button', { name: 'YouTube Settings' }).click();
   await page.getByRole('button', { name: 'Connect Google' }).click();
   await expect(page.getByText('ABCD-EFGH', { exact: true })).toBeVisible();
-  await expect(page.getByText('https://www.google.com/device', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Google device authorization' }).getByText('www.google.com/device', { exact: true })).toBeVisible();
   await page.evaluate(() => (window as any).a3Test.connectYouTube());
   await page.getByRole('button', { name: 'Check connection' }).click();
   await expect(page.getByRole('button', { name: 'Disconnect', exact: true })).toBeVisible();
