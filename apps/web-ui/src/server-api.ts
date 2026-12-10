@@ -29,6 +29,7 @@ export type HistoryRow = { item: ServerItem; episode: [string, string, string, s
 export type YouTubeStatus = { configured: boolean; connected: boolean; can_manage: boolean; pending: boolean };
 export type YouTubeChannel = { id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_hidden?: boolean };
 export type YouTubeVideo = { id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; favorite?: boolean; automatic_next?: boolean };
+export type YouTubeLibraryItem = ({kind: 'video'; watched_at?: number | null} & YouTubeVideo) | ({kind: 'channel'} & YouTubeChannel);
 export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 export type ParentalStatus = { configured: boolean; unlocked: boolean; can_reset: boolean };
@@ -107,6 +108,7 @@ export class ServerApi {
   youtubeVideos(channel?: string, q?: string, page?: string) {
     return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/videos', { ...(channel ? { channel } : {}), ...(q ? { q } : {}), ...(page ? { page } : {}) }));
   }
+  youtubeLibrary(view: 'favorites' | 'history', page?: string) { return this.call<YouTubePage<YouTubeLibraryItem>>('GET', endpoint('youtube/library', {view, ...(page ? {page} : {})})); }
   youtubeQueue() { return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/queue')); }
   changeYouTubeWatchNext(id: string, action: 'hide' | 'restore' | 'latest') { return this.call<{updated: boolean}>('PUT', endpoint('youtube/watch-next'), {id, action}); }
   setYouTubeQueue(id: string, add: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/queue'), { id, add }); }
