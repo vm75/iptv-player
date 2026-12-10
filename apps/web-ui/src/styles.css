@@ -694,7 +694,7 @@ dialog::backdrop { background: #080a10a8; }
 
 
 /* Production YouTube browsing uses the same category surface and toolbar as IPTV. */
-.youtube-browse { align-items: start; }
+.youtube-browse { align-items: stretch; }
 .youtube-browse .youtube-subscriptions { padding: 8px; min-width: 0; }
 .youtube-subscriptions > header h3 { margin: 0; }
 .youtube-browse .youtube-subscriptions > .button {
@@ -710,8 +710,9 @@ dialog::backdrop { background: #080a10a8; }
   border-color: transparent; background: transparent; justify-content: flex-start;
 }
 .youtube-subscriptions .subscription-row > .button:first-child span {
-  display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: normal; overflow-wrap: anywhere;
 }
+.youtube-subscriptions .subscription-count { flex: none; margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .youtube-subscriptions .subscription-row > .favorite {
   flex: 0 0 32px; margin-right: 3px; background: transparent; border-color: transparent;
 }
@@ -828,4 +829,19 @@ dialog::backdrop { background: #080a10a8; }
     overflow-y: auto;
     scrollbar-width: thin;
   }
+}
+
+/* Keep the subscription panel bounded by the actual viewport, even for long feeds. */
+@media (min-width: 651px) {
+  .shell.page-youtube { grid-template-rows: minmax(0, 1fr); }
+  .page-youtube > main { height: 100%; }
+  .page-youtube .youtube-browse > .youtube-subscriptions { height: 100%; min-height: 0; max-height: none; align-self: stretch; overflow-y: auto; }
+  .page-youtube .youtube-browse { grid-template-columns: minmax(228px, 270px) minmax(0, 1fr); }
+}
+@media (min-width: 651px) and (max-width: 1220px) {
+  .page-youtube .youtube-browse { grid-template-columns: minmax(185px, 228px) minmax(0, 1fr); }
+}
+@media (max-width: 650px) {
+  .youtube-subscriptions .subscription-row > .button:first-child span { white-space: nowrap; }
+  .youtube-subscriptions .subscription-row .subscription-count { display: inline; }
 }
