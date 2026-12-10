@@ -498,13 +498,15 @@ async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Quer
     let kind = kind_name(kind(&query.kind)?);
     if !identifier(&query.id) { return Err(Error::invalid()); }
     let locked=grant.adult_session.is_none();
-    let (row,hidden) = app.reads.run(move |db| {
+    let (row,hidden,tracked) = app.reads.run(move |db| {
         let Some(row)=db.with_parental_lock(locked,|db|db.entry(grant.profile,kind,&query.id))? else{return Ok::<_,rusqlite::Error>(None);};
         let hidden=kind=="series" && db.watch_next_hidden(grant.profile,&crate::media::series_id(&row))?;
-        Ok(Some((row,hidden)))
+        let tracked=kind=="series" && db.watch_next_tracked(grant.profile,&crate::media::series_id(&row))?;
+        Ok(Some((row,hidden,tracked)))
     }).await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
     let mut value=entry(&app,row,app.portal(&grant).artwork_base());
     value["watch_next_hidden"]=json!(hidden);
+    value["watch_next_tracked"]=json!(tracked);
     Ok(Json(value))
 }
 
@@ -513,14 +515,15 @@ async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Quer
 struct WatchNextChange { id:String, action:String }
 async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(input):Json<WatchNextChange>)->Result<Json<Value>>{
     let grant=auth(&app,&headers).await?;
-    if !identifier(&input.id) || !matches!(input.action.as_str(),"hide"|"restore"|"latest") {return Err(Error::invalid());}
+    if !identifier(&input.id) || !matches!(input.action.as_str(),"hide"|"restore"|"latest"|"add") {return Err(Error::invalid());}
     let events=app.events.clone();
     let changed=app.store.run(move |db|{
-        let Some(row)=db.entry(grant.profile,"series",&input.id)? else{return Ok::<_,rusqlite::Error>(false);};
+        let Some(row)=db.with_parental_lock(grant.adult_session.is_none(),|db|db.entry(grant.profile,"series",&input.id))? else{return Ok::<_,rusqlite::Error>(false);};
         let series=crate::media::series_id(&row);
         match input.action.as_str(){
             "hide"=>db.set_watch_next_hidden(grant.profile,&series,true)?,
             "restore"=>db.set_watch_next_hidden(grant.profile,&series,false)?,
+            "add"=>db.add_watch_next(grant.profile,&series)?,
             "latest"=>{if !db.catch_up_watch_next(grant.profile,&series)? {return Ok(false);}},
             _=>unreachable!(),
         }
