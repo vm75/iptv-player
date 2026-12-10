@@ -736,7 +736,7 @@ dialog::backdrop { background: #080a10a8; }
 .youtube-view-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .youtube-view-actions .button, .youtube-view-actions select { min-height: 44px; font-size: 14px; }
 .youtube-view-actions select { padding: 6px 10px; max-width: 100%; }
-.youtube-browse .video-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 22px 14px; }
+.youtube-browse .video-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 22px 14px; }
 @media (max-width: 650px) {
   .youtube-browse .youtube-subscriptions { padding: 6px; max-width: 100%; }
   .youtube-browse .youtube-subscriptions > .button { width: auto; min-height: 38px; margin: 0; }
