@@ -285,6 +285,7 @@ impl Library {
               WHERE pf.account=?1 AND pf.scope='vod' AND (?2 IS NULL OR m.kind=?2)") }
             else { "SELECT kind,id FROM favorites WHERE profile=?3 AND kind IN ('live','movie','series') AND (?2 IS NULL OR kind=?2)".to_owned() };
         let visible = visible_favorite("?3");
+        let adult=self.adult_item_visible_sql();
         let portal_flag=if portal_only {portal_favorite_sql()} else {"0".into()};
         let sql = format!("WITH candidates AS MATERIALIZED ({candidates})
           SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),{portal_flag},
@@ -293,7 +294,7 @@ impl Library {
           JOIN profiles p ON p.id=?3 AND p.account=m.account
           LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
           LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
-          WHERE {visible}
+          WHERE {visible} AND {adult}
           ORDER BY {order},m.kind LIMIT ?4 OFFSET ?5",series_watched_sql("p.id"));
         let mut stmt=self.db.prepare_cached(&sql)?;
         let rows=stmt.query_map(params![account,kind,profile,limit,offset],|r|Ok(Entry {
@@ -413,11 +414,12 @@ impl Library {
             LEFT JOIN series_nodes n ON n.account=e.account AND n.series=e.series AND n.season=e.season AND n.id=e.id
             WHERE {SERIES_ROW}
             GROUP BY e.account,e.series,e.season,e.id,i.watch_id,e.title,n.number") };
+        let adult=self.adult_item_visible_sql();
         let source=format!("WITH recent AS (
           SELECT kind,media_id,MAX(CASE WHEN played>=30 OR finished=1 THEN started END) AS last,MAX(CASE WHEN played>0 OR finished=1 THEN started END) AS latest FROM watch_sessions WHERE profile=?1 GROUP BY kind,media_id),
           {candidates_cte}
           visible AS NOT MATERIALIZED (
-          SELECT m.* FROM {catalog_source} WHERE 1 {visible_filter} AND (EXISTS(
+          SELECT m.* FROM {catalog_source} WHERE {adult} {visible_filter} AND (EXISTS(
             SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
             AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=?1 AND x.kind=c.kind AND x.category=c.category)) {favorite_visibility})),
           items AS (
