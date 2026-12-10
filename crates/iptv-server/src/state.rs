@@ -146,6 +146,8 @@ impl App {
             if migrated.insert(grant.account.clone()) {
                 library.migrate_shared_favorites(&accounts[&grant.account].0, grant.base_profile)
                     .map_err(|_| "Cannot migrate shared favorites")?;
+                library.migrate_collection_favorites(&accounts[&grant.account].0)
+                    .map_err(|_| "Cannot migrate collection favorites")?;
             }
         }
         let readers = iptv_core::diagnostics::Span::new("server.open_readers");
