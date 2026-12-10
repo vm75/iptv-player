@@ -176,6 +176,42 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   expect(watched).toBe(true);
 });
 
+test('Watch Next YouTube context menu fits desktop and narrow browser screens', async ({page}) => {
+  const channel = 'UC1234567890123456789012';
+  const video = {id:'abcdefghijk',title:'Browser YouTube upload',channel:'Channel',channel_id:channel,published:'2026-01-01',automatic_next:true};
+  let hidden=false;
+  await page.route('**/api/v1/youtube/**', async route=>{
+    const path=new URL(route.request().url()).pathname;
+    let data:unknown={items:[]};
+    if(path.endsWith('/status')) data={configured:true,connected:true,can_manage:true,pending:false};
+    if(path.endsWith('/queue')) data={items:hidden?[]:[video]};
+    if(path.endsWith('/watch-next')) {
+      expect(route.request().postDataJSON()).toEqual({id:channel,action:'hide'});
+      hidden=true;data={updated:true};
+    }
+    await route.fulfill({json:data});
+  });
+  await signIn(page);
+  const card=page.getByRole('region',{name:'Watch Next'}).getByRole('button',{name:/Browser YouTube upload/});
+  await expect(card).toBeVisible();
+  await card.click({button:'right'});
+  const dialog=page.getByRole('dialog',{name:video.title});
+  await expect(dialog).toBeVisible();
+  for(const width of [1440,390]){
+    await page.setViewportSize({width,height:800});
+    const fits=await dialog.evaluate(element=>{
+      const box=element.getBoundingClientRect();
+      return Array.from(element.querySelectorAll('footer button')).every(button=>{
+        const r=button.getBoundingClientRect();
+        return r.left>=box.left && r.right<=box.right && button.scrollWidth<=button.clientWidth+1;
+      });
+    });
+    expect(fits).toBe(true);
+  }
+  await dialog.getByRole('button',{name:'Remove subscription from Watch Next'}).click();
+  await expect(card).toHaveCount(0);
+});
+
 test('sets password from token-connected settings and signs in with the new password', async ({ page, request }) => {
   const originalToken = 'b'.repeat(64);
   const password = 'browser-fixture-password';
