@@ -4,7 +4,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import type { ServerApi, YouTubeChannel, YouTubeVideo, YouTubeStatus, YouTubePage } from './server-api';
 import type { SavedGrant, ServerBridge } from './server-bridge';
 import { ActionDialog, Button, Card, Empty, Favorite, Filter, Heading } from './ui';
-import { useBackLayer } from './navigation';
+import { useBackLayer, useViewState } from './navigation';
 
 type Props = { api: ServerApi; bridge: ServerBridge; grant: SavedGrant };
 const message = (e: unknown) => e instanceof Error ? e.message : 'YouTube operation failed';
@@ -95,7 +95,7 @@ export function YouTubeSettings({ api }: Props) {
   </>;
 }
 
-function usePage<T extends { id: string }>(key: string, enabled: boolean, load: (page?: string) => Promise<YouTubePage<T>>) {
+export function usePage<T extends { id: string }>(key: string, enabled: boolean, load: (page?: string) => Promise<YouTubePage<T>>) {
   const [state, setState] = useState<{ key: string; items: T[]; next?: string | null; loading: boolean; error?: string; partial?: boolean }>({ key, items: [], loading: enabled });
   const generation = useRef(0);
   const latest = useRef({ key, enabled, load, state });
@@ -129,10 +129,10 @@ function usePage<T extends { id: string }>(key: string, enabled: boolean, load: 
   return { ...current, fetchPage };
 }
 
-export function ServerYouTube({ api, bridge, grant, settings, revision }: Props & { settings: () => void; revision: number }) {
+export function ServerYouTube({ api, bridge, grant, settings, revision, initialChannel }: Props & { settings: () => void; revision: number; initialChannel?: YouTubeChannel }) {
   const status = useStatus(api);
   const connected = status.value?.connected === true;
-  const [channel, setChannel] = useState<YouTubeChannel>();
+  const [channel, setChannel] = useViewState<YouTubeChannel | undefined>('youtube-channel',initialChannel);
   const [filter, setFilter] = useState('');
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
