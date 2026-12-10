@@ -183,6 +183,26 @@ export function Dialog({ title, children, close, className = '', initialFocus }:
   </dialog>;
 }
 
+export type DialogAction = { label: string; run: () => void; disabled?: boolean; primary?: boolean };
+
+/** Common media action menu. Each action occupies its own row for consistent
+ * remote/keyboard traversal, regardless of title length or action count. */
+export function ActionDialog({ title, subtitle, actions, close, error, busy, note }: {
+  title: string; subtitle: string; actions: DialogAction[]; close: () => void;
+  error?: string; busy?: boolean; note?: string;
+}) {
+  const initialFocus = useRef<HTMLButtonElement>(null);
+  const preferred = actions.findIndex(action => action.primary && !action.disabled);
+  const first = preferred >= 0 ? preferred : actions.findIndex(action => !action.disabled);
+  return <Dialog className="media-action-dialog" title={title} close={() => { if (!busy) close(); }} initialFocus={initialFocus}>
+    <p className="media-action-subtitle">{subtitle}</p>
+    {note && <p className="media-action-note">{note}</p>}
+    {error && <p className="media-action-error" role="alert">{error}</p>}
+    <footer>{actions.map((action, i) => <Button key={i} ref={i === first ? initialFocus : undefined}
+      primary={action.primary} disabled={busy || action.disabled} onClick={action.run}>{action.label}</Button>)}</footer>
+  </Dialog>;
+}
+
 export function Empty({ children = 'No matches found' }: { children?: ReactNode }) {
   return <p className="empty muted">{children}</p>;
 }
