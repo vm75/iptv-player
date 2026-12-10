@@ -16,6 +16,7 @@ pub struct Grant {
     pub profile_name: String,
     digest: [u8; 32],
     pub session_key: Option<[u8;32]>,
+    pub adult_session: Option<[u8;32]>,
 }
 
 #[derive(Clone, Serialize)]
@@ -51,6 +52,7 @@ impl Events {
 pub struct App {
     pub youtube: crate::youtube::Youtube,
     pub login: crate::login::Login,
+    pub parental: crate::parental::Parental,
     pub transfers: HashMap<String, iptv_core::transfers::Transfers>,
     _transfer_root_lock: Option<std::fs::File>,
     pub store: Store,
@@ -138,7 +140,7 @@ impl App {
             };
             grants.push(Grant {
                 client: client.id, account: client.account, profile: profile.id, base_profile: profile.id,
-                profile_name: profile.name, digest: token_digest(&client.token), session_key: None,
+                profile_name: profile.name, digest: token_digest(&client.token), session_key: None, adult_session:None,
             });
         }
         let mut migrated = HashSet::new();
@@ -186,7 +188,7 @@ impl App {
         }
         let (shutdown, _) = watch::channel(false);
         let sessions = grants.iter().map(|grant| (grant.client.clone(), tokio::sync::Mutex::new(None))).collect();
-        Ok(Arc::new(Self { youtube, login, transfers, _transfer_root_lock: transfer_root_lock, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
+        Ok(Arc::new(Self { youtube, login, parental:crate::parental::Parental::new(), transfers, _transfer_root_lock: transfer_root_lock, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
     }
 
     /// Deterministic default: the first configured grant on each account.
@@ -237,6 +239,7 @@ impl App {
 
     pub fn session_current(&self, grant: &Grant) -> bool {
         grant.session_key.as_ref().is_none_or(|key| self.login.valid(key))
+            && (grant.adult_session.is_none() || self.parental.current(grant))
     }
 
     pub fn portal(&self, grant: &Grant) -> Arc<Portal> {
