@@ -1,7 +1,7 @@
 //! Global parental PIN. Unlock credentials are short opaque, process-local
 //! grants bound to a single authenticated client/profile, never persisted.
 use crate::{api::{self,Error,Result},login::{self,Password},state::{Grant,Shared}};
-use axum::{extract::State,http::HeaderMap,Json};
+use axum::{extract::State,http::{header,HeaderMap},response::IntoResponse,Json};
 use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
@@ -43,7 +43,7 @@ impl Parental{
     pub fn authorize(&self,grant:&Grant,token:&str)->Option<Key>{
         if token.len()!=64 || !token.bytes().all(|b|b.is_ascii_hexdigit()){return None;}
         let key=digest(token);
-        self.inner.lock().ok()?.unlocks.get(&key).filter(|s|**s==Scope::of(grant)).map(|_|key)
+        self.inner.lock().ok()?.unlocks.get(&key).filter(|s|*s==&Scope::of(grant)).map(|_|key)
     }
     pub fn current(&self,grant:&Grant)->bool{
         grant.adult_session.as_ref().is_some_and(|key|self.inner.lock().is_ok_and(|inner|inner.unlocks.get(key)==Some(&Scope::of(grant))))
@@ -99,13 +99,14 @@ pub async fn set_pin(State(app):State<Shared>,headers:HeaderMap,Json(input):Json
         Ok(true)
     }).await.map_err(|_|Error::internal())?;
     if !changed{return Err(Error::conflict());}
+    crate::sessions::close_revoked(&app).await;
     for account in app.portals.keys(){app.events.publish(account.clone(),None,"parental");}
     Ok(Json(json!({"configured":true,"unlocked":false,"can_reset":grant.session_key.is_none()})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Unlock{pin:String}
-pub async fn unlock(State(app):State<Shared>,headers:HeaderMap,Json(input):Json<Unlock>)->Result<Json<Value>>{
+pub async fn unlock(State(app):State<Shared>,headers:HeaderMap,Json(input):Json<Unlock>)->Result<impl IntoResponse>{
     login::check_origin(&headers)?;
     let grant=api::auth(&app,&headers).await?;
     if !valid_pin(&input.pin){return Err(Error::invalid());}
@@ -117,12 +118,13 @@ pub async fn unlock(State(app):State<Shared>,headers:HeaderMap,Json(input):Json<
             state.parental.issue(&grant)
         }else{Err(Error::forbidden())})
     }).await.map_err(|_|Error::internal())??;
-    Ok(Json(json!({"session":token})))
+    Ok(([(header::CACHE_CONTROL,"no-store")],Json(json!({"session":token}))))
 }
 pub async fn lock(State(app):State<Shared>,headers:HeaderMap)->Result<Json<Value>>{
     login::check_origin(&headers)?;
     let grant=api::auth(&app,&headers).await?;
     app.parental.revoke_scope(&grant);
+    crate::sessions::close_revoked(&app).await;
     Ok(Json(json!({"unlocked":false})))
 }
 #[derive(Deserialize)]
@@ -141,5 +143,6 @@ pub async fn set_override(State(app):State<Shared>,headers:HeaderMap,Json(input)
         Ok(changed)
     }).await.map_err(|_|Error::internal())?;
     if !changed{return Err(Error::missing());}
+    crate::sessions::close_revoked(&app).await;
     Ok(Json(json!({"updated":true})))
 }
