@@ -19,6 +19,7 @@ test.beforeEach(async ({ page }) => {
     let passwordConfigured = false;
     let parentalPin = '', adultUnlocked = false;
     let ytWatched = false, ytConnected = false, ytFail = false, ytQueued = false;
+    let ytChannelHidden = false, ytChannelFavorite = false;
     const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', channel_id: 'UC1234567890123456789012', published: '2026-01-01', watched: ytWatched });
     let watchedEpisode = false;
     let watchNextHidden = false;
@@ -99,12 +100,21 @@ test.beforeEach(async ({ page }) => {
       }
       else if (path === 'youtube/status') data = { configured: true, connected: ytConnected, can_manage: true, pending: false };
       else if (path === 'youtube/connect') data = { url: 'https://www.google.com/device', user_code: 'ABCD-EFGH', expires_seconds: 300 };
-      else if (path === 'youtube/subscriptions') data = { items: [{ id: 'UC1234567890123456789012', title: 'Test YouTube channel' }] };
+      else if (path === 'youtube/subscriptions') data = { items: [{ id: 'UC1234567890123456789012', title: 'Test YouTube channel', favorite:ytChannelFavorite, watch_next_hidden:ytChannelHidden }] };
+      else if (path === 'youtube/watch-next') {
+        if (request.body.action === 'latest') ytWatched = true;
+        else ytChannelHidden = request.body.action === 'hide';
+        data = {updated:true};
+      }
+      else if (path === 'youtube/favorite') {
+        if(request.body.id === 'UC1234567890123456789012') ytChannelFavorite = request.body.value;
+        data = {updated:true};
+      }
       else if (path === 'youtube/videos') data = { items: !ytWatched || url.searchParams.has('channel') ? [ytVideo()] : [] };
       else if (path === 'youtube/watched') { ytWatched = request.body.value; if (ytWatched) ytQueued = false; data = { updated: true }; }
       else if (path === 'youtube/queue') {
         if (request.method === 'PUT') { ytQueued = request.body.add; data = { updated: true }; }
-        else data = { items: ytConnected && !ytWatched ? [{ ...ytVideo(), automatic_next: true }] : [] };
+        else data = { items: ytConnected && !ytWatched && !ytChannelHidden ? [{ ...ytVideo(), automatic_next: true }] : [] };
       }
       else if (path === 'history') {
         const view = url.searchParams.get('view');
@@ -835,4 +845,37 @@ test('global PIN settings are separate from profile unlock and use aligned crede
   await expect(guest.getByRole('button',{name:'Lock adult channels',exact:true})).toBeVisible();
   await expect(original.getByRole('button',{name:'Unlock adult channels',exact:true})).toBeVisible();
   await expect.poll(()=>page.evaluate(()=> (window as any).a3Test.requests.some((r:any)=>r.profileId===2&&r.path==='/api/v1/parental/unlock'&&r.method==='POST'))).toBe(true);
+});
+
+
+test('YouTube uses category-style subscriptions and a compact channel action menu', async ({page}) => {
+  await page.goto('/');
+  await page.evaluate(() => (window as any).a3Test.connectYouTube());
+  await page.getByRole('link',{name:'YouTube',exact:true}).click();
+  const subs=page.getByRole('complementary',{name:'Subscriptions',exact:true});
+  await expect(subs).toHaveClass(/categories/);
+  const all=subs.getByRole('button',{name:'All subscriptions',exact:true});
+  await expect(all).toHaveAttribute('aria-pressed','true');
+  const channel=subs.getByRole('button',{name:'Test YouTube channel',exact:true});
+  await channel.click();
+  await expect(channel).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByRole('searchbox',{name:'Search YouTube',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Remove from Watch Next',exact:true})).toHaveCount(0);
+  const actions=page.getByRole('button',{name:'Channel actions',exact:true});
+  await actions.click();
+  const menu=page.getByRole('dialog',{name:'Test YouTube channel',exact:true});
+  await expect(menu).toHaveClass('media-action-dialog');
+  await menu.getByRole('button',{name:'Remove from Watch Next',exact:true}).click();
+  await expect(menu).toHaveCount(0);
+  await expect(page.getByText('Hidden from Watch Next',{exact:true})).toBeVisible();
+  await actions.click();
+  await menu.getByRole('button',{name:'Restore to Watch Next',exact:true}).click();
+  await expect(page.getByText('Hidden from Watch Next',{exact:true})).toHaveCount(0);
+  await actions.click();
+  await menu.getByRole('button',{name:'Add to favorites',exact:true}).click();
+  await expect(subs.getByRole('button',{name:'Remove Test YouTube channel from favorites',exact:true})).toHaveAttribute('aria-pressed','true');
+  await actions.click();
+  await menu.getByRole('button',{name:'Mark latest as watched',exact:true}).click();
+  await expect(menu).toHaveCount(0);
+  await expect.poll(()=>page.evaluate(()=> (window as any).a3Test.requests.filter((r:any)=>r.path==='/api/v1/youtube/watch-next').map((r:any)=>r.body.action))).toEqual(['hide','restore','latest']);
 });
