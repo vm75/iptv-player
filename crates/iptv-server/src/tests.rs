@@ -57,9 +57,14 @@ async fn request(router: &Router, method: &str, path: &str, token: Option<&str>,
 }
 
 async fn profile_request(router: &Router, method: &str, path: &str, token: Option<&str>, profile: Option<i64>, payload: Option<Value>) -> (StatusCode, Value) {
+    adult_request(router,method,path,token,profile,None,payload).await
+}
+
+async fn adult_request(router:&Router,method:&str,path:&str,token:Option<&str>,profile:Option<i64>,adult:Option<&str>,payload:Option<Value>)->(StatusCode,Value){
     let mut req = Request::builder().method(method).uri(path);
     if let Some(token) = token { req = req.header("authorization", format!("Bearer {token}")); }
     if let Some(profile) = profile { req = req.header("x-profile-id", profile.to_string()); }
+    if let Some(adult)=adult{req=req.header("x-adult-session",adult);}
     let body = if let Some(payload) = payload {
         req = req.header("content-type", "application/json");
         Body::from(payload.to_string())
@@ -67,7 +72,7 @@ async fn profile_request(router: &Router, method: &str, path: &str, token: Optio
     let response = router.clone().oneshot(req.body(body).unwrap()).await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
 #[tokio::test]
@@ -540,4 +545,42 @@ async fn token_sets_persistent_password_and_reset_revokes_only_its_client() {
     assert_eq!(request(&router,"PUT",path,Some(&rotated),Some(json!({"password":new}))).await.0,StatusCode::OK);
     assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":new}))).await.0,StatusCode::OK);
     app.stop().await;
+}
+
+
+#[tokio::test]
+async fn parental_pin_is_global_but_unlock_is_profile_and_client_scoped(){
+    let fixture=Fixture::new();
+    let app=App::new_for_test(fixture.config("http://127.0.0.1:9"),None).unwrap();
+    let key=app.portals["one"].key.clone();
+    app.store.run(move|db|{
+        db.category(&key,"live","adult","Adult 18+")?;
+        db.category(&key,"live","news","News")?;
+        db.merge_category(&key,"live","adult",&[Item{id:"restricted".into(),kind:"live".into(),parent:None,title:"Restricted channel".into(),raw:"{}".into(),added:None}],true)?;
+        db.merge_category(&key,"live","news",&[Item{id:"normal".into(),kind:"live".into(),parent:None,title:"News channel".into(),raw:"{}".into(),added:None}],true)
+    }).await.unwrap();
+    let router=api::router(app.clone());
+    let parental="/api/v1/parental";
+    let unlock="/api/v1/parental/unlock";
+    let catalog="/api/v1/catalog?kind=live";
+    assert_eq!(request(&router,"GET",catalog,Some(A),None).await.1["items"].as_array().unwrap().len(),1);
+    assert_eq!(request(&router,"GET","/api/v1/details?kind=live&id=restricted",Some(A),None).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(request(&router,"POST","/api/v1/playback",Some(A),Some(json!({"kind":"live","id":"restricted"}))).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(request(&router,"PUT",parental,Some(A),Some(json!({"pin":"1234","reset":true}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET",parental,Some(C),None).await.1["configured"],true);
+    assert_eq!(request(&router,"POST",unlock,Some(A),Some(json!({"pin":"9999"}))).await.0,StatusCode::FORBIDDEN);
+    let (status,body)=request(&router,"POST",unlock,Some(A),Some(json!({"pin":"1234"}))).await;
+    assert_eq!(status,StatusCode::OK);
+    let session=body["session"].as_str().unwrap();
+    let rows=adult_request(&router,"GET",catalog,Some(A),None,Some(session),None).await.1;
+    assert_eq!(rows["items"].as_array().unwrap().len(),2);
+    assert_eq!(adult_request(&router,"GET",catalog,Some(B),None,Some(session),None).await.1["items"].as_array().unwrap().len(),1);
+    let (_,child)=request(&router,"POST","/api/v1/profiles",Some(A),Some(json!({"name":"Guest"}))).await;
+    assert_eq!(adult_request(&router,"GET",catalog,Some(A),child["id"].as_i64(),Some(session),None).await.1["items"].as_array().unwrap().len(),1);
+    assert_eq!(adult_request(&router,"DELETE",unlock,Some(A),None,Some(session),None).await.0,StatusCode::OK);
+    assert_eq!(adult_request(&router,"GET",catalog,Some(A),None,Some(session),None).await.1["items"].as_array().unwrap().len(),1);
+    let (_,body)=request(&router,"POST",unlock,Some(A),Some(json!({"pin":"1234"}))).await;
+    assert_eq!(request(&router,"PUT",parental,Some(B),Some(json!({"pin":"4321","reset":true}))).await.0,StatusCode::OK);
+    assert_eq!(adult_request(&router,"GET",catalog,Some(A),None,body["session"].as_str(),None).await.1["items"].as_array().unwrap().len(),1);
+    drop(router);
 }
