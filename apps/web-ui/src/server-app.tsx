@@ -173,6 +173,18 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
   const stack = useRef<{ route: Route; entry: number; focus: ReturnType<typeof captureFocus> }[]>([]);
   const restore = useRef<ReturnType<typeof captureFocus> | undefined>(undefined);
   const enteringSection = useRef(false);
+  const parentalChanged = useCallback((unlocked: boolean) => {
+    api.invalidate();
+    stack.current = [];
+    restore.current = undefined;
+    setRevision(value => value + 1);
+    if (!unlocked) { setRoute({page:'Home'}); setEntry(++nextEntry); }
+  }, [api]);
+  useEffect(() => {
+    const lock = () => { if (api.isAdultUnlocked()) { void api.lockAdult().catch(() => {}); api.clearAdultSession(); } };
+    window.addEventListener('pagehide', lock);
+    return () => { window.removeEventListener('pagehide', lock); lock(); };
+  }, [api]);
   const [profileOpen, setProfileOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [pendingProfile, setPendingProfile] = useState<number>();
@@ -204,9 +216,9 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
   useEffect(() => {
     if (pendingProfile === undefined || route.page !== 'Home') return;
     let active = true;
-    void playback.drain().then(() => { if (active) chooseProfile(pendingProfile); });
+    void playback.drain().then(async () => { if (api.isAdultUnlocked()) await api.lockAdult().catch(() => {}); if (active) chooseProfile(pendingProfile); });
     return () => { active = false; };
-  }, [pendingProfile, route.page, playback]);
+  }, [pendingProfile, route.page, playback, api, chooseProfile]);
   const identityFailed = useRef(false);
   identityFailed.current = !!info.error;
   useEffect(() => { void api.syncCatalog().catch(() => {}); }, [api]);
@@ -225,6 +237,11 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
         disconnected = false;
       }
       setOnline(true);
+      if (event.topic === 'parental') {
+        if (api.isAdultUnlocked()) { api.clearAdultSession(); parentalChanged(false); }
+        else setRevision(value => value + 1);
+      }
+      if (event.topic === 'parental_rules' && !api.isAdultUnlocked()) parentalChanged(false);
       if (event.topic === 'profiles') setIdentityRevision(value => value + 1);
       if (timer !== undefined) window.clearTimeout(timer);
       api.invalidate(event.topic);
@@ -237,7 +254,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
       if (timer !== undefined) window.clearTimeout(timer);
       void bridge.disconnectEvents().catch(() => {});
     };
-  }, [api, bridge, grant.id, profileId, retry]);
+  }, [api, bridge, grant.id, profileId, retry, parentalChanged]);
   const go = useCallback((next: Route, fromSidebar = false) => {
     stack.current.push({ route, entry, focus: captureFocus() });
     setEntry(++nextEntry);
@@ -313,7 +330,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     case 'Downloads': content = <ServerDownloads {...action} />; break;
     case 'Settings': content = info.value && <ServerSettings api={api} bridge={bridge} grant={grant} portal={info.value.portal.label} profile={info.value.profile} profiles={info.value.profiles} portalId={info.value.portal.id}
       choose={chooseGrant} browser={browserPlayback} allowHttpMedia={!!grant.allowHttpMedia} setMediaPolicy={setMediaPolicy}
-      switchProfile={switchProfile} refreshProfiles={refreshProfiles} initialTab={route.settingsTab} />; break;
+      switchProfile={switchProfile} refreshProfiles={refreshProfiles} initialTab={route.settingsTab} parentalChanged={parentalChanged} revision={revision} />; break;
     default: content = <><Heading title={route.page} /><Empty>Not available in A3.</Empty></>;
   }
   if (route.page === 'Player' && info.value) return <ViewEntry.Provider value={entry}>{content}</ViewEntry.Provider>;
@@ -396,6 +413,7 @@ function HomeShelf({ api, grantId, revision, retry, open, play, favorite, notice
     setError('');
     try {
       if (row.item.kind === 'movie') await api.markMovie(row.item.id, true);
+      else if (view === 'next' && row.catalog_id) await api.changeWatchNext(row.catalog_id,'latest');
       else if (row.episode && row.catalog_id) await api.markEpisode(row.catalog_id, row.episode[1], row.episode[2], true);
       close();
       retry();
@@ -555,6 +573,7 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
       {live && <section className="live-preview">{channel ? <><ServerVideo key={channel.id} playback={playback} selection={{ kind: 'live', id: channel.id }} title={channel.title}
         live={{ full, exitFullscreen, guide: <GuideView api={api} id={channel.id} revision={revision} retry={retry} /> }} />{!full && <div className="actions">
 
+        <AdultRule key={channel.id} api={api} target="channel" id={channel.id} retry={retry}/>
         {channel.catchup && <ArchivePicker key={'archive:' + channel.id} api={api} item={channel} play={play} />}
         {capabilities.value?.transfers === true && <TransferButton api={api} selection={{kind:'live',id:channel.id}}
           label="Record channel" notice={notice} after={openDownloads} />}
@@ -588,8 +607,8 @@ function CategoryEditor({ api, kind, categories, close, retry, onHidden }: {
     {error && <p role="alert">{error}</p>}
     <div className="checkbox-list">{categories.value?.map(row => {
       const hidden = Object.hasOwn(updated, row.id) ? updated[row.id] : row.hidden;
-      return <label key={row.id}><input type="checkbox" checked={!hidden} onChange={() => void change(row.id, !hidden)} />
-        {row.name}<small className={hidden ? 'muted' : 'good'}>{saving === row.id ? 'Saving…' : hidden ? 'Excluded' : 'Visible'}</small></label>;
+      return <div key={row.id}><label><input type="checkbox" checked={!hidden} onChange={() => void change(row.id, !hidden)} />
+        {row.name}<small className={hidden ? 'muted' : 'good'}>{saving === row.id ? 'Saving…' : hidden ? 'Excluded' : 'Visible'}</small></label>{kind==='live'&&<AdultRule api={api} target="category" id={row.id} retry={retry}/>}</div>;
     })}</div>
     <footer><Button primary onClick={close}>Done</Button></footer>
   </Dialog>;
@@ -907,9 +926,72 @@ function ClientPasswordSettings({ api }: { api: ServerApi }) {
   </div>;
 }
 
-function ServerSettings({ api, bridge, grant, portal, portalId, profile, profiles, choose, allowHttpMedia, setMediaPolicy, switchProfile, refreshProfiles, initialTab, browser }: {
+function ParentalSettings({api,changed,revision}: {api:ServerApi; changed:(unlocked:boolean)=>void; revision:number}) {
+  const [localRevision,setLocalRevision]=useState(0);
+  const status=useLoad('parental',revision+localRevision,()=>api.parentalStatus());
+  const [mode,setMode]=useState<'setup'|'change'|'reset'|'unlock'>();
+  const [pin,setPin]=useState('');
+  const [confirm,setConfirm]=useState('');
+  const [credential,setCredential]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  function close(){setMode(undefined);setPin('');setConfirm('');setCredential('');setError('');}
+  useBackLayer(!!mode,close);
+  async function submit(){
+    if(!mode||busy||!/^\d{4}$/.test(pin)||(mode!=='unlock'&&pin!==confirm))return;
+    setBusy(true);setError('');
+    try {
+      if(mode==='unlock')await api.unlockAdult(pin);
+      else await api.setParentalPin(pin,mode==='change'?credential:undefined,mode==='setup'?credential:undefined,mode==='reset');
+      close();setLocalRevision(n=>n+1);changed(mode==='unlock');
+    }catch(e){setError(errorText(e));}finally{setBusy(false);}
+  }
+  async function lock(){
+    setBusy(true);setError('');
+    try{await api.lockAdult();}catch(e){setError(errorText(e));}
+    finally{setBusy(false);setLocalRevision(n=>n+1);changed(false);}
+  }
+  return <section className="panel"><h3>Parental controls</h3>
+    <p className="muted">Adult live channels are locked by default. Unlock applies only to this profile for this app session.</p>
+    <Status result={status} retry={()=>setLocalRevision(n=>n+1)}/>
+    {status.value && <><p role="status">{status.value.unlocked?'Adult channels unlocked':status.value.configured?'Adult channels locked':'Adult channels locked · PIN not configured'}</p>
+      <div className="actions">
+        {!status.value.configured?<Button disabled={busy} onClick={()=>setMode('setup')}>Set PIN</Button>:<>
+          {status.value.unlocked?<Button disabled={busy} onClick={()=>void lock()}>Lock adult channels</Button>:<Button disabled={busy} onClick={()=>setMode('unlock')}>Unlock adult channels</Button>}
+          <Button disabled={busy} onClick={()=>setMode('change')}>Change PIN</Button></>}
+        {status.value.can_reset&&<Button disabled={busy} onClick={()=>setMode('reset')}>{status.value.configured?'Reset PIN using token':'Set PIN using token'}</Button>}
+      </div></>}
+    {error&&!mode&&<p role="alert">{error}</p>}
+    {mode&&<Dialog title={mode==='unlock'?'Unlock adult channels':mode==='change'?'Change parental PIN':mode==='reset'?'Reset parental PIN':'Set parental PIN'} close={close}>
+      {mode==='setup'&&<label>Server password<input type="password" autoComplete="current-password" value={credential} onChange={e=>setCredential(e.target.value)}/></label>}
+      {mode==='change'&&<label>Current PIN<input type="password" inputMode="numeric" maxLength={4} value={credential} onChange={e=>setCredential(e.target.value.replace(/\D/g,''))}/></label>}
+      {mode==='reset'&&<p>Reset using this connection's original provisioned token. All existing unlocks will be revoked.</p>}
+      <label>{mode==='unlock'?'PIN':'New PIN'}<input type="password" inputMode="numeric" maxLength={4} value={pin} onChange={e=>setPin(e.target.value.replace(/\D/g,''))}/></label>
+      {mode!=='unlock'&&<label>Confirm PIN<input type="password" inputMode="numeric" maxLength={4} value={confirm} onChange={e=>setConfirm(e.target.value.replace(/\D/g,''))}/></label>}
+      {error&&<p role="alert">{error}</p>}
+      <footer><Button onClick={close}>Cancel</Button><Button primary disabled={busy||!/^\d{4}$/.test(pin)||(mode!=='unlock'&&pin!==confirm)||((mode==='setup'||mode==='change')&&!credential)} onClick={()=>void submit()}>{busy?'Saving…':mode==='unlock'?'Unlock':'Save PIN'}</Button></footer>
+    </Dialog>}
+  </section>;
+}
+
+function AdultRule({api,target,id,retry}: {api:ServerApi;target:'category'|'channel';id:string;retry:()=>void}) {
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState('');
+  if(!api.isAdultUnlocked())return null;
+  async function change(value:string){
+    setBusy(true);setMessage('');
+    try{await api.adultOverride(target,id,value==='auto'?null:value==='protect');setMessage('Saved');retry();}
+    catch(e){setMessage(errorText(e));}finally{setBusy(false);}
+  }
+  return <div><select aria-label={target+' parental protection'} value="" disabled={busy} onChange={e=>void change(e.target.value)}>
+    <option value="" disabled>Parental protection…</option><option value="protect">Always protect</option><option value="allow">Always allow</option><option value="auto">Automatic detection</option>
+  </select>{message&&<small role="status">{message}</small>}</div>;
+}
+
+function ServerSettings({ api, bridge, grant, portal, portalId, profile, profiles, choose, allowHttpMedia, setMediaPolicy, switchProfile, refreshProfiles, initialTab, browser, parentalChanged, revision }: {
   api: ServerApi; bridge: ServerBridge; grant: SavedGrant; portal: string; portalId: string; profile: ServerProfile; profiles: ServerProfile[]; choose: () => void;
   switchProfile: (id: number) => void; refreshProfiles: () => void; initialTab?: string;
+  parentalChanged: (unlocked: boolean) => void; revision: number;
   allowHttpMedia: boolean; browser: boolean; setMediaPolicy: (allow: boolean) => Promise<void>;
 }) {
   const [tab, setTab] = useViewState('server-settings-tab', initialTab ?? 'Portal Management');
@@ -923,7 +1005,7 @@ function ServerSettings({ api, bridge, grant, portal, portalId, profile, profile
           if (busy) return;
           setBusy(true);
           void setMediaPolicy(!allowHttpMedia).then(() => setStatus('Media setting saved'), e => setStatus(errorText(e))).finally(() => setBusy(false));
-        }} /> Allow unencrypted provider media and artwork</label></p>}</>}<p role="status">{status}</p><ClientPasswordSettings api={api} /></> : tab === 'YouTube' ? <YouTubeSettings api={api} bridge={bridge} grant={grant} /> : <Empty>Not available in A3.</Empty>}</section>
+        }} /> Allow unencrypted provider media and artwork</label></p>}</>}<p role="status">{status}</p><ClientPasswordSettings api={api} /><ParentalSettings api={api} changed={parentalChanged} revision={revision} /></> : tab === 'YouTube' ? <YouTubeSettings api={api} bridge={bridge} grant={grant} /> : <Empty>Not available in A3.</Empty>}</section>
   </div></>;
 }
 
