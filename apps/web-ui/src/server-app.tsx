@@ -7,7 +7,7 @@ import { ServerPlayback } from './server-playback';
 import { captureFocus, focusSection, restoreFocus, useBackLayer, useDirectionalFocus, usePlaybackFocus, useViewState, ViewEntry } from './navigation';
 import { isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
-import { ActionDialog, Artwork, ArtworkLoader, Button, Card, Dialog, Empty, Favorite, Filter, Heading, IconButton, Meter, Row, Shelf, Tabs, Thumbnail } from './ui';
+import { ActionDialog, Artwork, ArtworkLoader, Button, Card, Dialog, Empty, Favorite, Filter, Heading, IconButton, Meter, Row, RowArtwork, Shelf, Tabs, Thumbnail } from './ui';
 import { clock, type Media } from './catalog';
 import { ServerYouTube, YouTubeSettings, VideoDetails, usePage } from './server-youtube';
 
@@ -666,7 +666,7 @@ function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback,
             <Favorite title={item.title} active={item.favorite} action={() => favorite(item)} />
           </div>;
         }) : list ? items.map(item => <Row key={itemKey(item.kind, item.id)} title={item.title} detail={media(item, grantId).meta}
-          leading={item.artwork ? <Thumbnail src={artwork(grantId, item)} /> : undefined}
+          leading={<RowArtwork src={artwork(grantId, item)} kind={item.kind} />}
           open={() => open(item)} trailing={<Favorite title={item.title} active={item.favorite} action={() => favorite(item)} />} />)
           : <div className="poster-grid">{items.map(item => <ItemCard key={itemKey(item.kind, item.id)} item={item} grantId={grantId} open={() => open(item)} favorite={() => favorite(item)} />)}</div>}
         {more && <Button onClick={() => setLimit(value => value + 100)}>Load more</Button>}
@@ -962,7 +962,7 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
         const image = artwork(grantId, item, { catalogId: catalog_id });
         const fallback = logoArtwork(item);
         return <Row key={itemKey(item.kind, item.id)} title={item.title} detail={media(item, grantId).meta || names[item.kind]}
-          leading={image || fallback ? <Thumbnail src={image} fallback={fallback} /> : undefined}
+          leading={<RowArtwork src={image} fallback={fallback} kind={item.kind} />}
           open={() => {
             if (item.kind === 'episode' && episode && catalog_id) play(item, { kind: 'series', id: catalog_id, season: episode[1], episode: episode[2] }, item.title);
             else open(item);
@@ -979,7 +979,7 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
           {page==='Watch History'&&<p className="muted">Videos marked watched in Media Player. External YouTube history is not imported.</p>}
           <div className="rows">{youtube.items.map(row=><Row key={'youtube:'+row.id} title={row.title}
             detail={row.kind==='channel'?'YouTube · Subscription':row.channel+' · YouTube'+(row.watched?' · Watched':'')+(page==='Watch History'&&row.watched_at?' · '+new Date(row.watched_at*1000).toLocaleDateString():'')}
-            leading={imageFor(row)?<Thumbnail src={imageFor(row)}/>:undefined}
+            leading={<RowArtwork src={imageFor(row)} kind={row.kind} />}
             open={()=>row.kind==='channel'?openChannel(row):setSelected(row)}
             trailing={<Favorite title={row.title} active={!!row.favorite} action={()=>void toggleYouTube(row)}/>}/>)}</div>
           {!youtube.items.length&&!youtube.loading&&!youtube.error&&<Empty>No YouTube {page==='Favorites'?'favorites':page==='Watch History'?'watch history':'matches'} found</Empty>}
