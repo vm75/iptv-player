@@ -156,7 +156,9 @@ function ProfileConnection(props: ConnectionProps) {
     const id = Number(localStorage.getItem(storageKey));
     return Number.isSafeInteger(id) && id > 0 ? id : undefined;
   });
-  const chooseProfile = (id?: number) => {
+  const [unlockOnEntry, setUnlockOnEntry] = useState(false);
+  const chooseProfile = (id?: number, unlock = false) => {
+    setUnlockOnEntry(unlock);
     if (id === undefined) localStorage.removeItem(storageKey);
     else localStorage.setItem(storageKey, String(id));
     setProfileId(id);
@@ -165,17 +167,19 @@ function ProfileConnection(props: ConnectionProps) {
   const loadArtwork = useMemo(() => props.bridge.transport(props.grant.id, profileId).artwork,
     [props.bridge, props.grant.id, profileId]);
   return <ArtworkLoader.Provider value={loadArtwork}>
-    <Connected key={profileId ?? 'default'} {...props} profileId={profileId} chooseProfile={chooseProfile} />
+    <Connected key={profileId ?? 'default'} {...props} profileId={profileId} chooseProfile={chooseProfile} unlockOnEntry={unlockOnEntry} />
   </ArtworkLoader.Provider>;
 }
 
-function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, chooseProfile }: ConnectionProps & {
-  profileId?: number; chooseProfile: (id?: number) => void;
+function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, chooseProfile, unlockOnEntry }: ConnectionProps & {
+  profileId?: number; chooseProfile: (id?: number, unlock?: boolean) => void; unlockOnEntry: boolean;
 }) {
   const api = useMemo(() => new ServerApi(bridge.transport(grant.id, profileId)), [bridge, grant.id, profileId]);
   const browserPlayback = bridge.platform === 'browser';
   const playback = useMemo(() => new ServerPlayback(api, grant.allowHttpMedia, browserPlayback), [api, grant.allowHttpMedia, browserPlayback]);
-  const [route, setRoute] = useState<Route>({ page: 'Home' });
+  const [route, setRoute] = useState<Route>(() => unlockOnEntry ? {page:'Settings',settingsTab:'Profile Management'} : {page:'Home'});
+  const [unlockRequested, setUnlockRequested] = useState(unlockOnEntry);
+  const consumeUnlock = useCallback(() => setUnlockRequested(false), []);
   const [entry, setEntry] = useState(() => ++nextEntry);
   const [revision, setRevision] = useState(0);
   const [identityRevision, setIdentityRevision] = useState(0);
@@ -192,7 +196,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
   }, [browserPlayback]);
   useLayoutEffect(() => {
     if (!browserPlayback) return;
-    resetBrowserHistory({ page: 'Home' }, entry);
+    resetBrowserHistory(route, entry);
     // The Connected component is remounted when its grant/profile changes.
     return () => { browserTrail.current = null; };
     // Initialize once per mounted profile, not on every route change.
@@ -226,7 +230,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
   }, [api, parentalChanged]);
   const [profileOpen, setProfileOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [pendingProfile, setPendingProfile] = useState<number>();
+  const [pendingProfile, setPendingProfile] = useState<{id:number; unlock:boolean}>();
   const profileButton = useRef<HTMLButtonElement>(null);
   const profileMenu = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -245,17 +249,17 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     return { portal: portals[0], profile, profiles };
   });
   const refreshProfiles = () => setIdentityRevision(value => value + 1);
-  function switchProfile(id: number) {
+  function switchProfile(id: number, unlock = false) {
     if (pendingProfile !== undefined || id === info.value?.profile.id) return;
     setProfileOpen(false);
-    setPendingProfile(id);
+    setPendingProfile({id,unlock});
     setRoute({ page: 'Home' }); // Unmount an active live preview before changing scope.
     setEntry(++nextEntry);
   }
   useEffect(() => {
     if (pendingProfile === undefined || route.page !== 'Home') return;
     let active = true;
-    void playback.drain().then(async () => { if (api.isAdultUnlocked()) await api.lockAdult().catch(() => {}); if (active) chooseProfile(pendingProfile); });
+    void playback.drain().then(async () => { if (api.isAdultUnlocked()) await api.lockAdult().catch(() => {}); if (active) chooseProfile(pendingProfile.id,pendingProfile.unlock); });
     return () => { active = false; };
   }, [pendingProfile, route.page, playback, api]);
   const identityFailed = useRef(false);
@@ -420,7 +424,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     case 'Downloads': content = <ServerDownloads {...action} />; break;
     case 'Settings': content = info.value && <ServerSettings api={api} bridge={bridge} grant={grant} portal={info.value.portal.label} profile={info.value.profile} profiles={info.value.profiles} portalId={info.value.portal.id}
       choose={chooseGrant} browser={browserPlayback} allowHttpMedia={!!grant.allowHttpMedia} setMediaPolicy={setMediaPolicy}
-      switchProfile={switchProfile} refreshProfiles={refreshProfiles} initialTab={route.settingsTab} parentalChanged={parentalChanged} revision={revision} />; break;
+      switchProfile={switchProfile} refreshProfiles={refreshProfiles} initialTab={route.settingsTab} parentalChanged={parentalChanged} revision={revision} unlockRequested={unlockRequested} consumeUnlock={consumeUnlock} />; break;
     default: content = <><Heading title={route.page} /><Empty>Not available in A3.</Empty></>;
   }
   if (route.page === 'Player' && info.value) return <ViewEntry.Provider value={entry}>{content}</ViewEntry.Provider>;
@@ -923,11 +927,37 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
     {!rows.length && !result.loading && <Empty>{page === 'Search' && !query ? 'Enter a title to search' : 'No matches found'}</Empty>}</div>;
 }
 
-function ProfileManagement({ api, profile, profiles, switchProfile, refreshProfiles }: {
+function ProfileManagement({ api, profile, profiles, switchProfile, refreshProfiles, revision, parentalChanged, unlockRequested, consumeUnlock }: {
   api: ServerApi; profile: ServerProfile; profiles: ServerProfile[];
-  switchProfile: (id: number) => void; refreshProfiles: () => void;
+  switchProfile: (id: number, unlock?: boolean) => void; refreshProfiles: () => void;
+  revision: number; parentalChanged: (unlocked:boolean) => void; unlockRequested:boolean; consumeUnlock:()=>void;
 }) {
   const [editing, setEditing] = useState<ServerProfile | 'new'>();
+  const [adultRevision,setAdultRevision] = useState(0);
+  const adult = useLoad('profile-parental',revision+adultRevision,()=>api.parentalStatus());
+  const [unlockOpen,setUnlockOpen] = useState(false);
+  const [pin,setPin] = useState('');
+  const [adultBusy,setAdultBusy] = useState(false);
+  const [adultError,setAdultError] = useState('');
+  const closeUnlock = () => { if (!adultBusy) {setUnlockOpen(false);setPin('');setAdultError('');} };
+  useBackLayer(unlockOpen,closeUnlock);
+  useEffect(()=>{
+    if (!unlockRequested || !adult.value) return;
+    if (adult.value.configured && !adult.value.unlocked) setUnlockOpen(true);
+    consumeUnlock();
+  },[unlockRequested,adult.value,consumeUnlock]);
+  async function unlock(){
+    if(adultBusy || !/^\d{4}$/.test(pin)) return;
+    setAdultBusy(true);setAdultError('');
+    try { await api.unlockAdult(pin); setUnlockOpen(false);setPin('');setAdultRevision(n=>n+1);parentalChanged(true); }
+    catch(e){setAdultError(errorText(e));}finally{setAdultBusy(false);}
+  }
+  async function lock(){
+    if(adultBusy)return;
+    setAdultBusy(true);setAdultError('');
+    try{await api.lockAdult();}catch(e){setAdultError(errorText(e));}
+    finally{setAdultBusy(false);setAdultRevision(n=>n+1);parentalChanged(false);}
+  }
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -953,9 +983,29 @@ function ProfileManagement({ api, profile, profiles, switchProfile, refreshProfi
   }
   return <><Heading title="Profile Management" subtitle="Separate Home, watch history, favorites and adult channel access.">
     <Button primary onClick={() => edit('new')}>+ Add Profile</Button></Heading>
-    <div className="rows">{profiles.map(row => <Row key={row.id} title={row.name}
-      detail={row.id === profile.id ? 'Active' : 'Switch profile'} open={() => switchProfile(row.id)}
-      trailing={!row.default && <IconButton label={'Edit ' + row.name} onClick={() => edit(row)}><Pencil /></IconButton>} />)}</div>
+    <Status result={adult} retry={()=>setAdultRevision(n=>n+1)}/>
+    {adult.value && !adult.value.configured && <p className="muted">Set the global parental PIN in Portal Management first.</p>}
+    {adultError&&!unlockOpen&&<p role="alert">{adultError}</p>}
+    <div className="rows profile-rows">{profiles.map(row => {
+      const active = row.id === profile.id;
+      const unlocked = active && !!adult.value?.unlocked;
+      return <Row key={row.id} title={row.name}
+        detail={active ? 'Active' : 'Switch profile'} open={() => {if(!adultBusy)switchProfile(row.id);}}
+        trailing={<div className="profile-row-actions">
+          <Button disabled={adultBusy || !adult.value?.configured} onClick={()=>{
+            if(unlocked)void lock();
+            else if(active){setAdultError('');setUnlockOpen(true);}
+            else switchProfile(row.id,true);
+          }}>{unlocked?'Lock adult channels':'Unlock adult channels'}</Button>
+          {!row.default && <IconButton label={'Edit ' + row.name} disabled={adultBusy} onClick={() => edit(row)}><Pencil /></IconButton>}
+        </div>} />;
+    })}</div>
+    {unlockOpen&&<Dialog className="password-dialog pin-dialog" title="Unlock adult channels" close={closeUnlock}>
+      <p className="password-description">Enter the global PIN to unlock adult channels for {profile.name} in this session.</p>
+      <div className="password-fields"><label>PIN<input type="password" inputMode="numeric" autoComplete="off" maxLength={4} disabled={adultBusy} value={pin} onChange={e=>setPin(e.target.value.replace(/\D/g,''))}/></label>
+        {adultError&&<p className="password-error" role="alert">{adultError}</p>}</div>
+      <footer><Button disabled={adultBusy} onClick={closeUnlock}>Cancel</Button><Button primary disabled={adultBusy||!/^\d{4}$/.test(pin)} onClick={()=>void unlock()}>{adultBusy?'Unlocking…':'Unlock'}</Button></footer>
+    </Dialog>}
     {editing && <Dialog title={editing === 'new' ? 'Add profile' : 'Edit profile'} close={close} initialFocus={input}>
       <form className="editor" onSubmit={event => { event.preventDefault(); void save(); }}>
         <label>Profile name<input ref={input} value={name} maxLength={128} required onChange={event => setName(event.target.value)} /></label>
@@ -1088,9 +1138,10 @@ function AdultRule({api,target,id,retry}: {api:ServerApi;target:'category'|'chan
   </select>{message&&<small role="status">{message}</small>}</div>;
 }
 
-function ServerSettings({ api, bridge, grant, portal, portalId, profile, profiles, choose, allowHttpMedia, setMediaPolicy, switchProfile, refreshProfiles, initialTab, browser, parentalChanged, revision }: {
+function ServerSettings({ api, bridge, grant, portal, portalId, profile, profiles, choose, allowHttpMedia, setMediaPolicy, switchProfile, refreshProfiles, initialTab, browser, parentalChanged, revision, unlockRequested, consumeUnlock }: {
   api: ServerApi; bridge: ServerBridge; grant: SavedGrant; portal: string; portalId: string; profile: ServerProfile; profiles: ServerProfile[]; choose: () => void;
-  switchProfile: (id: number) => void; refreshProfiles: () => void; initialTab?: string;
+  switchProfile: (id: number, unlock?: boolean) => void; refreshProfiles: () => void; initialTab?: string;
+  unlockRequested: boolean; consumeUnlock: () => void;
   parentalChanged: (unlocked: boolean) => void; revision: number;
   allowHttpMedia: boolean; browser: boolean; setMediaPolicy: (allow: boolean) => Promise<void>;
 }) {
@@ -1100,8 +1151,7 @@ function ServerSettings({ api, bridge, grant, portal, portalId, profile, profile
   return <><Heading title="Settings" /><div className="settings-layout"><aside className="panel settings-nav">{['Portal Management', 'Profile Management', 'Local Library', 'YouTube'].map(name => <Button key={name} primary={name === tab} aria-pressed={name === tab} onClick={() => setTab(name)}>{name}</Button>)}</aside>
     <section className="panel settings-main">{tab !== 'Profile Management' && <h2>{tab}</h2>}
       {tab === 'Profile Management' ? <>
-        <ProfileManagement api={api} profile={profile} profiles={profiles} switchProfile={switchProfile} refreshProfiles={refreshProfiles} />
-        <ParentalSettings key={'profile:'+profile.id} api={api} changed={parentalChanged} revision={revision} scope="profile" profileName={profile.name} />
+        <ProfileManagement api={api} profile={profile} profiles={profiles} switchProfile={switchProfile} refreshProfiles={refreshProfiles} revision={revision} parentalChanged={parentalChanged} unlockRequested={unlockRequested} consumeUnlock={consumeUnlock} />
       </> : tab === 'Portal Management' ? <div className="portal-settings">
         <section className="portal-setting">
           <div><h3>{portal}</h3><p className="muted">Portal connections are provisioned on the server.</p></div>
