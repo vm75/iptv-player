@@ -147,7 +147,7 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'catalog') data = { items: [kind === 'movie' ? movie() : kind === 'series' ? series : channel], limit: 100 };
       else if (path === 'details') data = { details: 'Real API description' };
       else if (path === 'watch-next' && request.method === 'PUT') {
-        if (request.body.id !== 's1' || !['hide', 'restore', 'latest'].includes(request.body.action)) {
+        if (request.body.id !== 's1' || !['hide', 'restore', 'latest', 'add'].includes(request.body.action)) {
           status = 400; data = { error: { code: 'invalid' } };
         } else {
           if (request.body.action === 'latest') watchedEpisode = true;
@@ -160,7 +160,7 @@ test.beforeEach(async ({ page }) => {
           if (request.body.kind === 'episode') watchedEpisode = request.body.watched;
           else watchedMovie = request.body.watched;
           data = { updated: true };
-        } else data = kind === 'series' ? { ...series, watch_next_hidden: watchNextHidden } : movie();
+        } else data = kind === 'series' ? { ...series, watch_next_hidden: watchNextHidden, watch_next_tracked: !watchNextHidden } : movie();
       }
       else if (path === 'series') data = { complete: true, episodes: [{ season: 'season/1', id: 'episode/1', title: 'Real episode', position: 0, watched: false }] };
       else if (path === 'epg') {
@@ -489,6 +489,11 @@ test('profile management creates and switches profiles without another connectio
   await expect(page.getByRole('region', { name: 'Continue Watching' }).getByText('Authorized test movie')).toBeVisible();
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Profile Management', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit Test profile', exact: true }).click();
+  const rename = page.getByRole('dialog', { name: 'Edit profile' });
+  await rename.getByRole('textbox', { name: 'Profile name' }).fill('Renamed default');
+  await rename.getByRole('button', { name: 'Save' }).click();
+  await expect(page.locator('.profile-control').getByRole('button', { name: /Renamed default/ })).toBeVisible();
   await page.getByRole('button', { name: '+ Add Profile', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add profile' });
   await dialog.getByRole('textbox', { name: 'Profile name' }).fill('Family');
@@ -501,7 +506,7 @@ test('profile management creates and switches profiles without another connectio
   await page.reload();
   await expect(page.locator('.profile-control').getByRole('button', { name: /Family/ })).toBeVisible();
   await page.locator('.profile-control').getByRole('button', { name: /Family/ }).click();
-  await page.locator('.profile-popover').getByRole('button', { name: 'Test profile', exact: true }).click();
+  await page.locator('.profile-popover').getByRole('button', { name: 'Renamed default', exact: true }).click();
   await expect(page.getByRole('region', { name: 'Continue Watching' }).getByText('Authorized test movie')).toBeVisible();
 });
 
@@ -543,6 +548,13 @@ test('series navigation separates actions from seasons and episodes', async ({ p
   const episode = page.getByRole('button', { name: 'Real episode' });
   await expect(page.getByRole('button', { name: 'Download series', exact: true })).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Mark series watched', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Remove from Watch Next', exact: true }).click();
+  await page.getByRole('button', { name: 'Add to Watch Next', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Remove from Watch Next', exact: true })).toBeVisible();
+  const order = page.getByRole('button', { name: 'Newest first', exact: true });
+  await order.click();
+  await expect(page.getByRole('button', { name: 'Oldest first', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Oldest first', exact: true }).click();
   await play.focus();
   for (const name of ['Download series', 'Mark series watched', 'Remove from Watch Next', 'Mark latest as watched', 'Refresh episodes']) {
     await page.keyboard.press('ArrowRight');
