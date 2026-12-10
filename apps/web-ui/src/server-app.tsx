@@ -182,9 +182,11 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
   }, [api]);
   useEffect(() => {
     const lock = () => { if (api.isAdultUnlocked()) { void api.lockAdult().catch(() => {}); api.clearAdultSession(); } };
+    const restoreLocked = (event: PageTransitionEvent) => { if(event.persisted) parentalChanged(false); };
     window.addEventListener('pagehide', lock);
-    return () => { window.removeEventListener('pagehide', lock); lock(); };
-  }, [api]);
+    window.addEventListener('pageshow', restoreLocked);
+    return () => { window.removeEventListener('pagehide', lock); window.removeEventListener('pageshow', restoreLocked); lock(); };
+  }, [api, parentalChanged]);
   const [profileOpen, setProfileOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [pendingProfile, setPendingProfile] = useState<number>();
@@ -218,7 +220,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     let active = true;
     void playback.drain().then(async () => { if (api.isAdultUnlocked()) await api.lockAdult().catch(() => {}); if (active) chooseProfile(pendingProfile); });
     return () => { active = false; };
-  }, [pendingProfile, route.page, playback, api, chooseProfile]);
+  }, [pendingProfile, route.page, playback, api]);
   const identityFailed = useRef(false);
   identityFailed.current = !!info.error;
   useEffect(() => { void api.syncCatalog().catch(() => {}); }, [api]);
@@ -448,8 +450,8 @@ function HomeShelf({ api, grantId, revision, retry, open, play, favorite, notice
     {menu && <Dialog title={menu.item.title} close={close} initialFocus={markButton}>
       {error && <p role="alert">{error}</p>}
       <footer>{menu.item.kind !== 'episode' && <Button ref={menu.item.kind === 'live' ? markButton : undefined} disabled={saving} onClick={() => { favorite(menu.item); close(); }}>{menu.item.favorite ? 'Remove from favorites' : 'Add to favorites'}</Button>}
-      {(menu.item.kind === 'episode' || (menu.item.kind === 'movie' && view === 'resume')) && <Button primary ref={markButton} disabled={saving} onClick={() => void markWatched(menu)}>Mark as watched</Button>}
-      {view === 'next' && menu.catalog_id && <><Button disabled={saving} onClick={() => void changeNext(menu,'latest')}>Mark latest as watched</Button><Button disabled={saving} onClick={() => void changeNext(menu,'hide')}>Remove from Watch Next</Button></>}</footer>
+      {(menu.item.kind === 'episode' || (menu.item.kind === 'movie' && view === 'resume')) && <Button primary ref={markButton} disabled={saving} onClick={() => void markWatched(menu)}>{view === 'next' ? 'Mark latest as watched' : 'Mark as watched'}</Button>}
+      {view === 'next' && menu.catalog_id && <><Button disabled={saving} onClick={() => void changeNext(menu,'hide')}>Remove from Watch Next</Button></>}</footer>
     </Dialog>}</>;
 }
 
