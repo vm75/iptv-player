@@ -14,6 +14,7 @@ import { Downloads, ManageCategories, ModalView, SettingsPage } from './settings
 import { toggle, useStore, type Profile } from './store';
 import { Button, IconButton } from './ui';
 import { Pair, YouTube } from './youtube';
+import logoUrl from './logo.png';
 import './styles.css';
 import './tv.css';
 
@@ -44,7 +45,7 @@ function Sidebar({ page, libraryOpen, setLibraryOpen }: { page: string; libraryO
   const active = ({ catchup: 'live', pair: 'youtube', profiles: 'settings', portals: 'settings', categories: 'settings' } as Record<string, string>)[page] ?? page;
   const visit = (path: string) => { setMobile(false); setExpanded(false); go(path); };
   return <aside className={`sidebar ${mobile ? 'mobile-open' : ''}`}>
-    <div className="sidebar-brand"><span><Play fill="currentColor" /></span><strong>Media Hub</strong>
+    <div className="sidebar-brand"><img className="brand-logo" src={logoUrl} alt="" /><strong>Media Hub</strong>
       <IconButton label={mobile ? 'Close navigation' : 'Open navigation'} className="mobile-menu" aria-expanded={mobile} onClick={() => setMobile(!mobile)}>{mobile ? <X /> : <Menu />}</IconButton>
     </div>
     <div className="sidebar-body"><div className="profile-control">

@@ -81,6 +81,7 @@ export function useDirectionalFocus() {
 
       if (!dialog) {
         const main = document.querySelector('main');
+        const home = main?.querySelector('.home');
         const pane = active.closest<HTMLElement>('[data-browse-pane]');
         const toolbar = active.closest('[data-browse-toolbar]');
         const top = main?.querySelector('[data-browse-toolbar]');
@@ -93,7 +94,9 @@ export function useDirectionalFocus() {
 
         function move(target?: HTMLElement | null) {
           event.preventDefault();
-          target?.focus();
+          if (!target) return;
+          target.focus({ preventScroll: true });
+          target.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'instant' });
         }
 
         function enterPane(destination?: Element | null) {
@@ -135,10 +138,69 @@ export function useDirectionalFocus() {
           }
         }
 
-        if (axis && (category || libraryTabs) && sidebar?.contains(active)) {
-          if (event.key === 'ArrowRight') return enterPane(category ?? result);
+        const profileTrigger = document.querySelector<HTMLElement>('.profile-control > button');
+        if (axis && active === profileTrigger) {
+          if (event.key === 'ArrowDown' && sidebar) return move(controls(sidebar)[0]);
+          return move();
+        }
+
+        if (axis && sidebar?.contains(active)) {
+          if (event.key === 'ArrowRight') {
+            if (home) {
+              const firstCard = [...home.querySelectorAll('.rail')].flatMap(rail => controls(rail))[0];
+              return move(firstCard);
+            }
+            if (category || result) return enterPane(category ?? result);
+            const mainControls = main ? controls(main) : [];
+            const activeTab = mainControls.find(item => item.matches('.settings-nav [aria-pressed="true"], .tabs [aria-pressed="true"]'));
+            return move(activeTab ?? mainControls[0]);
+          }
           if (event.key === 'ArrowLeft') return move();
-          return move(directionalTarget(active, controls(sidebar), axis));
+          const items = controls(sidebar);
+          const index = items.indexOf(active);
+          if (index === 0 && axis[1] < 0) return move(profileTrigger);
+          return move(items[index + axis[1]]);
+        }
+
+        if (axis && home) {
+          const rail = active.closest('.rail');
+          const shelf = active.closest('.home > .shelf');
+          if (rail && shelf) {
+            const [horizontal, vertical] = axis;
+            if (horizontal) {
+              const row = controls(rail);
+              const index = row.indexOf(active);
+              if (index === 0 && horizontal < 0) return move(sidebarEntry);
+              return move(row[index + horizontal]);
+            }
+            const shelves = [...home.querySelectorAll(':scope > .shelf')];
+            const origin = active.getBoundingClientRect();
+            const center = origin.left + origin.width / 2;
+            event.preventDefault();
+            for (let index = shelves.indexOf(shelf) + vertical; index >= 0 && index < shelves.length; index += vertical) {
+              const targetRail = shelves[index].querySelector('.rail');
+              if (!targetRail) continue;
+              const items = controls(targetRail);
+              if (!items.length) continue;
+              const viewport = targetRail.getBoundingClientRect();
+              let nearest: HTMLElement | undefined;
+              let distance = Infinity;
+              for (const candidate of items) {
+                const rect = candidate.getBoundingClientRect();
+                if (rect.right <= viewport.left || rect.left >= viewport.right) continue;
+                const delta = Math.abs(rect.left + rect.width / 2 - center);
+                if (delta < distance) {
+                  nearest = candidate;
+                  distance = delta;
+                }
+              }
+              const chosen = nearest ?? items[0];
+              chosen.focus({ preventScroll: true });
+              chosen.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'instant' });
+              return;
+            }
+            return;
+          }
         }
 
         if (axis && pane && !main?.querySelector('.fixture-fullscreen')) {

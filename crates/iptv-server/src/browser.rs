@@ -30,6 +30,7 @@ async fn asset(State(directory): State<PathBuf>, Path(file): Path<String>) -> Re
         Some("js") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("ttf") => "font/ttf",
+        Some("png") => "image/png",
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     serve(directory.join("assets").join(file), media_type, "public, max-age=31536000, immutable").await
@@ -45,5 +46,35 @@ async fn serve(path: PathBuf, media_type: &'static str, cache: &'static str) -> 
             (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' https: blob: data:; media-src 'self' https: blob:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"),
         ], bytes).into_response(),
         Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::routes;
+    use axum::{body::{Body, to_bytes}, http::{header, Request, StatusCode}};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn serves_png_assets_with_image_png_content_type() {
+        let dir = std::env::temp_dir().join(format!("iptv-browser-test-{}", std::process::id()));
+        let assets = dir.join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(dir.join("index.html"), b"<html></html>").unwrap();
+        std::fs::write(assets.join("logo-123.png"), b"\x89PNG").unwrap();
+        let router = routes(&dir).unwrap();
+        let response = router.clone()
+            .oneshot(Request::builder().uri("/assets/logo-123.png").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers().get(header::CONTENT_TYPE).unwrap(), "image/png");
+        assert_eq!(to_bytes(response.into_body(), 64).await.unwrap().as_ref(), b"\x89PNG");
+        let missing = router
+            .oneshot(Request::builder().uri("/assets/logo-123.svg").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -10,6 +10,7 @@ import { browserPlayer } from './browser-player';
 import { ActionDialog, Artwork, ArtworkLoader, Button, Card, Dialog, Empty, Favorite, Filter, Heading, IconButton, Meter, Row, RowArtwork, Shelf, Tabs, Thumbnail } from './ui';
 import { clock, type Media } from './catalog';
 import { ServerYouTube, YouTubeSettings, VideoDetails, usePage } from './server-youtube';
+import logoUrl from './logo.png';
 
 type Page = 'Home' | 'Live TV' | 'Movies' | 'TV Series' | 'Search' | 'Favorites' | 'Watch History' | 'Settings' | 'YouTube' | 'Downloads' | 'Details' | 'Player';
 let nextEntry = 10000;
@@ -429,7 +430,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
   }
   if (route.page === 'Player' && info.value) return <ViewEntry.Provider value={entry}>{content}</ViewEntry.Provider>;
   return <div className={'shell server-shell page-' + route.page.toLowerCase().replace(/ /g, '-')}>
-    <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><div className="sidebar-brand"><span><Play fill="currentColor" /></span><strong>Media Hub</strong>
+    <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><div className="sidebar-brand"><img className="brand-logo" src={logoUrl} alt="" /><strong>Media Hub</strong>
       {bridge.platform === 'browser' && <IconButton ref={menuButton} className="mobile-menu" label={mobileOpen ? 'Close navigation' : 'Open navigation'}
         aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}>{mobileOpen ? <X /> : <Menu />}</IconButton>}
     </div>

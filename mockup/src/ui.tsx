@@ -102,8 +102,8 @@ export function Shelf({ title, children }: { title: string; children: ReactNode 
     rail.current?.scrollBy({ left: direction * rail.current.clientWidth * .7, behavior: 'smooth' });
   }
   return <section className="shelf" aria-label={title}><div className="shelf-heading"><h2>{title}</h2><div>
-    <IconButton label={`Previous ${title}`} onClick={() => scroll(-1)}><ChevronLeft /></IconButton>
-    <IconButton label={`More ${title}`} onClick={() => scroll(1)}><ChevronRight /></IconButton>
+    <IconButton tabIndex={-1} onMouseDown={event => event.preventDefault()} label={`Previous ${title}`} onClick={() => scroll(-1)}><ChevronLeft /></IconButton>
+    <IconButton tabIndex={-1} onMouseDown={event => event.preventDefault()} label={`More ${title}`} onClick={() => scroll(1)}><ChevronRight /></IconButton>
   </div></div><div className="rail" ref={rail}>{children}</div></section>;
 }
 

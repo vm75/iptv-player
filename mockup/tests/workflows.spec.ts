@@ -13,7 +13,46 @@ test('Home fits three independent shelves at reference size', async ({ page }) =
     await expect.poll(() => rail.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
     const after = await others.evaluateAll(rails => rails.map(element => element.scrollLeft));
     expect(after.filter((value, index) => before[index] === 0 && value > 0)).toHaveLength(1);
+    await expect(shelf.getByRole('button', { name: 'Previous ' + label })).toHaveAttribute('tabindex', '-1');
+    await expect(shelf.getByRole('button', { name: 'More ' + label })).toHaveAttribute('tabindex', '-1');
   }
+  const homeLink = page.getByRole('link', { name: 'Home' });
+  await homeLink.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'BBC One HD' })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(homeLink).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Sky Sports Main Event HD' })).toBeFocused();
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press('ArrowRight');
+    const fits = await page.evaluate(() => {
+      const card = document.activeElement?.getBoundingClientRect();
+      const rail = document.activeElement?.closest('.rail')?.getBoundingClientRect();
+      return !!card && !!rail && card.left >= rail.left && card.right <= rail.right;
+    });
+    expect(fits).toBe(true);
+  }
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('region', { name: 'Continue Watching' }).locator('.card-link:focus')).toHaveCount(1);
+  expect(await page.evaluate(() => {
+    const card = document.activeElement?.getBoundingClientRect();
+    const rail = document.activeElement?.closest('.rail')?.getBoundingClientRect();
+    return !!card && !!rail && card.left >= rail.left && card.right <= rail.right;
+  })).toBe(true);
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('region', { name: 'Watch Next' }).locator('.card-link:focus')).toHaveCount(1);
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('region', { name: 'Watch Next' }).locator('.card-link:focus')).toHaveCount(1);
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('region', { name: 'Continue Watching' }).locator('.card-link:focus')).toHaveCount(1);
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('region', { name: 'Recently Opened Channels' }).locator('.card-link:focus')).toHaveCount(1);
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('region', { name: 'Recently Opened Channels' }).locator('.card-link:focus')).toHaveCount(1);
+  for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('region', { name: 'Recently Opened Channels' }).locator('.card-link').last()).toBeFocused();
 });
 
 test('browse, hide categories, search, favorite and switch profile', async ({ page }) => {
@@ -189,6 +228,27 @@ test('mobile layouts and TV directional focus', async ({ page }) => {
   await expect(page.getByRole('button', { name: /Personal/ })).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('link', { name: 'Home' })).toBeFocused();
+  for (const name of ['Home', 'Settings']) {
+    const link = page.getByRole('link', { name });
+    await link.focus();
+    const clearance = await page.evaluate(() => {
+      const a = document.activeElement?.getBoundingClientRect();
+      const nav = document.querySelector('.sidebar nav')?.getBoundingClientRect();
+      return !!a && !!nav && a.top - nav.top >= 5 && nav.bottom - a.bottom >= 5 && a.left - nav.left >= 5 && nav.right - a.right >= 5;
+    });
+    expect(clearance, name).toBe(true);
+  }
+  await page.getByRole('link', { name: 'Home' }).focus();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('button', { name: /Personal/ })).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('button', { name: /Personal/ })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('link', { name: 'Home' })).toBeFocused();
+  await page.getByRole('link', { name: 'Settings' }).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('link', { name: 'Settings' })).toBeFocused();
+  await page.getByRole('link', { name: 'Home' }).focus();
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('link', { name: 'Live TV' })).toBeFocused();
   expect(await page.locator(':focus-visible').count()).toBe(1);
@@ -259,6 +319,12 @@ test('mobile layouts and TV directional focus', async ({ page }) => {
 
 test('settings consolidate management and persist local library folders', async ({ page }) => {
   await page.goto('/#settings');
+  await page.getByRole('link', { name: 'Settings' }).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('link', { name: 'Settings' })).toBeFocused();
+  await page.getByRole('link', { name: 'Home' }).focus();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('button', { name: /Personal/ })).toBeFocused();
   await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Portals', exact: true })).toHaveCount(0);
   const settings = page.locator('.settings-nav');
   await expect(settings.getByRole('button')).toHaveText(['Portal Management', 'Profile Management', 'Local Library', 'YouTube', 'Appearance']);

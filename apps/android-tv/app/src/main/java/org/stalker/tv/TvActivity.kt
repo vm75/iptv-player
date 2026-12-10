@@ -70,7 +70,7 @@ class TvActivity : ComponentActivity() {
         server = TvServer(this)
         player = TvPlayer(this, video, root, server::mediaPolicy)
         val bundled = WebViewAssetLoader.AssetsPathHandler(this)
-        val assetName = Regex("assets/[a-zA-Z0-9_.-]+\\.(js|css|ttf)")
+        val assetName = Regex("assets/[a-zA-Z0-9_.-]+\\.(js|css|ttf|png)")
         val assets = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/ui/", WebViewAssetLoader.PathHandler { path ->
                 if (path == "index.html" || assetName.matches(path)) bundled.handle("ui/$path") else null

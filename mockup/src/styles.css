@@ -76,7 +76,7 @@ select { min-height: 36px; padding: 4px 10px; font-size: 15px; }
 .shell { height: 100dvh; display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
 .sidebar { display: flex; flex-direction: column; background: var(--sidebar); padding: 18px 18px 24px; min-height: 0; }
 .sidebar-brand { display: flex; align-items: center; gap: 14px; min-height: 42px; padding: 0 14px; font-size: 23px; white-space: nowrap; }
-.sidebar-brand > span { display: grid; place-content: center; width: 36px; height: 36px; background: var(--accent); color: #fff; border-radius: 10px; }
+.sidebar-brand .brand-logo { width: 36px; height: 36px; flex: none; object-fit: contain; }
 .sidebar-brand svg { width: 19px; height: 19px; }
 .sidebar-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .profile-control { position: relative; margin-top: 16px; }
@@ -87,7 +87,7 @@ select { min-height: 36px; padding: 4px 10px; font-size: 15px; }
 .profile-control .avatar svg { width: 20px; height: 20px; }
 .profile-popover[open] { position: fixed; margin: 0; overflow: auto; display: grid; padding: 6px; gap: 4px; box-shadow: 0 8px 24px #0008; }
 .profile-popover::backdrop { background: transparent; }
-.sidebar nav { display: grid; gap: 4px; align-content: start; margin: 24px 0 0; overflow: auto; min-height: 0; scrollbar-width: thin; }
+.sidebar nav { display: grid; gap: 4px; align-content: start; margin: 18px -6px 0; padding: 6px; overflow: auto; min-height: 0; scrollbar-width: thin; }
 .sidebar nav a { display: flex; align-items: center; gap: 24px; height: 49px; padding: 0 20px; border-radius: 9px; font-size: 17px; }
 .sidebar nav a:hover { background: var(--panel); }
 .sidebar nav a[aria-current] { background: var(--selected); }
@@ -125,7 +125,7 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .shelf-heading > div { display: flex; gap: 6px; }
 .shelf-heading .button { background: var(--panel); border: 1px solid var(--line); }
 .shelf-heading svg { width: 16px; height: 16px; }
-.rail { display: flex; align-items: flex-start; gap: 16px; overflow: auto hidden; scrollbar-width: none; padding: 3px 3px 6px; margin: -3px -3px -6px; scroll-padding: 6px; }
+.rail { display: flex; align-items: flex-start; gap: 16px; overflow: auto hidden; scrollbar-width: none; padding: 6px 6px 8px; margin: -6px -6px -8px; scroll-padding: 6px; }
 .rail::-webkit-scrollbar { display: none; }
 .rail .card { width: 150px; flex: 0 0 auto; }
 .rail .landscape { width: 338px; }
@@ -475,7 +475,7 @@ dialog::backdrop { background: #080a10a8; }
   .sidebar-brand { font-size: 20px; }
   .mobile-menu { display: inline-grid; margin-left: auto; }
   .sidebar:not(.mobile-open) .sidebar-body { display: none; }
-  .sidebar nav { grid-template-columns: 1fr 1fr; margin: 10px 0; max-height: 50vh; }
+  .sidebar nav { grid-template-columns: 1fr 1fr; margin: 4px -6px; max-height: 50vh; }
   .sidebar nav a { height: 43px; }
   main { overflow: visible; padding-top: 16px; }
   h1 { font-size: 28px; }
