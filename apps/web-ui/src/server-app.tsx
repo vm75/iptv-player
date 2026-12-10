@@ -7,7 +7,7 @@ import { ServerPlayback } from './server-playback';
 import { captureFocus, focusSection, restoreFocus, useBackLayer, useDirectionalFocus, usePlaybackFocus, useViewState, ViewEntry } from './navigation';
 import { isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
-import { Artwork, ArtworkLoader, Button, Card, Dialog, Empty, Favorite, Filter, Heading, IconButton, Meter, Row, Shelf, Tabs, Thumbnail } from './ui';
+import { ActionDialog, Artwork, ArtworkLoader, Button, Card, Dialog, Empty, Favorite, Filter, Heading, IconButton, Meter, Row, Shelf, Tabs, Thumbnail } from './ui';
 import { clock, type Media } from './catalog';
 import { ServerYouTube, YouTubeSettings, VideoDetails } from './server-youtube';
 
@@ -499,7 +499,6 @@ function HomeShelf({ api, grantId, revision, retry, open, play, favorite, notice
   const [menu, setMenu] = useState<HistoryRow>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const markButton = useRef<HTMLButtonElement>(null);
   const close = () => setMenu(undefined);
   useBackLayer(!!menu, close);
   async function markWatched(row: HistoryRow) {
@@ -539,12 +538,20 @@ function HomeShelf({ api, grantId, revision, retry, open, play, favorite, notice
           else open(row.item);
         }} />)
       : !result.loading && !result.error && !extraCount && <Empty>No titles yet</Empty>}{extra}</Shelf>
-    {menu && <Dialog title={menu.item.title} close={close} initialFocus={markButton}>
-      {error && <p role="alert">{error}</p>}
-      <footer>{menu.item.kind !== 'episode' && <Button ref={menu.item.kind === 'live' ? markButton : undefined} disabled={saving} onClick={() => { favorite(menu.item); close(); }}>{menu.item.favorite ? 'Remove from favorites' : 'Add to favorites'}</Button>}
-      {(menu.item.kind === 'episode' || (menu.item.kind === 'movie' && view === 'resume')) && <Button primary ref={markButton} disabled={saving} onClick={() => void markWatched(menu)}>{view === 'next' ? 'Mark latest as watched' : 'Mark as watched'}</Button>}
-      {view === 'next' && menu.catalog_id && <><Button disabled={saving} onClick={() => void changeNext(menu,'hide')}>Remove from Watch Next</Button></>}</footer>
-    </Dialog>}</>;
+    {menu && <ActionDialog title={menu.item.title}
+      subtitle={menu.item.kind === 'live' ? 'Live TV · Recently opened' : (menu.item.kind === 'movie' ? 'Movie' : 'TV series') + ' · ' + title}
+      close={close} error={error} busy={saving} actions={[
+        ...((menu.item.kind === 'episode' || (menu.item.kind === 'movie' && view === 'resume')) ? [{
+          label: view === 'next' ? 'Mark latest as watched' : 'Mark as watched', primary: true, run: () => void markWatched(menu),
+        }] : []),
+        ...(view === 'next' && menu.catalog_id ? [{
+          label: 'Remove from Watch Next', run: () => void changeNext(menu,'hide'),
+        }] : []),
+        ...(menu.item.kind !== 'episode' ? [{
+          label: menu.item.favorite ? 'Remove from favorites' : 'Add to favorites',
+          primary: menu.item.kind === 'live', run: () => { favorite(menu.item); close(); },
+        }] : []),
+      ]} />}</>;
 }
 
 function ServerBrowse({ api, grantId, revision, retry, open, favorite, playback, kind, selected, notice, play, openDownloads }: Actions & {
