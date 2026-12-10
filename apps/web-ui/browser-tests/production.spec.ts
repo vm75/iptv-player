@@ -83,7 +83,8 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
   await page.getByRole('button', { name: 'Forward 10 seconds' }).click();
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(10);
   const released = page.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(response.url()));
-  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.goBack();
+  await expect(page).toHaveURL(/#details$/);
   expect((await released).ok()).toBe(true);
   expect((await request.get(stream.pathname)).status()).toBe(404);
 
@@ -101,6 +102,46 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
     await episode.scrollIntoViewIfNeeded();
     await expect.poll(() => episode.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
   }
+});
+
+test('browser Back and Forward restore routes and catalog state without adding entries', async ({page}) => {
+  await signIn(page, 'b'.repeat(64));
+  await expect(page.getByRole('heading', {name:'Home',exact:true})).toBeVisible();
+  await expect(page).toHaveURL(/#home$/);
+  const startLength = await page.evaluate(()=>history.length);
+  await page.getByRole('link',{name:'Movies',exact:true}).click();
+  await expect(page).toHaveURL(/#movies$/);
+  await page.getByRole('checkbox',{name:'Pin favorites'}).uncheck();
+  const movie=page.getByRole('button',{name:'Movie',exact:true});
+  await movie.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading',{name:'Movie',exact:true}).first()).toBeVisible();
+  await expect(page).toHaveURL(/#details$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/#movies$/);
+  await expect(movie).toBeVisible();
+  await expect(movie).toBeFocused();
+  await expect(page.getByRole('checkbox',{name:'Pin favorites'})).not.toBeChecked();
+  await page.goForward();
+  await expect(page.getByRole('heading',{name:'Movie',exact:true}).first()).toBeVisible();
+  await page.goBack();
+  await page.goBack();
+  await expect(page.getByRole('heading',{name:'Home',exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>history.length)).toBe(startLength+2);
+  await page.goForward();
+  await expect(page.getByRole('link',{name:'Movies',exact:true})).toHaveAttribute('aria-current','page');
+  await page.getByRole('link',{name:'Search',exact:true}).click();
+  await expect(page).toHaveURL(/#search$/);
+  // A new navigation from an older entry replaces its forward branch.
+  expect(await page.evaluate(()=>history.length)).toBe(startLength+2);
+  await page.goBack();
+  await expect(page).toHaveURL(/#movies$/);
+  await page.goForward();
+  await expect(page.getByRole('searchbox')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading',{name:'Home',exact:true})).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading',{name:'Home',exact:true})).toBeVisible();
 });
 
 test('live preview expands and returns to the focused row with the same lease', async ({ page, request }) => {
