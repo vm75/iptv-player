@@ -969,14 +969,18 @@ function ClientPasswordSettings({ api }: { api: ServerApi }) {
       {status.value.can_reset ? <Button onClick={() => { setSaved(false); setOpen(true); }}>{status.value.configured ? 'Reset password' : 'Set password'}</Button>
         : <p className="muted">To reset the password, connect using the original client token.</p>}</>}
     {saved && <p role="status">Password saved. Existing password sessions have been signed out.</p>}
-    {open && <Dialog title={status.value?.configured ? 'Reset password' : 'Set password'} close={close}>
-      <p>Use 12–256 UTF-8 bytes. Saving signs out all password sessions for this connection; the original token stays valid.</p>
-      <label>New password<input type="password" autoComplete="new-password" maxLength={256} value={password} disabled={busy} onChange={event => setPassword(event.target.value)} /></label>
-      <label>Confirm password<input type="password" autoComplete="new-password" maxLength={256} value={confirm} disabled={busy} onChange={event => setConfirm(event.target.value)} /></label>
-      {confirm && password !== confirm && <p role="alert">Passwords do not match.</p>}
-      {error && <p role="alert">{error}</p>}
+    {open && <Dialog className="password-dialog" title={status.value?.configured ? 'Reset password' : 'Set password'} close={close}>
+      <p className="password-description">Choose a new password for this connection. Your original client token stays valid.</p>
+      <div className="password-fields">
+        <label>New password<input type="password" autoComplete="new-password" maxLength={256} value={password} disabled={busy} onChange={event => setPassword(event.target.value)} /></label>
+        <small>12–256 UTF-8 bytes</small>
+        <label>Confirm password<input type="password" autoComplete="new-password" maxLength={256} value={confirm} disabled={busy} onChange={event => setConfirm(event.target.value)} /></label>
+        {confirm && password !== confirm && <p className="password-error" role="alert">Passwords do not match.</p>}
+        {error && <p className="password-error" role="alert">{error}</p>}
+      </div>
+      <p className="password-note">Saving signs out all existing password sessions for this connection.</p>
       <footer><Button disabled={busy} onClick={close}>Cancel</Button><Button primary disabled={!valid || busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save password'}</Button></footer>
-    </Dialog>}
+    </Dialog>
   </div>;
 }
 
