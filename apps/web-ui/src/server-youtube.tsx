@@ -96,7 +96,7 @@ export function YouTubeSettings({ api }: Props) {
 }
 
 export function usePage<T extends { id: string }>(key: string, enabled: boolean, load: (page?: string) => Promise<YouTubePage<T>>) {
-  const [state, setState] = useState<{ key: string; items: T[]; next?: string | null; loading: boolean; error?: string; partial?: boolean }>({ key, items: [], loading: enabled });
+  const [state, setState] = useState<{ key: string; items: T[]; next?: string | null; loading: boolean; error?: string; partial?: boolean; total?: number | null }>({ key, items: [], loading: enabled });
   const generation = useRef(0);
   const latest = useRef({ key, enabled, load, state });
   latest.current = { key, enabled, load, state };
@@ -112,7 +112,7 @@ export function usePage<T extends { id: string }>(key: string, enabled: boolean,
       setState(old => {
         const merged = new Map((more && old.key === activeKey ? old.items : []).map(item => [item.id, item]));
         for (const item of result.items) merged.set(item.id, item);
-        return { key: activeKey, items: [...merged.values()], next: result.next, loading: false, partial: result.partial || (more && old.partial) };
+        return { key: activeKey, items: [...merged.values()], next: result.next, total: result.total ?? (more ? old.total : undefined), loading: false, partial: result.partial || (more && old.partial) };
       });
     } catch (e) {
       if (generation.current === id) {
@@ -180,11 +180,11 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
         <p>{status.value.configured ? 'Connect a Google account to load subscriptions for this profile.' : 'YouTube must be configured on the server.'}</p>
         <Button primary onClick={settings}>YouTube Settings</Button></section> :
       <div className="browse-layout youtube-browse"><aside className="panel categories subscriptions youtube-subscriptions" aria-label="Subscriptions">
-        <header><h3>Subscriptions ({subs.items.length}{subs.next ? '+' : ''})</h3></header>
+        <header><h3>Subscriptions ({subs.total != null ? subs.total.toLocaleString() : subs.items.length + (subs.next ? '+' : '')})</h3></header>
         <Button primary={!channel} aria-pressed={!channel} onClick={() => selectChannel()}>All subscriptions</Button>
         {[...subs.items].sort((a,b) => Number(!!b.favorite)-Number(!!a.favorite) || a.title.localeCompare(b.title)).map(c =>
           <div key={c.id} className={'subscription-row' + (channel?.id === c.id ? ' is-current' : '')}>
-            <Button primary={channel?.id === c.id} aria-pressed={channel?.id === c.id} aria-label={c.title} onClick={() => selectChannel(c)}><span>{c.title}</span></Button>
+            <Button primary={channel?.id === c.id} aria-pressed={channel?.id === c.id} aria-label={c.title} title={c.title} onClick={() => selectChannel(c)}><span>{c.title}</span><small className="subscription-count" title={c.video_count == null ? "Video count unavailable" : "Public videos"} aria-label={c.video_count == null ? "Video count unavailable" : c.video_count.toLocaleString()+" public videos"}>{c.video_count == null ? "—" : c.video_count.toLocaleString()}</small></Button>
             <Favorite title={c.title} active={!!c.favorite} action={() => void channelAction(c,'favorite')} />
           </div>)}
         {subs.loading && <p role="status">Loading subscriptions…</p>}{subs.error && <p role="alert">{subs.error}</p>}
@@ -192,7 +192,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
         {subs.error && <Button onClick={() => void subs.fetchPage()}>Retry subscriptions</Button>}
       </aside><section className="youtube-feed">
         <div className="youtube-feed-heading">
-          <div className="youtube-feed-label"><h3>{channel?.title ?? 'All subscriptions'}</h3>
+          <div className="youtube-feed-label"><h3>{channel?.title ?? 'All subscriptions'}{currentChannel?.video_count != null && !query ? ' (' + currentChannel.video_count.toLocaleString() + ')' : ''}</h3>
             <small>{query ? 'YouTube search results' : channel ? 'Channel uploads' : 'New unwatched uploads'}</small>
             {currentChannel?.watch_next_hidden && <small className="youtube-next-status">Hidden from Watch Next</small>}</div>
           {currentChannel && <Button className="youtube-channel-menu" aria-label="Channel actions" disabled={channelBusy} onClick={() => { setActionError(''); setChannelMenu(true); }}><MoreHorizontal size={18} />Channel actions</Button>}
