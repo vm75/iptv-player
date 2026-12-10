@@ -693,10 +693,46 @@ test('token connection can set and reset its password in Settings', async ({ pag
   await expect(page.getByText('Password saved. Existing password sessions have been signed out.')).toBeVisible();
   await page.getByRole('button', { name: 'Reset password', exact: true }).click();
   const reset = page.getByRole('dialog', { name: 'Reset password', exact: true });
+  const newPassword = reset.getByLabel('New password', { exact: true });
+  const confirmPassword = reset.getByLabel('Confirm password', { exact: true });
+  await expect(newPassword).toBeVisible();
+  await expect(confirmPassword).toBeVisible();
+  const first = (await newPassword.boundingBox())!;
+  const second = (await confirmPassword.boundingBox())!;
+  expect(first.width).toBeGreaterThan(240);
+  expect(first.height).toBeGreaterThanOrEqual(48);
+  expect(Math.abs(first.x - second.x)).toBeLessThan(2);
+  expect(Math.abs(first.width - second.width)).toBeLessThan(2);
+  expect(second.y).toBeGreaterThan(first.y + first.height);
+  await reset.getByRole('button', { name: 'Close', exact: true }).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(newPassword).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(confirmPassword).toBeFocused();
   await reset.getByLabel('New password', { exact: true }).fill('replacement-test-password');
   await reset.getByLabel('Confirm password', { exact: true }).fill('replacement-test-password');
   await reset.getByRole('button', { name: 'Save password' }).click();
   await expect(reset).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.filter(
     (r: any) => r.path === '/api/v1/password' && r.method === 'PUT').length)).toBe(2);
+});
+
+test('Google device authorization renders a large square QR code and readable code', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.locator('.settings-nav').getByRole('button', { name: 'YouTube', exact: true }).click();
+  await page.getByRole('button', { name: 'Connect Google', exact: true }).click();
+  const section = page.getByRole('region', { name: 'Google device authorization' });
+  const qr = section.locator('.youtube-auth-qr > svg');
+  await expect(qr).toBeVisible();
+  await expect(section.getByText('ABCD-EFGH', { exact: true })).toBeVisible();
+  await expect(section.getByText('www.google.com/device', { exact: true })).toBeVisible();
+  for (const viewport of [{ width: 1440, height: 810 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const bounds = (await qr.boundingBox())!;
+    expect(bounds.width).toBeGreaterThanOrEqual(180);
+    expect(Math.abs(bounds.width - bounds.height)).toBeLessThan(2);
+    const card = (await section.boundingBox())!;
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(card.x + card.width + 1);
+  }
 });
