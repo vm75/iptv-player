@@ -66,28 +66,17 @@ async fn verify(app:&Shared,grant:&Grant,secret:String,raw:Option<String>)->Resu
 pub async fn status(State(app):State<Shared>,headers:HeaderMap)->Result<Json<Value>>{
     let grant=api::auth(&app,&headers).await?;
     let configured=app.reads.run(|db|db.parental_pin()).await.map_err(|_|Error::internal())?.is_some();
-    Ok(Json(json!({"configured":configured,"unlocked":app.parental.current(&grant),"can_reset":true})))
+    Ok(Json(json!({"configured":configured,"unlocked":app.parental.current(&grant),"can_reset":grant.session_key.is_none()})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SetPin{pin:String,current_pin:Option<String>,password:Option<String>,token:Option<String>,#[serde(default)] reset:bool}
+pub struct SetPin{pin:String}
 pub async fn set_pin(State(app):State<Shared>,headers:HeaderMap,Json(input):Json<SetPin>)->Result<Json<Value>>{
     login::check_origin(&headers)?;
     let grant=api::auth(&app,&headers).await?;
     if !valid_pin(&input.pin){return Err(Error::invalid());}
     let old=app.store.run(|db|db.parental_pin()).await.map_err(|_|Error::internal())?;
-    if input.reset {
-        login::verify_recovery_token(&app,&grant,input.token.as_deref())?;
-    }else if old.is_some(){
-        let current=input.current_pin.filter(|p|valid_pin(p)).ok_or_else(Error::forbidden)?;
-        verify(&app,&grant,current,old.clone()).await?;
-    }else{
-        let password=input.password.filter(|p|(12..=256).contains(&p.len())).ok_or_else(Error::forbidden)?;
-        let binding=app.password_binding(&grant.client).ok_or_else(Error::forbidden)?;
-        let client=grant.client.clone();
-        let raw=app.store.run(move|db|db.client_password(&client,&binding)).await.map_err(|_|Error::internal())?;
-        verify(&app,&grant,password,raw).await?;
-    }
+    login::verify_recovery_grant(&grant)?;
     let permit=app.parental.capacity.clone().try_acquire_owned().map_err(|_|Error::busy())?;
     let hash=tokio::task::spawn_blocking(move||{let _permit=permit;login::hash_secret(&input.pin)})
         .await.map_err(|_|Error::internal())?.map_err(|_|Error::internal())?;
