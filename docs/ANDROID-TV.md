@@ -113,3 +113,7 @@ Record the Chromecast model (HD or 4K), Android build, WebView version, display 
 - [ ] **Codec and stability.** Verify AVC at 1080p and HEVC Main 10 at 4K on models that support it. Note decoder name and dropped frames where available, and watch for persistent judder, subtitle errors or audio drift. Run a longer session that includes repeated channel changes, fullscreen transitions and seeking.
 
 [Implementation and verification record](A0-A1-VERIFICATION.md)
+
+## Release deployment
+
+See [release APK signing and Google OAuth production](ANDROID-RELEASE.md) for the signed sideloading build, upgrade and account authorization instructions.

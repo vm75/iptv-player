@@ -18,3 +18,7 @@ The Android TV workflow runs on changes to the TV host, shared UI or mockup on `
 ## Browser client
 
 The browser workflow builds the Rust server and production web bundle and runs Playwright against the server with a synthetic portal and generated media. Android TV keeps its APK, bridge and mockup parity checks. See [A4 verification](A4-VERIFICATION.md#build-serve-and-test) for the local commands.
+
+## A5.5 deployment
+
+The container smoke workflow exercises the same Compose file with Docker and rootless Podman. It uses synthetic private JSON and no real credentials. Android CI also exercises release APK signing with an ephemeral test key; never deploy that artifact. Native regression remains independent of container runtimes. See [A5.5 verification](A5.5-VERIFICATION.md).

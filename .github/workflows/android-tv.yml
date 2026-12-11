@@ -8,6 +8,7 @@ on:
       - 'apps/web-ui/**'
       - 'mockup/**'
       - '.github/workflows/android-tv.yml'
+      - 'scripts/sign-release-apk.sh'
   pull_request:
     paths: *tv_paths
 concurrency:
@@ -40,6 +41,15 @@ jobs:
           npm --prefix mockup ci
       - name: Assemble and lint debug APK
         run: apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:lintDebug
+      - name: Verify release signing with an ephemeral key
+        run: |
+          apps/android-tv/gradlew -p apps/android-tv :app:assembleRelease
+          export MEDIA_HUB_ANDROID_KEYSTORE="$RUNNER_TEMP/test-release.jks"
+          export MEDIA_HUB_ANDROID_KEY_ALIAS=test-release
+          export MEDIA_HUB_ANDROID_STORE_PASSWORD=fixture-password
+          export MEDIA_HUB_ANDROID_KEY_PASSWORD=fixture-password
+          keytool -genkeypair -keystore "$MEDIA_HUB_ANDROID_KEYSTORE" -storepass:env MEDIA_HUB_ANDROID_STORE_PASSWORD -keypass:env MEDIA_HUB_ANDROID_KEY_PASSWORD -alias "$MEDIA_HUB_ANDROID_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 2 -dname "CN=CI fixture"
+          bash scripts/sign-release-apk.sh
       - name: Record APK checksum
         run: |
           cd apps/android-tv/app/build/outputs/apk/debug

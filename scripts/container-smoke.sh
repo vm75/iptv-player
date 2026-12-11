@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Synthetic fixture only. Never use the operator's real .env or volumes.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+engine="${1:-docker}"
+case "$engine" in docker|podman) ;; *) exit 2 ;; esac
+tmp="$(mktemp -d)"
+project="mediahub-smoke-$$"
+export MEDIA_HUB_ENV_FILE="$tmp/fixture.env"
+export MEDIA_HUB_BIND_ADDRESS=127.0.0.1
+export MEDIA_HUB_BIND_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+printf 'MEDIA_HUB_TRACE=1\n' > "$MEDIA_HUB_ENV_FILE"
+compose() { "$engine" compose --env-file "$MEDIA_HUB_ENV_FILE" -p "$project" "$@"; }
+cleanup() { compose down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$tmp"; }
+trap cleanup EXIT
+compose build
+compose run --rm -T --no-deps --entrypoint /bin/sh media-hub -c '
+  set -eu
+  test "$(id -u)" = 10001
+  test "$MEDIA_HUB_TRACE" = 1
+  test "$MEDIA_HUB_DOWNLOAD_DIR" = /media
+  umask 077
+  cat > /var/lib/media-hub/server.json <<EOF
+{"listen":"0.0.0.0:8080","database":"library.sqlite","web_ui":"/opt/media-hub/web","accounts":[{"id":"home","label":"Home","settings":"portal.json"}],"clients":[{"id":"tv","token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","account":"home","profile":"Default"}]}
+EOF
+  cat > /var/lib/media-hub/portal.json <<EOF
+{"endpoint":"http://127.0.0.1:1","mac":"02:00:00:00:00:01","serial":"FIXTURESERIAL","device_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","device_id2":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","signature":"fixture-signature","prehash":"cccccccccccccccccccccccccccccccccccccccc","hw_version_2":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","adid":"fixture-adid","profile":"Default","mag520":false}
+EOF
+  printf smoke > /media/persistence-fixture
+  ffmpeg -version >/dev/null
+  ffprobe -version >/dev/null
+'
+ready() {
+  for ((i=0;i<60;i++)); do
+    if curl -fsS "http://127.0.0.1:$MEDIA_HUB_BIND_PORT/api/v1/health" | grep -q '"status":"ready"'; then return; fi
+    sleep 2
+  done
+  echo "Server readiness failed" >&2
+  return 1
+}
+compose up -d
+ready
+curl -fsS "http://127.0.0.1:$MEDIA_HUB_BIND_PORT/" | grep -qi '<html'
+compose exec -T media-hub /bin/sh -c 'test -s /var/lib/media-hub/library.sqlite && test -f /media/persistence-fixture && test "$(id -u)" = 10001'
+compose down
+compose up -d
+ready
+compose exec -T media-hub /bin/sh -c 'test -s /var/lib/media-hub/library.sqlite && test "$(cat /media/persistence-fixture)" = smoke'
+echo "$engine Compose deployment smoke passed"

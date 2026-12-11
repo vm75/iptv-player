@@ -2,7 +2,8 @@
 
 Media Hub is a media player with Stalker IPTV support, a Rust server and one shared React interface for Android TV and browsers. The browser is the desktop client; GTK/GStreamer and Python/Textual are retained only as runnable references. A0–A4, A5.1 and A5.2 are accepted. A5.2a adds parental controls, Watch Next controls and unified favorites; see its [verification record](docs/A5.2a-VERIFICATION.md). The [Android TV-first plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) uses the [interactive mockup](mockup/README.md) as its UI baseline.
 
-- Build and install the Android TV APK using the [Android TV guide](docs/ANDROID-TV.md).
+- Deploy the Rust server and browser with [Docker or Podman Compose, or native Cargo](docs/DEPLOYMENT.md).
+- Build and install the Android TV APK using the [Android TV guide](docs/ANDROID-TV.md), or follow [release APK signing and Google OAuth production](docs/ANDROID-RELEASE.md).
 - Run the Python reference with `uv run media-hub-tui`.
 - Run GTK with `cargo run --locked -p media-hub-desktop` after installing the [desktop prerequisites](docs/DESKTOP.md).
 - Run all supported-client automated regression suites with `make regression` (Rust, FFmpeg, shared UI, Chromium, Firefox, Android APK/lint). See [regression prerequisites and details](docs/A5.2-VERIFICATION.md#verification-commands).

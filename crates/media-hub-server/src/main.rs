@@ -13,11 +13,26 @@ mod login;
 mod parental;
 mod transfers;
 
-#[tokio::main]
-async fn main() {
-    if let Err(error) = run().await {
+fn main() {
+    // Read the project .env before Tokio starts worker threads. Explicit
+    // process variables win; a missing file is normal in a container.
+    let result = load_environment().and_then(|()| {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build()
+            .map_err(|_| "Cannot initialize server runtime".to_string())?
+            .block_on(run())
+    });
+    if let Err(error) = result {
         eprintln!("media-hub-server: {error}");
         std::process::exit(1);
+    }
+}
+
+fn load_environment() -> Result<(), String> {
+    match dotenvy::dotenv() {
+        Ok(_) => Ok(()),
+        Err(dotenvy::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        // The parser's error may contain a secret value. Never print it.
+        Err(_) => Err("Cannot load .env; check permissions and syntax".into()),
     }
 }
 

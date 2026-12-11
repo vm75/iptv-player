@@ -1,0 +1,38 @@
+name: Container deployment
+on:
+  pull_request:
+    paths:
+      - 'Containerfile'
+      - 'compose.yaml'
+      - '.dockerignore'
+      - '.containerignore'
+      - '.env.example'
+      - 'crates/**'
+      - 'Cargo.*'
+      - 'apps/web-ui/**'
+      - 'apps/desktop/Cargo.toml'
+      - 'scripts/container-smoke.sh'
+      - '.github/workflows/container.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [docker, podman]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install rootless Podman Compose provider
+        if: matrix.engine == 'podman'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman podman-compose
+          podman info --format '{{.Host.Security.Rootless}}'
+          test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
+          echo "PODMAN_COMPOSE_PROVIDER=podman-compose" >> "$GITHUB_ENV"
+      - name: Build and verify persistence
+        run: bash scripts/container-smoke.sh ${{ matrix.engine }}
