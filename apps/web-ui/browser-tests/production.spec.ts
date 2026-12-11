@@ -317,7 +317,7 @@ test('Watch Next YouTube context menu fits desktop and narrow browser screens', 
       const box=element.getBoundingClientRect();
       const buttons=Array.from(element.querySelectorAll('footer button'));
       const first=buttons[0].getBoundingClientRect();
-      return buttons.length===3 && buttons.every((button,i)=>{
+      return buttons.length===2 && buttons.every((button,i)=>{
         const r=button.getBoundingClientRect();
         return r.left>=box.left && r.right<=box.right && button.scrollWidth<=button.clientWidth+1 &&
           Math.abs(r.left-first.left)<2 && Math.abs(r.width-first.width)<2 &&
@@ -326,7 +326,7 @@ test('Watch Next YouTube context menu fits desktop and narrow browser screens', 
     });
     expect(fits).toBe(true);
   }
-  await dialog.getByRole('button',{name:'Remove subscription from Watch Next'}).click();
+  await dialog.getByRole('button',{name:'Remove from Watch Next'}).click();
   await expect(card).toHaveCount(0);
 });
 

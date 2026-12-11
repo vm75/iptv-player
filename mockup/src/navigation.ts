@@ -100,7 +100,7 @@ function verticalCollection(active: HTMLElement) {
 
 // Remember only crossings between navigation regions, not individual
 // arrow presses within a grid, list or toolbar.
-const regionSelector = '.season-actions,.season-list header,.season-list,.categories header,.episode-list,.detail-hero .actions,.synopsis-toggle,.heading.with-back,.youtube-feed-heading,[data-browse-toolbar],.poster-grid,.list-results,.rows,.rail,.sidebar nav,.profile-control,.settings-nav,.settings-main,[data-browse-pane]';
+const regionSelector = '.season-actions,.season-list header,.season-list,.categories header,.episode-list,.detail-hero .actions,.synopsis-toggle,.heading.with-back,.youtube-channel-actions,.youtube-feed-heading,[data-browse-toolbar],.poster-grid,.list-results,.rows,.rail,.sidebar nav,.profile-control,.settings-nav,.settings-main,[data-browse-pane]';
 const oppositeDirection: Record<string, string> = { ArrowUp: 'ArrowDown', ArrowDown: 'ArrowUp', ArrowLeft: 'ArrowRight', ArrowRight: 'ArrowLeft' };
 function navigationRegion(element: HTMLElement) {
   return element.closest(regionSelector) ?? element.closest('main');

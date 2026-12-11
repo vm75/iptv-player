@@ -578,3 +578,29 @@ test('browse header returns to the original content on every media screen', asyn
     }
   }
 });
+
+test('YouTube channel icons and Watch Next popup match the shared UI', async ({ page }) => {
+  await page.goto('/?layout=tv#youtube/Veritasium');
+  const subscription = page.locator('.subscriptions button').filter({ hasText: 'Veritasium' });
+  const video = page.locator('.youtube-feed .card-link').first();
+  const actions = page.getByRole('group', { name: 'Channel actions' });
+  await subscription.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(video).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(actions.getByRole('button', { name: 'Add channel to favorites' })).toBeFocused();
+  await actions.getByRole('button', { name: 'Mark latest watched' }).click();
+  await expect(actions.getByRole('button', { name: 'Mark latest unwatched' })).toBeVisible();
+  await actions.getByRole('button', { name: 'Mark latest unwatched' }).click();
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  const card = page.getByRole('region', { name: 'Watch Next' }).locator('.card-link', { hasText: 'The science of light' });
+  await card.click({ button: 'right' });
+  const dialog = page.getByRole('dialog', { name: 'The science of light' });
+  await expect(dialog.locator('footer button')).toHaveCount(2);
+  await expect(dialog.getByRole('button', { name: 'Mark latest watched' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Remove from Watch Next' }).click();
+  await expect(card).toHaveCount(0);
+  await page.goto('/?layout=tv#youtube/Veritasium');
+  await actions.getByRole('button', { name: 'Add to Watch Next' }).click();
+  await expect(actions.getByRole('button', { name: 'Add to Watch Next' })).toHaveCount(0);
+});

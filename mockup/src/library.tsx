@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BrowseOrderControls, type BrowseSort } from './browse-order';
 import { Check, Clapperboard, Clock, Eye, EyeOff, Film, Grid2X2, Heart, List, ListVideo, Play, RefreshCw, Settings, Tv } from 'lucide-react';
-import { channels, clock, episodes, getMedia, groups, media, movies, recentChannels, series, titleDetails, type Media, type Section } from './catalog';
+import { channels, clock, episodes, getMedia, groups, media, movies, recentChannels, series, titleDetails, videos, type Media, type Section } from './catalog';
 import { matches, useSession } from './session';
 import { ActionDialog, Artwork, browsePageSize, Button, Card, Dialog, DownloadGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Row, Shelf, BrowseLoadMarker, Tabs, WatchNextGlyph } from './ui';
 
@@ -25,7 +25,7 @@ function BrowseCard({ item, open, active, favorite, caption, progress, watched, 
   const close = () => setOpenMenu(false);
   function markNextWatched() {
     if (item.kind !== 'TV Series') {
-      updateProfile(current => ({ ...current, progress: { ...current.progress, [item.id]: 1 } }));
+      updateProfile(current => ({ ...current, progress: { ...current.progress, [item.id]: 1 }, history: item.kind === 'YouTube' ? [...new Set([item.id, ...current.history])] : current.history }));
       close();
       return;
     }
@@ -43,10 +43,10 @@ function BrowseCard({ item, open, active, favorite, caption, progress, watched, 
   const actions = [
     ...(menu === 'continue' ? [{ label: 'Mark as watched', primary: true, run: () => { updateProfile(current => ({ ...current, progress: { ...current.progress, [item.id]: 1 } })); close(); } }] : []),
     ...(menu === 'next' ? [
-      { label: item.kind === 'TV Series' ? 'Mark next episode watched' : 'Mark as watched', primary: true, run: markNextWatched },
-      { label: 'Remove from Watch Next', run: () => { updateProfile(current => ({ ...current, watchNext: (current.watchNext ?? (current.name === 'Personal' ? defaultWatchNext : [])).filter(id => id !== item.id) })); close(); } },
+      { label: item.kind === 'TV Series' ? 'Mark next episode watched' : item.kind === 'YouTube' ? 'Mark latest watched' : 'Mark as watched', primary: true, run: markNextWatched },
+      { label: 'Remove from Watch Next', run: () => { updateProfile(current => item.kind === 'YouTube' ? ({ ...current, youtubeHiddenChannels: [...new Set([...(current.youtubeHiddenChannels ?? []), item.category])] }) : ({ ...current, watchNext: (current.watchNext ?? (current.name === 'Personal' ? defaultWatchNext : [])).filter(id => id !== item.id) })); close(); } },
     ] : []),
-    { label: active ? 'Remove from favorites' : 'Add to favorites', primary: menu !== 'continue' && menu !== 'next', run: () => { favorite(); close(); } },
+    ...(menu === 'next' && item.kind === 'YouTube' ? [] : [{ label: active ? 'Remove from favorites' : 'Add to favorites', primary: menu !== 'continue' && menu !== 'next', run: () => { favorite(); close(); } }]),
     ...(!menu && profile.watchNext?.includes(item.id) ? [{ label: 'Remove from Watch Next', run: () => { updateProfile(current => ({ ...current, watchNext: (current.watchNext ?? []).filter(id => id !== item.id) })); close(); } }] : []),
   ];
   const mediaLabel = item.kind === 'Movies' ? 'Movie' : item.kind === 'YouTube' ? 'YouTube' : item.kind === 'Live TV' ? 'Live TV' : 'TV show';
@@ -64,7 +64,8 @@ export function Home() {
   const recent = profile.recentChannels ?? (profile.name === 'Personal' ? recentChannels : []);
   const resume = [...new Set(['breaking', 'light', 'dune', 'stranger', 'hidden', ...profile.history])];
   const tracked = profile.watchNext ?? (profile.name === 'Personal' ? defaultWatchNext : []);
-  const next = tracked.map(id => ({ id, episode: ({ westworld: 'S2 E4', succession: 'S3 E5', mandalorian: 'S2 E7', expanse: 'S2 E5', thrones: 'S1 E1' } as Record<string, string>)[id] ?? '' }));
+  const latestUploads = videos.filter((item, index) => videos.findIndex(v => v.category === item.category) === index && (profile.progress[item.id] ?? 0) < 1 && !(profile.youtubeHiddenChannels ?? []).includes(item.category));
+  const next = [...new Set([...tracked.filter(id => getMedia(id).kind !== 'YouTube'), ...latestUploads.map(item => item.id)])].map(id => ({ id, episode: ({ westworld: 'S2 E4', succession: 'S3 E5', mandalorian: 'S2 E7', expanse: 'S2 E5', thrones: 'S1 E1' } as Record<string, string>)[id] ?? '' }));
   const continuing = resume.map(getMedia).filter(item => visible(item) && profile.progress[item.id] > 0 && profile.progress[item.id] < 1 && (item.kind !== 'YouTube' || (state.google && state.includeContinue)));
   return <div className="home"><Heading title="Home" />
     <Shelf title="Recently Opened Channels">{recent.length ? recent.map(getMedia).filter(visible).map(item => card(item, { menu: 'favorite' })) : <Empty>No channels opened yet</Empty>}</Shelf>

@@ -717,7 +717,7 @@ test('all four Home media menus share the same layout and first action focus', a
     ['Recently Opened Channels','Authorized test channel', /favorites/,1],
     ['Continue Watching','Authorized test movie', /Mark as watched/,2],
     ['Watch Next','Next test episode', /Mark latest as watched/,2],
-    ['Watch Next','Test YouTube upload', /Mark as watched/,3],
+    ['Watch Next','Test YouTube upload', /Mark latest watched/,2],
   ] as const;
   for(const [shelf,title,primary,count] of cases){
     const card=page.getByRole('region',{name:shelf,exact:true}).getByRole('button',{name:new RegExp(title)});
@@ -1164,10 +1164,11 @@ test('latest YouTube subscription upload appears in Watch Next without a manual 
   await menu.getByRole('button', { name: 'Close', exact: true }).click();
   await card.click({button:'right'});
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole('button', { name: 'Remove subscription from Watch Next' })).toBeVisible();
+  await expect(menu.getByRole('button', { name: 'Remove from Watch Next' })).toBeVisible();
   const dialog = page.getByRole('dialog', { name: 'Test YouTube upload' });
   await expect(dialog.getByText('Test YouTube channel · YouTube · Watch Next', {exact:true})).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Remove from Watch Next' })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Mark latest watched' })).toBeVisible();
+  await expect(dialog.locator('footer button')).toHaveCount(2);
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await card.click();
@@ -1423,7 +1424,7 @@ test('global PIN settings are separate from profile unlock and use aligned crede
 });
 
 
-test('YouTube uses category-style subscriptions and a compact channel action menu', async ({page}) => {
+test('YouTube uses category-style subscriptions and inline channel icons', async ({page}) => {
   await page.goto('/');
   await page.evaluate(() => (window as any).a3Test.connectYouTube());
   await page.getByRole('link',{name:'YouTube',exact:true}).click();
@@ -1444,23 +1445,33 @@ test('YouTube uses category-style subscriptions and a compact channel action men
   await expect(channel).toHaveAttribute('aria-pressed','true');
   await expect(page.getByRole('searchbox',{name:'Search videos',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Remove from Watch Next',exact:true})).toHaveCount(0);
-  const actions=page.getByRole('button',{name:'Channel actions',exact:true});
-  await actions.click();
-  const menu=page.getByRole('dialog',{name:'Test YouTube channel',exact:true});
-  await expect(menu).toHaveClass('media-action-dialog');
+  const actions=page.getByRole('group',{name:'Channel actions',exact:true});
+  const firstVideo=page.locator('.youtube-feed .card-link').first();
+  await expect(firstVideo).toBeVisible();
+  await channel.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(firstVideo).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(actions.getByRole('button',{name:'Add channel to favorites'})).toBeFocused();
+  await expect(actions.getByRole('button',{name:'Add to Watch Next',exact:true})).toHaveCount(0);
+  await actions.getByRole('button',{name:'Add channel to favorites'}).click();
+  await expect(actions.getByRole('button',{name:'Remove channel from favorites'})).toHaveAttribute('aria-pressed','true');
+  await actions.getByRole('button',{name:'Mark latest watched',exact:true}).click();
+  await expect(actions.getByRole('button',{name:'Mark latest unwatched',exact:true})).toHaveAttribute('aria-pressed','true');
+  await actions.getByRole('button',{name:'Mark latest unwatched',exact:true}).click();
+  await expect(actions.getByRole('button',{name:'Mark latest watched',exact:true})).toHaveAttribute('aria-pressed','false');
+  await page.getByRole('link',{name:'Home',exact:true}).click();
+  const next=page.getByRole('region',{name:'Watch Next'});
+  await next.getByRole('button',{name:/Test YouTube upload/}).click({button:'right'});
+  const menu=page.getByRole('dialog',{name:'Test YouTube upload',exact:true});
   await menu.getByRole('button',{name:'Remove from Watch Next',exact:true}).click();
   await expect(menu).toHaveCount(0);
+  await page.getByRole('link',{name:'YouTube',exact:true}).click();
+  await channel.click();
   await expect(page.getByText('Hidden from Watch Next',{exact:true})).toBeVisible();
-  await actions.click();
-  await menu.getByRole('button',{name:'Restore to Watch Next',exact:true}).click();
-  await expect(page.getByText('Hidden from Watch Next',{exact:true})).toHaveCount(0);
-  await actions.click();
-  await menu.getByRole('button',{name:'Add to favorites',exact:true}).click();
-  await actions.click();
-  await expect(menu.getByRole('button',{name:'Remove from favorites',exact:true})).toBeVisible();
-  await menu.getByRole('button',{name:'Mark latest as watched',exact:true}).click();
-  await expect(menu).toHaveCount(0);
-  await expect.poll(()=>page.evaluate(()=> (window as any).a3Test.requests.filter((r:any)=>r.path==='/api/v1/youtube/watch-next').map((r:any)=>r.body.action))).toEqual(['hide','restore','latest']);
+  await actions.getByRole('button',{name:'Add to Watch Next',exact:true}).click();
+  await expect(actions.getByRole('button',{name:'Add to Watch Next',exact:true})).toHaveCount(0);
+  await expect.poll(()=>page.evaluate(()=> (window as any).a3Test.requests.filter((r:any)=>r.path==='/api/v1/youtube/watch-next').map((r:any)=>r.body.action))).toEqual(['hide','restore']);
 });
 
 

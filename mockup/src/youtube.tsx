@@ -1,15 +1,19 @@
 import { useState } from 'react';
-import { Grid2X2, Heart, List, ListVideo, RefreshCw, Smartphone } from 'lucide-react';
+import { Eye, EyeOff, Grid2X2, Heart, List, ListVideo, RefreshCw, Smartphone } from 'lucide-react';
 import { BrowseOrderControls, type BrowseSort } from './browse-order';
 import { subscriptions, videos } from './catalog';
 import { MediaActionRow, useCards } from './library';
 import { matches, useSession } from './session';
-import { browsePageSize, Button, Empty, Filter, Heading, BrowseLoadMarker, Row, IconButton } from './ui';
+import { browsePageSize, Button, Empty, Filter, Heading, BrowseLoadMarker, Row, IconButton, WatchNextGlyph } from './ui';
 
 export function YouTube() {
-  const { route, go, state, profile, setModal } = useSession();
+  const { route, go, state, profile, updateProfile, setModal } = useSession();
   const card = useCards();
   const channel = route[1] ?? '';
+  const latest = videos.find(item => item.category === channel);
+  const watched = !!latest && profile.progress[latest.id] >= 1;
+  const hidden = (profile.youtubeHiddenChannels ?? []).includes(channel);
+  const channelFavorite = profile.channelFavorites.includes(channel);
   const favorites = videos.filter(item => profile.favorites.includes(item.id) || profile.channelFavorites.includes(item.category));
   const [text, setText] = useState('');
   const [sort, setSort] = useState<BrowseSort>('name');
@@ -45,7 +49,12 @@ export function YouTube() {
             {name === '' ? <ListVideo size={16} /> : name === 'Favorites' ? <Heart size={16} /> : null}<strong>{name || 'All subscriptions'}</strong><small className="subscription-count">{name === 'Favorites' ? favorites.length : name ? ({ Veritasium: 3, 'Technology Connections': 2, 'Linus Tech Tips': 5, 'Marques Brownlee': 1, '3Blue1Brown': 1, 'Smarter Every Day': 2, Computerphile: 4, 'Tom Scott': 0 } as Record<string, number>)[name] : 42}</small>
         </Button>)}</aside>
         <section className="youtube-feed" data-browse-pane="results" aria-label="YouTube videos">
-        {channel && channel !== 'Favorites' && <div className="youtube-feed-heading"><div className="youtube-feed-label"><h3>{channel}</h3><small>Channel uploads</small></div></div>}
+        {channel && channel !== 'Favorites' && <div className="youtube-feed-heading"><div className="youtube-feed-label"><h3>{channel}</h3><small>Channel uploads</small>{hidden && <small className="youtube-next-status">Hidden from Watch Next</small>}</div>
+          <div className="youtube-channel-actions" data-browse-toolbar="results" role="group" aria-label="Channel actions">
+            <IconButton className={`favorite detail-icon-action ${channelFavorite ? 'is-favorite' : ''}`} label={channelFavorite ? 'Remove channel from favorites' : 'Add channel to favorites'} aria-pressed={channelFavorite} onClick={() => updateProfile(p => ({ ...p, channelFavorites: channelFavorite ? p.channelFavorites.filter(id => id !== channel) : [...p.channelFavorites, channel] }))}><Heart fill={channelFavorite ? 'currentColor' : 'none'} /></IconButton>
+            <IconButton className={`detail-icon-action ${watched ? 'selected' : ''}`} label={watched ? 'Mark latest unwatched' : 'Mark latest watched'} aria-pressed={watched} disabled={!latest} onClick={() => latest && updateProfile(p => ({ ...p, progress: { ...p.progress, [latest.id]: watched ? 0 : 1 }, history: watched ? p.history.filter(id => id !== latest.id) : [...new Set([latest.id, ...p.history])] }))}>{watched ? <Eye /> : <EyeOff />}</IconButton>
+            {hidden && <IconButton className="detail-icon-action" label="Add to Watch Next" onClick={event => { event.currentTarget.parentElement?.querySelector<HTMLButtonElement>('button')?.focus(); updateProfile(p => ({ ...p, youtubeHiddenChannels: (p.youtubeHiddenChannels ?? []).filter(id => id !== channel) })); }}><WatchNextGlyph /></IconButton>}
+          </div></div>}
         {filtered.length ? list ? filtered.slice(0, pageSize).map(item => <MediaActionRow key={item.id} item={item} detail={`${item.category} · ${item.meta}`} open={() => go(`youtube-player/${item.id}`)} subtitle={`YouTube · ${item.category}`} />)
           : <div className="poster-grid video-grid">{filtered.slice(0, pageSize).map(item => card(item, { favorite: true, caption: `${item.category} · ${item.meta}` }))}</div> : <Empty />}
         <BrowseLoadMarker shown={pageSize} total={filtered.length} batchSize={browsePageSize} loadMore={() => setPageSize(current => current + browsePageSize)} />

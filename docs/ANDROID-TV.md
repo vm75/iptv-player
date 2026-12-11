@@ -136,3 +136,7 @@ Record the Chromecast model (HD or 4K), Android build, WebView version, display 
 ## Release deployment
 
 See [release APK signing and Google OAuth production](ANDROID-RELEASE.md) for the signed sideloading build, upgrade and account authorization instructions.
+
+### YouTube channel actions
+
+Right from a subscription enters the video grid/list. Up from its first row reaches the channel's icon toolbar; Left/Right move among Favorite, Mark latest watched/unwatched, and Add to Watch Next (only for excluded subscriptions). The watched toggle applies to the latest upload, not the entire channel. Home's YouTube Watch Next long-press menu offers only Mark latest watched and Remove from Watch Next. Automatic subscription removal excludes that channel; a manually queued video is removed individually. Normal selection still plays the video.

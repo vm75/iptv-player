@@ -1084,3 +1084,8 @@ dialog::backdrop { background: #080a10a8; }
 @media (forced-colors: active) {
   .channel-row > button[data-navigation="preview-on-focus"]:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
 }
+
+.youtube-channel-actions { display: flex; flex: none; align-items: center; gap: 8px; }
+.youtube-channel-actions .icon-button { width: 42px; min-width: 42px; min-height: 42px; }
+.youtube-channel-actions .detail-icon-action:focus-visible::after, .youtube-channel-actions .detail-icon-action:hover::after { bottom: auto; top: calc(100% + 7px); }
+.youtube-channel-actions .detail-icon-action:last-child::after { left: auto; right: 0; transform: none; }

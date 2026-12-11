@@ -10,6 +10,7 @@ export interface Profile {
   recentChannels?: string[];
   excluded: Record<Section, string[]>;
   channelFavorites: string[];
+  youtubeHiddenChannels?: string[];
 }
 export type DownloadStatus = 'Downloading' | 'Completed' | 'Queued' | 'Failed' | 'Paused';
 export interface Download {
