@@ -578,11 +578,11 @@ export function useDirectionalFocus() {
         };
         if (active === backToShows && dy < 0) { moveTier(); return; }
         if (detailsToolbar && dy > 0) {
-          moveTier(seasonButtons[0] ?? firstEpisodeButton); return;
+          moveTier(showMore ?? seasonButtons[0] ?? firstEpisodeButton); return;
         }
         if (seasonMenu?.contains(active)) {
           if (dx) moveTier(seasonButtons[seasonButtons.indexOf(active) + dx]);
-          else if (dy < 0) moveTier(detailActionButtons[0] ?? backToShows);
+          else if (dy < 0) moveTier(showMore ?? detailActionButtons[0] ?? backToShows);
           else if (dy > 0) moveTier(firstEpisodeButton);
           return;
         }
@@ -592,7 +592,7 @@ export function useDirectionalFocus() {
             const buttons = controls(adjacent);
             const index = Math.max(0, controls(episodeRow).indexOf(active));
             moveTier(buttons[Math.min(index, buttons.length - 1)]);
-          } else if (dy < 0) moveTier(seasonButtons[0] ?? detailActionButtons[0] ?? backToShows);
+          } else if (dy < 0) moveTier(seasonButtons[0] ?? showMore ?? detailActionButtons[0] ?? backToShows);
           else moveTier();
           return;
         }

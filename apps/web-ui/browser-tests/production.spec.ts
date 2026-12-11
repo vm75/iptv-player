@@ -634,12 +634,23 @@ test('series episode, season menu, show menu and Back navigate vertically', asyn
   }
   await expect(seasonMenu.last()).toHaveText('Newest first');
   await page.keyboard.press('ArrowUp');
+  const moreInfo = page.locator('.detail-hero .synopsis-toggle');
+  if (await moreInfo.count()) {
+    await expect(moreInfo).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(moreInfo).toHaveText('Show less');
+    await page.keyboard.press('ArrowUp');
+  }
   await expect(showMenu.first()).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(back).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(showMenu.first()).toBeFocused();
   await page.keyboard.press('ArrowDown');
+  if (await moreInfo.count()) {
+    await expect(moreInfo).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+  }
   await expect(seasonMenu.first()).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(episode).toBeFocused();
