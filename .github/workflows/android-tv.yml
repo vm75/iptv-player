@@ -9,6 +9,7 @@ on:
       - 'mockup/**'
       - '.github/workflows/android-tv.yml'
       - 'scripts/sign-release-apk.sh'
+      - 'scripts/gradle-ci.sh'
   pull_request:
     paths: *tv_paths
 concurrency:
@@ -19,13 +20,14 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -40,10 +42,10 @@ jobs:
           npm --prefix apps/web-ui ci
           npm --prefix mockup ci
       - name: Assemble and lint debug APK
-        run: apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:lintDebug
+        run: bash scripts/gradle-ci.sh :app:assembleDebug :app:lintDebug
       - name: Verify release signing with an ephemeral key
         run: |
-          apps/android-tv/gradlew -p apps/android-tv :app:assembleRelease
+          bash scripts/gradle-ci.sh :app:assembleRelease
           export MEDIA_HUB_ANDROID_KEYSTORE="$RUNNER_TEMP/test-release.jks"
           export MEDIA_HUB_ANDROID_KEY_ALIAS=test-release
           export MEDIA_HUB_ANDROID_STORE_PASSWORD=fixture-password
