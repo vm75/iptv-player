@@ -22,6 +22,8 @@ Opt in using `selectOnFocus` on shared Button/Row or `data-navigation="select-on
 
 Browser history pushes the first directional sidebar transition and replaces consecutive sibling transitions until focus leaves the sidebar; explicit routes retain history. Catch-up appears as a subordinate Live TV sidebar destination. The existing modal/back and focus restoration mechanisms remain in use.
 
+Selected automatic navigation controls use their existing filled selection state with subtle brightness on focus, without an extra rounded/rectangular focus outline. Live preview rows lose the outline only once selected. Unselected Tab targets, pending previews, explicit actions, and forced-colors accessibility mode keep a visible outline. The standalone mockup mirrors these policies and directional sidebar selection.
+
 ## Acceptance checklist
 
 - Traverse sidebar, catch-up, category, subscription, season, settings and filter tabs without pressing Enter.

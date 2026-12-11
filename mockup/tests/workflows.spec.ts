@@ -275,13 +275,13 @@ test('mobile layouts and TV directional focus', async ({ page }) => {
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
   await page.goto('/?layout=tv#catchup/sky');
-  const liveLink = page.getByRole('link', { name: 'Live TV' });
+  const catchupLink = page.getByRole('link', { name: 'Catch-up', exact: true });
   const sky = page.getByRole('button', { name: /^Sky Sports Main Event HD/ });
   const classic = page.getByRole('button', { name: 'Watch Premier League: Classic Match', exact: true });
   const back = page.getByRole('button', { name: 'Back', exact: true });
   await expect(sky).toBeFocused();
   await page.keyboard.press('ArrowLeft');
-  await expect(liveLink).toBeFocused();
+  await expect(catchupLink).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(sky).toBeFocused();
   await page.keyboard.press('ArrowRight');
@@ -321,6 +321,8 @@ test('mobile layouts and TV directional focus', async ({ page }) => {
   await expect(classic).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(page.getByRole('button', { name: /^BBC One HD/ })).toBeFocused();
+  await expect(page.getByRole('button', { name: /^BBC One HD/ })).toHaveAttribute('aria-pressed', 'true');
+  await sky.click();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Live TV', exact: true })).toBeVisible();
   await expect(page.locator('.channel-list .channel-row > button:not(.favorite)').filter({ hasText: 'Sky Sports Main Event HD' })).toBeFocused();
@@ -377,4 +379,37 @@ test('settings consolidate management and persist local library folders', async 
   await expect(page.getByRole('button', { name: /Vibrant Purple/ })).toHaveAttribute('aria-pressed', 'true');
   await page.goto('/#portals');
   await expect(page.getByRole('heading', { name: 'Portal Management' })).toBeVisible();
+});
+
+
+test('automatic navigation uses selected fill rather than a focus box', async ({ page }) => {
+  await page.goto('/#home');
+  const nav = page.getByRole('navigation', { name: 'Main navigation' });
+  await nav.getByRole('link', { name: 'Home', exact: true }).focus();
+  await page.keyboard.press('ArrowDown');
+  const live = nav.getByRole('link', { name: 'Live TV', exact: true });
+  await expect(live).toBeFocused();
+  await expect(live).toHaveAttribute('aria-current', 'page');
+  await expect(live).toHaveCSS('outline-style', 'none');
+  await page.keyboard.press('ArrowDown');
+  const catchup = nav.getByRole('link', { name: 'Catch-up', exact: true });
+  await expect(catchup).toHaveAttribute('aria-current', 'page');
+  await expect(catchup).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  const movies = nav.getByRole('link', { name: 'Movies', exact: true });
+  await expect(movies).toBeFocused();
+  await expect(movies).toHaveAttribute('aria-current', 'page');
+  await expect(movies).toHaveCSS('outline-style', 'none');
+  await page.keyboard.press('ArrowRight');
+  const favorites = page.locator('.categories').getByRole('button', { name: /^Favorites/ });
+  await page.keyboard.press('ArrowDown');
+  await expect(favorites).toBeFocused();
+  await expect(favorites).toHaveAttribute('aria-pressed', 'true');
+  await expect(favorites).toHaveCSS('outline-style', 'none');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowRight');
+  const card = page.locator('.poster-grid .card-link:focus');
+  await expect(card).toHaveCount(1);
+  await expect(card).toHaveCSS('outline-style', 'solid');
+  await expect(page.locator('.detail-hero')).toHaveCount(0);
 });

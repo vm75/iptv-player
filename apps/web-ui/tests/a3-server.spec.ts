@@ -1393,11 +1393,13 @@ test('directional menu selection keeps focus and does not activate actions', asy
   await page.keyboard.press('ArrowDown');
   await expect(favorites).toBeFocused();
   await expect(favorites).toHaveAttribute('aria-pressed', 'true');
+  await expect(favorites).toHaveCSS('outline-style', 'none');
   await page.keyboard.press('ArrowUp');
   await expect(all).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: 'Authorized test movie', exact: true })).toBeVisible();
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('button', { name: 'Authorized test movie', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Authorized test movie', exact: true })).toHaveCSS('outline-style', 'solid');
   await expect(page.getByText('Real API description')).toHaveCount(0);
   const requests = await page.evaluate(() => (window as any).a3Test.requests);
   expect(requests.some((r: { method: string; path: string }) => r.method === 'POST' && r.path === '/api/v1/playback')).toBe(false);

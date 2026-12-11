@@ -80,7 +80,7 @@ export function SettingsPage() {
   const requested = route[0] === 'profiles' ? 'Profile Management' : route[0] === 'portals' ? 'Portal Management' : route[1];
   const tab = settingsTabs.find(name => name === requested) ?? settingsTabs[0];
   return <><Heading title="Settings" /><div className="settings-layout">
-    <aside className="panel settings-nav" aria-label="Settings sections">{settingsTabs.map(name => <Button primary={tab === name} aria-pressed={tab === name} key={name} onClick={() => go(`settings/${name}`)}>{name}</Button>)}</aside>
+    <aside className="panel settings-nav" aria-label="Settings sections">{settingsTabs.map(name => <Button selectOnFocus primary={tab === name} aria-pressed={tab === name} key={name} onClick={() => { if (tab !== name) go(`settings/${name}`); }}>{name}</Button>)}</aside>
     <section className="panel settings-main">
       {tab === 'Portal Management' && <Portals />}
       {tab === 'Profile Management' && <Profiles />}

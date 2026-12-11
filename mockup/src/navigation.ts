@@ -8,6 +8,19 @@ function controls(scope: ParentNode) {
     element.getAttribute('tabindex') !== '-1' && element.getClientRects().length && getComputedStyle(element).visibility === 'visible');
 }
 
+let directionalSelection = false;
+export const isDirectionalSelection = () => directionalSelection;
+
+function focusForDirection(element: HTMLElement, select = true) {
+  directionalSelection = select;
+  try {
+    element.focus({ preventScroll: true });
+    element.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'instant' });
+    if (select && document.activeElement === element && element.dataset.navigation === 'select-on-focus' &&
+        !element.matches('[aria-pressed="true"], [aria-current="page"], :disabled, [aria-disabled="true"]')) element.click();
+  } finally { directionalSelection = false; }
+}
+
 function directionalTarget(active: HTMLElement, candidates: HTMLElement[], [dx, dy]: number[], sameRow = false) {
   const source = active.getBoundingClientRect();
   const x = source.x + source.width / 2;
@@ -95,14 +108,13 @@ export function useDirectionalFocus() {
         function move(target?: HTMLElement | null) {
           event.preventDefault();
           if (!target) return;
-          target.focus({ preventScroll: true });
-          target.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'instant' });
+          focusForDirection(target, !!axis);
         }
 
         function enterPane(destination?: Element | null) {
           if (!destination) return move();
           const items = controls(destination).filter(item => !item.closest('[data-browse-toolbar]') && !item.hasAttribute('data-list-config'));
-          const selected = items.find(item => item.matches('[aria-pressed="true"], .channel-row.selected > button, .selected > .row > .row-main, .program.selected'));
+          const selected = items.find(item => item.matches('[data-navigation="select-on-focus"][aria-pressed="true"], .channel-row.selected > button, .selected > .row > .row-main, .program.selected'));
           paneOrigins.set(destination, active as HTMLElement);
           const libraryControls = destination === result && libraryTabs ? controls(libraryTabs) : [];
           move(selected ?? items[0] ?? libraryControls.find(item => item.getAttribute('aria-pressed') === 'true') ?? libraryControls[0]);
@@ -259,8 +271,7 @@ export function useDirectionalFocus() {
           const moveDetails = (target?: HTMLElement | null) => {
             event.preventDefault();
             if (!target) return;
-            target.focus({ preventScroll: true });
-            target.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'instant' });
+            focusForDirection(target);
           };
           if (detailDy > 0 && (showEpisodeLayout || movieDetails) && active === backToShows) {
             moveDetails(actionButtons[0]);
@@ -270,12 +281,22 @@ export function useDirectionalFocus() {
             event.preventDefault();
             return;
           }
-          if (detailDy < 0 && seasonList && episodeLayout) {
+          if (detailDy && seasonList && episodeLayout) {
+            const seasons = controls(seasonList).filter(element => element.dataset.navigation === 'select-on-focus');
+            const adjacent = seasons[seasons.indexOf(active) + detailDy];
+            if (adjacent) { moveDetails(adjacent); return; }
+            if (detailDy > 0) { event.preventDefault(); return; }
             const refresh = document.querySelector<HTMLElement>('.season-list header .icon-button');
             moveDetails(active === refresh ? showMore ?? actionButtons[0] ?? backToShows : refresh ?? showMore ?? actionButtons[0] ?? backToShows);
             return;
           }
           if (detailDy < 0 && episodeList && episodeLayout) {
+            if (episodeRow?.previousElementSibling?.matches('.row, .episode')) {
+              const previous = controls(episodeRow.previousElementSibling);
+              const index = controls(episodeRow).indexOf(active);
+              moveDetails(previous[Math.min(Math.max(index, 0), previous.length - 1)]);
+              return;
+            }
             moveDetails(showMore ?? actionButtons[0] ?? backToShows);
             return;
           }
@@ -370,10 +391,27 @@ export function useDirectionalFocus() {
       if (active instanceof HTMLInputElement && (active.type === 'search' || active.type === 'text' || active.type === 'range') && axis[0]) return;
       if (active instanceof HTMLSelectElement) return;
       const candidates = controls(dialog ?? document);
+      const settingsNav = !dialog && active.closest('.settings-nav');
+      const settingsMain = !dialog && active.closest('.settings-main');
+      if (settingsNav) {
+        const tabs = controls(settingsNav);
+        const target = axis[1] ? tabs[tabs.indexOf(active) + axis[1]]
+          : axis[0] > 0 ? candidates.find(element => element.closest('.settings-main'))
+          : document.querySelector<HTMLElement>('.sidebar nav [aria-current="page"]');
+        event.preventDefault();
+        if (target) focusForDirection(target);
+        return;
+      }
+      if (settingsMain && axis[0] < 0 && active === controls(settingsMain)[0]) {
+        const tab = candidates.find(element => element.matches('.settings-nav [aria-pressed="true"]'));
+        event.preventDefault();
+        if (tab) focusForDirection(tab);
+        return;
+      }
       const best = candidates.includes(active) ? directionalTarget(active, candidates, axis) : candidates[0];
       if (best) {
         event.preventDefault();
-        best.focus();
+        focusForDirection(best);
       }
     }
     window.addEventListener('keydown', navigate);

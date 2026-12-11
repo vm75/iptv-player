@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, Clapperboard, Clock, Film, Heart, House, Menu, Play, Search, Settings, Tv, User, Users, X } from 'lucide-react';
+import { ChevronDown, Clapperboard, Clock, Film, Heart, History, House, Menu, Play, Search, Settings, Tv, User, Users, X } from 'lucide-react';
 import { createRoot } from 'react-dom/client';
 import { getMedia, recentChannels, type Media } from './catalog';
 import { Browse, Details, Home, LibraryList } from './library';
-import { useDirectionalFocus } from './navigation';
+import { isDirectionalSelection, useDirectionalFocus } from './navigation';
 import { Catchup, Live, Player } from './playback';
 import { SessionContext, useSession, type Modal } from './session';
 import { Downloads, ManageCategories, ModalView, SettingsPage } from './settings';
@@ -14,7 +14,7 @@ import logoUrl from './logo.png';
 import './styles.css';
 
 const links = [
-  ['home', 'Home', House], ['live', 'Live TV', Tv], ['movies', 'Movies', Film],
+  ['home', 'Home', House], ['live', 'Live TV', Tv], ['catchup', 'Catch-up', History], ['movies', 'Movies', Film],
   ['series', 'TV Shows', Clapperboard], ['youtube', 'YouTube', Play], ['search', 'Search', Search],
   ['favorites', 'Favorites', Heart], ['history', 'Watch History', Clock], ['downloads', 'Downloads', House],
   ['settings', 'Settings', Settings],
@@ -73,7 +73,7 @@ function Sidebar({ active }: { active: string }) {
         }}>{state.profiles.map((entry, index) => <Button key={index} primary={state.active === index} onClick={() => { setState(current => ({ ...current, active: index })); setExpanded(false); }}>{entry.name}</Button>)}
         <Button onClick={() => visit('settings/Profile Management')}><Users />Manage profiles</Button></dialog>}
     </div><nav aria-label="Main navigation">{links.map(([id, label, Icon]) =>
-      <a key={id} data-feature={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={event => { event.preventDefault(); visit(id); }}>{id === 'downloads' ? <DownloadGlyph /> : <Icon />}<span>{label}</span></a>)}
+      <a key={id} data-navigation="select-on-focus" data-nav-child={id === 'catchup' ? 'live' : undefined} data-feature={id === 'catchup' ? 'live' : id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={event => { event.preventDefault(); visit(id); }}>{id === 'downloads' ? <DownloadGlyph /> : <Icon />}<span>{label}</span></a>)}
     </nav><div className="connection"><MaterialIcon name="circle" className={`status-dot ${state.portal >= 0 ? 'good' : 'muted'}`} />{state.portal >= 0 ? 'Portal connected' : 'Portal disconnected'}</div></div>
   </aside>;
 }
@@ -93,16 +93,34 @@ function App() {
   const page = route[0] ?? 'home';
   const previousPage = useRef(page);
   const profile = state.profiles[state.active] ?? state.profiles[0];
-  const go = useCallback((path: string) => {
-    const hash = path.split('/').map(encodeURIComponent).join('/');
-    if (window.location.hash.slice(1) !== hash) window.location.hash = hash;
+  const siblingRun = useRef(false);
+  useEffect(() => {
+    const leaveSidebar = (event: FocusEvent) => {
+      if (!(event.target instanceof HTMLElement) || !event.target.closest('.sidebar nav')) siblingRun.current = false;
+    };
+    document.addEventListener('focusin', leaveSidebar);
+    return () => document.removeEventListener('focusin', leaveSidebar);
+  }, []);
+  const go = useCallback((path: string, replace = false) => {
+    const segments = path.split('/');
+    const hash = segments.map(encodeURIComponent).join('/');
+    if (window.location.hash.slice(1) === hash) return;
+    const automatic = isDirectionalSelection();
+    const sidebar = automatic && !!document.activeElement?.closest('.sidebar nav');
+    const coalesce = sidebar && siblingRun.current;
+    siblingRun.current = sidebar;
+    if (replace || coalesce || (automatic && !sidebar)) history.replaceState(null, '', '#' + hash);
+    else history.pushState(null, '', '#' + hash);
+    setRoute(segments);
+    setModal(null);
   }, []);
   useDirectionalFocus();
 
   useEffect(() => {
-    const read = () => { setRoute(pathFromHash()); setModal(null); };
+    const read = () => { siblingRun.current = false; setRoute(pathFromHash()); setModal(null); };
     window.addEventListener('hashchange', read);
-    return () => window.removeEventListener('hashchange', read);
+    window.addEventListener('popstate', read);
+    return () => { window.removeEventListener('hashchange', read); window.removeEventListener('popstate', read); };
   }, []);
   useEffect(() => {
     previousPage.current = page;
@@ -185,7 +203,7 @@ function App() {
   let content;
   switch (page) {
     case 'home': content = <Home />; break;
-    case 'live': content = <Live focusChannels={previousPage.current === 'catchup'} />; break;
+    case 'live': content = <Live focusChannels={previousPage.current === 'catchup' && !document.activeElement?.closest('.sidebar nav')} />; break;
     case 'catchup': content = <Catchup />; break;
     case 'movies': case 'series': content = route[1] ? <Details key={route[1]} item={getMedia(route[1])} /> : <Browse key={page} section={page === 'movies' ? 'Movies' : 'TV Series'} />; break;
     case 'search': case 'favorites': case 'history': content = <LibraryList key={route.join('/')} mode={page === 'search' ? 'Search' : page === 'favorites' ? 'Favorites' : 'Watch History'} />; break;
@@ -198,9 +216,9 @@ function App() {
     default: content = <Home />;
   }
   const player = ['video', 'catch-player', 'youtube-player'].includes(page);
-  const active = ({ video: page === 'video' && getMedia(route[1]).kind === 'Movies' ? 'movies' : 'series', 'catch-player': 'live', 'youtube-player': 'youtube', catchup: 'live', pair: 'youtube', profiles: 'settings', portals: 'settings', categories: 'settings' } as Record<string, string>)[page] ?? page;
+  const active = ({ video: page === 'video' && getMedia(route[1]).kind === 'Movies' ? 'movies' : 'series', 'catch-player': 'live', 'youtube-player': 'youtube', pair: 'youtube', profiles: 'settings', portals: 'settings', categories: 'settings' } as Record<string, string>)[page] ?? page;
   return <SessionContext.Provider value={{ route, go, state, setState, profile, updateProfile, favorite, visible, open, start, download, setModal }}>
-    <div data-feature={active}>
+    <div data-feature={active === 'catchup' ? 'live' : active}>
     {player ? content : <div className={`shell page-${page}`}><Sidebar active={active} /><main id="content">{content}</main></div>}
     {modal && <ModalView key={JSON.stringify(modal)} modal={modal} />}
     {notice && <div className="toast" role="status">{notice}<Button onClick={() => { setNotice(''); go('downloads'); }}>Downloads</Button></div>}
