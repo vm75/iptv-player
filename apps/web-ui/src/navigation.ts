@@ -549,6 +549,39 @@ export function useDirectionalFocus() {
       const detailActionButtons = actionBar ? candidates.filter(element => actionBar.contains(element)) : [];
       const showEpisodeLayout = document.querySelector('.episode-layout');
       const backToShows = candidates.find(element => element.matches('.heading.with-back .icon-button'));
+      // Series vertical navigation is explicit, independent of visual geometry.
+      // The season toolbar is a separate tier from episode rows.
+      if (showEpisodeLayout) {
+        const seasonMenu = showEpisodeLayout.querySelector('.season-actions');
+        const seasonButtons = seasonMenu ? controls(seasonMenu) : [];
+        const firstRow = showEpisodeLayout.querySelector('.episode-list :is(.row, .episode)');
+        const firstEpisodeButton = firstRow ? controls(firstRow)[0] : undefined;
+        const moveTier = (target?: HTMLElement | null) => {
+          event.preventDefault();
+          if (target) focus(target);
+        };
+        if (active === backToShows && dy < 0) { moveTier(); return; }
+        if (detailsToolbar && dy > 0) {
+          moveTier(seasonButtons[0] ?? firstEpisodeButton); return;
+        }
+        if (seasonMenu?.contains(active)) {
+          if (dx) moveTier(seasonButtons[seasonButtons.indexOf(active) + dx]);
+          else if (dy < 0) moveTier(detailActionButtons[0] ?? backToShows);
+          else if (dy > 0) moveTier(firstEpisodeButton);
+          return;
+        }
+        if (episodeRow && dy) {
+          const adjacent = dy < 0 ? episodeRow.previousElementSibling : episodeRow.nextElementSibling;
+          if (adjacent?.matches('.row, .episode')) {
+            const buttons = controls(adjacent);
+            const index = Math.max(0, controls(episodeRow).indexOf(active));
+            moveTier(buttons[Math.min(index, buttons.length - 1)]);
+          } else if (dy < 0) moveTier(seasonButtons[0] ?? detailActionButtons[0] ?? backToShows);
+          else moveTier();
+          return;
+        }
+        if (active === showMore && dy > 0) { moveTier(seasonButtons[0] ?? firstEpisodeButton); return; }
+      }
       if ((showEpisodeLayout || movieDetails) && active === backToShows && dy > 0) {
         if (detailActionButtons[0]) focus(detailActionButtons[0]);
         event.preventDefault();
@@ -564,18 +597,6 @@ export function useDirectionalFocus() {
         if (previous) { focusForDirection(previous); event.preventDefault(); return; }
         const refresh = candidates.find(element => element.matches('.season-list header .icon-button'));
         const target = active === refresh ? showMore ?? detailActionButtons[0] ?? backToShows : refresh ?? showMore ?? detailActionButtons[0] ?? backToShows;
-        if (target) focus(target);
-        event.preventDefault();
-        return;
-      }
-      if (episodeLayout && dy < 0 && episodeList) {
-        if (episodeRow?.previousElementSibling?.matches('.row, .episode')) {
-          const previous = controls(episodeRow.previousElementSibling);
-          const index = controls(episodeRow).indexOf(active);
-          const target = previous[Math.min(Math.max(index, 0), previous.length - 1)];
-          if (target) { focus(target); event.preventDefault(); return; }
-        }
-        const target = showMore ?? detailActionButtons[0] ?? backToShows;
         if (target) focus(target);
         event.preventDefault();
         return;

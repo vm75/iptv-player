@@ -881,6 +881,33 @@ test('series navigation separates actions from seasons and episodes', async ({ p
   await expect(episode).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(season).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(episode).toBeFocused();
+  const seasonWatched = page.getByRole('button', { name: 'Mark season watched', exact: true });
+  const seasonDownload = page.getByRole('button', { name: 'Download season', exact: true });
+  const back = page.getByRole('button', { name: 'Back', exact: true });
+  await page.keyboard.press('ArrowUp');
+  await expect(seasonWatched).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(seasonDownload).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(order).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(order).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(play).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(back).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(back).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(play).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(seasonWatched).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(episode).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(episode).toBeFocused();
 });
 
 test('catalog sort and pinning are remote-friendly and scoped to server queries', async ({ page }) => {

@@ -615,3 +615,32 @@ test('browser YouTube grid scrolls row by row while Down is held', async ({ page
   } finally { await page.keyboard.up('ArrowDown'); }
   await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
 });
+
+test('series episode, season menu, show menu and Back navigate vertically', async ({ page }) => {
+  await signIn(page, 'b'.repeat(64));
+  await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
+  await page.getByRole('button', { name: 'Series', exact: true }).click();
+  const episode = page.locator('.episode-list .episode > button:first-child').first();
+  const seasonMenu = page.locator('.season-actions button:enabled');
+  const showMenu = page.locator('.detail-hero .actions button:enabled');
+  const back = page.locator('.heading.with-back .icon-button');
+  await episode.focus();
+  await page.keyboard.press('ArrowUp');
+  await expect(seasonMenu.first()).toBeFocused();
+  const count = await seasonMenu.count();
+  for (let index = 1; index < count; index++) {
+    await page.keyboard.press('ArrowRight');
+    await expect(seasonMenu.nth(index)).toBeFocused();
+  }
+  await expect(seasonMenu.last()).toHaveText('Newest first');
+  await page.keyboard.press('ArrowUp');
+  await expect(showMenu.first()).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(back).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(showMenu.first()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(seasonMenu.first()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(episode).toBeFocused();
+});

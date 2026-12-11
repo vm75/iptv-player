@@ -306,6 +306,33 @@ export function useDirectionalFocus() {
             if (!target) return;
             focusForDirection(target);
           };
+          if (showEpisodeLayout) {
+            const seasonMenu = showEpisodeLayout.querySelector('.season-actions');
+            const seasonButtons = seasonMenu ? controls(seasonMenu) : [];
+            const firstRow = showEpisodeLayout.querySelector('.episode-list :is(.row, .episode)');
+            const firstEpisodeButton = firstRow ? controls(firstRow)[0] : undefined;
+            if (active === backToShows && detailDy < 0) { moveDetails(); return; }
+            if (detailActions && detailDy > 0) {
+              moveDetails(seasonButtons[0] ?? firstEpisodeButton); return;
+            }
+            if (seasonMenu?.contains(active)) {
+              if (detailDx) moveDetails(seasonButtons[seasonButtons.indexOf(active) + detailDx]);
+              else if (detailDy < 0) moveDetails(actionButtons[0] ?? backToShows);
+              else if (detailDy > 0) moveDetails(firstEpisodeButton);
+              return;
+            }
+            if (episodeRow && detailDy) {
+              const adjacent = detailDy < 0 ? episodeRow.previousElementSibling : episodeRow.nextElementSibling;
+              if (adjacent?.matches('.row, .episode')) {
+                const buttons = controls(adjacent);
+                const index = Math.max(0, controls(episodeRow).indexOf(active));
+                moveDetails(buttons[Math.min(index, buttons.length - 1)]);
+              } else if (detailDy < 0) moveDetails(seasonButtons[0] ?? actionButtons[0] ?? backToShows);
+              else moveDetails();
+              return;
+            }
+            if (active === showMore && detailDy > 0) { moveDetails(seasonButtons[0] ?? firstEpisodeButton); return; }
+          }
           if (detailDy > 0 && (showEpisodeLayout || movieDetails) && active === backToShows) {
             moveDetails(actionButtons[0]);
             return;
@@ -321,16 +348,6 @@ export function useDirectionalFocus() {
             if (detailDy > 0) { event.preventDefault(); return; }
             const refresh = document.querySelector<HTMLElement>('.season-list header .icon-button');
             moveDetails(active === refresh ? showMore ?? actionButtons[0] ?? backToShows : refresh ?? showMore ?? actionButtons[0] ?? backToShows);
-            return;
-          }
-          if (detailDy < 0 && episodeList && episodeLayout) {
-            if (episodeRow?.previousElementSibling?.matches('.row, .episode')) {
-              const previous = controls(episodeRow.previousElementSibling);
-              const index = controls(episodeRow).indexOf(active);
-              moveDetails(previous[Math.min(Math.max(index, 0), previous.length - 1)]);
-              return;
-            }
-            moveDetails(showMore ?? actionButtons[0] ?? backToShows);
             return;
           }
           if (detailDy < 0 && active === showMore) {

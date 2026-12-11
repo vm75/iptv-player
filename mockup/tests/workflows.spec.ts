@@ -435,3 +435,38 @@ test('mockup restores category channel selection and distinguishes active focus'
   await sports.click();
   await expect(channels.locator('button[aria-current="true"]')).toHaveText(label);
 });
+
+test('series navigation includes the season toolbar in both directions', async ({ page }) => {
+  for (const layout of ['', '?layout=tv']) {
+    await page.goto('/' + layout + '#series/stranger');
+    const episodes = page.locator('.episode-list .episode > button:first-child');
+    const seasonMenu = page.locator('.season-actions button:enabled');
+    const showMenu = page.locator('.detail-hero .actions button:enabled');
+    const back = page.locator('.heading.with-back .icon-button');
+    await episodes.nth(1).focus();
+    await page.keyboard.press('ArrowUp');
+    await expect(episodes.first()).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(seasonMenu.first()).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(seasonMenu.nth(1)).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(seasonMenu.nth(2)).toBeFocused();
+    await expect(seasonMenu.nth(2)).toHaveText('Newest first');
+    await page.keyboard.press('Enter');
+    await expect(seasonMenu.nth(2)).toHaveText('Oldest first');
+    await expect(episodes.first()).toContainText('4.');
+    await page.keyboard.press('ArrowUp');
+    await expect(showMenu.first()).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(back).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(showMenu.first()).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(seasonMenu.first()).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(episodes.first()).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(episodes.nth(1)).toBeFocused();
+  }
+});
