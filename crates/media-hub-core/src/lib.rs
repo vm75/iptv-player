@@ -580,7 +580,7 @@ pub fn worker_with_store(
                         let _ = reply.send(Err("Connect to this title's portal first".into()));
                         continue;
                     };
-                    match resolve_playback(Some(owner), &selection, false).await {
+                    match resolve_playback(owner, &selection).await {
                         Ok(link) => {
                             // Keep cleanup with the resolving portal if the caller stops
                             // after receiving the reply but before taking ownership.
@@ -592,6 +592,8 @@ pub fn worker_with_store(
                             if reply.send(Ok((session, accept))).is_err() || accepted.await.is_err()
                             {
                                 finish_playback(Some(owner), &link, None).await;
+                            } else if selection.entry.item.kind == "live" {
+                                owner.remember_channel(&selection.entry.item.id).await;
                             }
                         }
                         Err(error) => {
@@ -722,11 +724,9 @@ fn catalog_item(row: Value, kind: Kind) -> Option<Item> {
 }
 
 async fn resolve_playback(
-    portal: Option<&mut Stalker>,
+    portal: &mut Stalker,
     selection: &Selection,
-    capture: bool,
 ) -> Result<Playback, String> {
-    let portal = portal.ok_or("Connect first")?;
     if let Some(episode) = &selection.episode {
         return portal
             .resolve_video(
@@ -748,14 +748,9 @@ async fn resolve_playback(
             let program = raw["program"].as_str().ok_or("Missing archive program")?;
             portal.resolve_archive(&item.id,date,program).await
         }
-        "live" if capture => {
-            portal
-                .create_link(Kind::Live, cmd.ok_or("Missing channel command")?, "")
-                .await
-        }
         "live" => {
             portal
-                .resolve_channel(&item.id, cmd.ok_or("Missing channel command")?)
+                .create_link(Kind::Live, cmd.ok_or("Missing channel command")?, "")
                 .await
         }
         "movie" => {

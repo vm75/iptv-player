@@ -113,11 +113,11 @@ impl Library {
     /// The server opens independent read connections after the writer migrates.
     pub fn open_server_reader(path: impl AsRef<Path>) -> Result<Self> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        db.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000;")?;
+        db.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY;")?;
         Ok(Self { db, server_favorites: true, adult_locked:false })
     }
     pub fn enable_server_wal(&self) -> Result<()> {
-        self.db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL;")
+        self.db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY;")
     }
     pub fn memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)

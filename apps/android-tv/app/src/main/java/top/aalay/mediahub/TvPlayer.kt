@@ -19,6 +19,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -334,6 +335,12 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     private fun messageFor(error: PlaybackException): String = when (error.errorCode) {
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Network interrupted. Check the connection and retry."
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> {
+            val response = generateSequence(error.cause) { it.cause }
+                .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+            if (response == null) "The media server rejected the stream request."
+            else "The media server returned HTTP ${response.responseCode}."
+        }
         else -> "Playback failed (${error.errorCodeName})."
     }
 

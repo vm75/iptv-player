@@ -1,4 +1,5 @@
 # Database design and implemented schema
+
 The original conceptual model below is a design reference, not the actual table list. See implemented schema sections for current names. SQLite migrations; foreign keys enabled; transactional sync; indexes for profile/account, category membership, title and timestamps. Conceptual tables:
 - portal_accounts (id, provider_type, config_reference); profiles (id, account_id, name).
 - media_items (id, account_id, kind, provider_id, parent_id, title, provider_added_at, first_seen_at, availability); stable scoped identity; include parent scope where IDs are reused.
@@ -63,3 +64,7 @@ Two partial expression indexes on live media support channel-number ascending an
 ## Schema v15 — episode history lookup
 
 `episode_identity_by_watch` indexes existing episode watch IDs by portal account. Recent history, Continue Watching, and Watch Next can resolve episodes from a profile's watch records. The migration preserves stored watch IDs and progress.
+
+## Schema v17 — persistent password sessions
+
+`client_sessions` stores SHA-256 session-token digests keyed to a client password record. The server restores sessions whose password binding still matches the provisioned client and deletes invalid sessions at startup. Signing out deletes the individual session. Updating a client password and deleting that client's sessions happen in one transaction.

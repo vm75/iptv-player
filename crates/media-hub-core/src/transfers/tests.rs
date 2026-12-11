@@ -639,8 +639,8 @@ async fn scoped_worker_preserves_other_portal_and_waits_for_playback_guard() {
     drop(db);
     let (portal,mut requests) = mpsc::unbounded_channel();
     let store = Store::new(Library::open(path).unwrap());
-    let permit = Arc::new(tokio::sync::Semaphore::new(1));
-    let occupied = permit.clone().acquire_owned().await.unwrap();
+    let permit = Arc::new(crate::playback::StreamLimit::new(false));
+    let occupied = permit.try_acquire().unwrap();
     let worker = Transfers::open_scoped(fixture.0.clone(),store.clone(),portal,"one".into(),permit.clone()).unwrap();
     worker.connected("one".into());
     tokio::time::sleep(Duration::from_millis(900)).await;
@@ -652,7 +652,7 @@ async fn scoped_worker_preserves_other_portal_and_waits_for_playback_guard() {
     let command = tokio::time::timeout(Duration::from_secs(3),requests.recv()).await.unwrap().unwrap();
     let Command::Capture { account, reply, .. } = command else { panic!("expected capture"); };
     assert_eq!(account,"one");
-    assert!(permit.try_acquire().is_err());
+    assert!(permit.try_acquire().is_none());
     worker.stop("one".into(),id).await.unwrap();
     wait_for(&worker,"one",id,TransferState::Canceled).await;
     assert!(reply.is_closed());

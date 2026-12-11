@@ -278,9 +278,14 @@ Implement the following subphases in order, using the shared React UI and platfo
 - Resolve remaining identified mockup, focus/navigation, browser history, channel-art and artwork layout issues using shared components; verify browser and physical remote behavior. Handle artwork layout and visual fallbacks here; defer deeper missing-source, relay and cache investigations to A5.7.
 - Acceptance: verify responsive layouts, focus/Back/Forward, scroll restoration, dialogs, artwork fallbacks and remote navigation on both production clients; pass applicable regression tests.
 
-#### A5.4 — Local Library
+#### A5.4 — Auth/settings polish, portal HTTP policy, password login and performance
 
-- Support server-local Jellyfin-organized folders, multiple user-configured libraries, existing per-folder metadata and artwork, and incremental scans. Do not require a Jellyfin server. Support authorized playback on both clients; preserve user files.
+- Force token authorization for password and parental PIN resets: require explicit entry/verification of the provisioned client token to set or reset the client password and the global parental PIN, rather than authorizing implicitly or hiding reset behind token-only login sessions. Preserve password-session revocation and global parental relock on reset.
+- Fix Settings navigation: resolve directional/Tab focus, section switching, and Back/Escape restoration issues across Settings sections, dialogs, and controls on both Android TV and browser clients.
+- Move "Allow unencrypted provider media and artwork" into portal settings when HTTP is used: move the cleartext provider media/artwork toggle out of the portal list card and into per-portal settings, shown/applicable when the portal URL uses `http://`.
+- Make password login easier: streamline connection setup and password login UX on both clients so connecting with a password requires minimal manual configuration.
+- Improve client and server performance: profile and reduce latency and overhead in server API/catalog/playback paths and shared React UI rendering/loading across both clients.
+- Acceptance: verify token-enforced password/PIN resets, Settings navigation on browser and Android TV, conditional HTTP portal media policy in portal settings, streamlined password login, and measured client/server performance improvements; pass `make regression` and CI.
 
 #### A5.5 — Containerization
 
@@ -298,11 +303,15 @@ Implement the following subphases in order, using the shared React UI and platfo
 - MCP: provide an authenticated server-side Model Context Protocol interface reusing existing application services for catalog browsing/search, favorites, watch history, watched/Watch Next actions and supported playback controls. Enforce account/profile scope, parental restrictions, and existing playback lease limits; distinguish read-only operations from explicit mutations. Do not expose provider secrets, raw tokens or unauthorized media URLs. Document supported tools, configuration and client setup; do not introduce a second media library or player.
 - Acceptance: verify authorized tool discovery and operations, rejected unauthenticated and out-of-scope requests, parental restrictions, profile isolation, playback lease enforcement, and regression tests. Document setup and remaining limitations.
 
-#### A5.7 — Playback hardening and conditional desktop wrapper (last implementation step)
+#### A5.7 — Playback hardening and conditional desktop wrapper
 
 - Investigate browser playback compatibility, missing artwork and authorized multi-client/provider concurrency limits. Keep the current single-stream guard until verified. Resolve or document findings before deciding whether a desktop wrapper is needed.
 - Only if browser playback investigation demonstrates an unresolved limitation, evaluate a minimal wrapper with a suitable media adapter. Reuse the same UI and server; do not revive separate native desktop development. Skip if browser playback suffices.
 - Acceptance: record browser compatibility, artwork source/relay/cache findings, authorized concurrency and real-device playback results; pass applicable regression tests. Document the wrapper decision and verify the wrapper if implemented.
+
+#### A5.8 — Local Library
+
+- Support server-local Jellyfin-organized folders, multiple user-configured libraries, existing per-folder metadata and artwork, and incremental scans. Do not require a Jellyfin server. Support authorized playback on both clients; preserve user files.
 
 ### A6 — Release qualification
 

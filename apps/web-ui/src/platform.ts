@@ -64,7 +64,7 @@ export function usePlayback(
     const unsubscribe = adapter.subscribe((id, value) => {
       if (id !== generation || abort.signal.aborted) return;
       setState(value);
-      if (opened && source && adapter !== nativePlayer && value.status === 'error') {
+      if (opened && source && value.status === 'error') {
         const failed = opened;
         opened = undefined;
         void source.close(failed).catch(() => {});

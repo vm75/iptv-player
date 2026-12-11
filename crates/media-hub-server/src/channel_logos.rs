@@ -146,6 +146,10 @@ impl ChannelLogos {
         self.0.read().ok()?.find(title, raw).map(str::to_owned)
     }
 
+    pub fn has_logo(&self, title: &str, raw: &Value) -> bool {
+        self.0.read().ok().is_some_and(|index| index.find(title, raw).is_some())
+    }
+
     fn replace(&self, index: Index) -> bool {
         let mut current = self.0.write().expect("channel logo index lock");
         if *current == index {

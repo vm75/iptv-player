@@ -38,7 +38,7 @@ pub(crate) async fn resolve_capture(
     if reply.is_closed() {
         return;
     }
-    match resolve_playback(Some(&mut portal), &selection, true).await {
+    match resolve_playback(&mut portal, &selection).await {
         Ok(playback) => {
             let (release, released) = oneshot::channel();
             let (done, finished) = oneshot::channel();
@@ -82,12 +82,12 @@ impl Transfers {
 
     /// Server workers are permanently scoped to a portal and share its playback permit.
     pub fn open_scoped(root: PathBuf, store: Store, portal: PortalSender, account: String,
-        permit: std::sync::Arc<tokio::sync::Semaphore>) -> Result<Self, String> {
+        permit: std::sync::Arc<crate::playback::StreamLimit>) -> Result<Self, String> {
         Self::open_inner(root, store, portal, Some(account), Some(permit))
     }
 
     fn open_inner(root: PathBuf, store: Store, portal: PortalSender, scope: Option<String>,
-        permit: Option<std::sync::Arc<tokio::sync::Semaphore>>) -> Result<Self, String> {
+        permit: Option<std::sync::Arc<crate::playback::StreamLimit>>) -> Result<Self, String> {
         let mut directory = fs::DirBuilder::new();
         directory.recursive(true);
         #[cfg(unix)]
@@ -371,7 +371,7 @@ struct Worker {
     store: Store,
     portal: PortalSender,
     scope: Option<String>,
-    permit: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    permit: Option<std::sync::Arc<crate::playback::StreamLimit>>,
 }
 
 impl Worker {
@@ -418,9 +418,9 @@ impl Worker {
                         tokio::time::sleep(POLL).await;
                         continue;
                     }
-                    match permit.clone().try_acquire_owned() {
-                        Ok(permit) => Some(permit),
-                        Err(_) => { tokio::time::sleep(POLL).await; continue; }
+                    match permit.try_acquire() {
+                        Some(permit) => Some(permit),
+                        None => { tokio::time::sleep(POLL).await; continue; }
                     }
                 } else { None };
                 let scoped = self.scope.is_some();

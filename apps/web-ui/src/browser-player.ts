@@ -32,23 +32,29 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
     });
   };
 
+  function fail(video: BrowserVideo, message: string) {
+    if (status === 'error') return;
+    playWhenReady = false;
+    status = 'error';
+    error = message;
+    emit(video);
+  }
+
   function play(video: BrowserVideo, allowMutedFallback = false) {
     const generation = active;
     playWhenReady = true;
     void video.play().catch((failure: DOMException) => {
-      if (active !== generation || failure.name === 'AbortError') return;
-      if (failure.name === 'NotAllowedError' && allowMutedFallback && !video.muted) {
+      if (active !== generation || status === 'error' || failure.name === 'AbortError') return;
+      if (failure.name !== 'NotAllowedError') {
+        fail(video, 'The browser could not play this stream. Check its format, provider access, and HTTPS compatibility.');
+      } else if (allowMutedFallback && !video.muted) {
         video.muted = true;
         play(video);
-        return;
+      } else {
+        playWhenReady = false;
+        status = 'paused';
+        emit(video);
       }
-      playWhenReady = false;
-      if (failure.name === 'NotAllowedError') status = 'paused';
-      else {
-        status = 'error';
-        error = 'The browser could not play this stream. Check its format, provider access, and HTTPS compatibility.';
-      }
-      emit(video);
     });
   }
 
@@ -62,7 +68,11 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
     video.style.objectFit = 'contain';
     aspect = 'fit';
 
-    const update = (next: PlayerState['status']) => () => { status = next; emit(video); };
+    const update = (next: PlayerState['status']) => () => {
+      if (status === 'error') return;
+      status = next;
+      emit(video);
+    };
     video.addEventListener('playing', update('playing'), options);
     video.addEventListener('waiting', () => { if (!video.paused) update('buffering')(); }, options);
     video.addEventListener('pause', () => {
@@ -75,9 +85,9 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
       emit(video);
     }, options);
     video.addEventListener('error', () => {
-      playWhenReady = false;
-      error = 'The browser could not play this stream. Check its format, provider access, and HTTPS compatibility.';
-      update('error')();
+      fail(video, video.error?.code === MediaError.MEDIA_ERR_DECODE
+        ? 'The browser received the stream but could not decode it.'
+        : 'The browser could not play this stream. Check its format, provider access, and HTTPS compatibility.');
     }, options);
     for (const type of ['timeupdate', 'volumechange', 'ratechange', 'progress', 'durationchange', 'seeked']) {
       video.addEventListener(type, () => emit(video), options);
@@ -100,17 +110,14 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
         hls = new Hls({ enableWorker: false });
         hls.on(Hls.Events.ERROR, (_, failure) => {
           if (!failure.fatal || listeners.signal.aborted) return;
-          playWhenReady = false;
-          error = 'The browser could not play this HLS stream (' + failure.details + ').';
-          update('error')();
+          fail(video, 'The browser could not play this HLS stream (' + failure.details + ').');
         });
         hls.on(Hls.Events.MANIFEST_PARSED, () => play(video, !media.onDemand));
         hls.loadSource(media.url);
         hls.attachMedia(video);
       }).catch(() => {
         if (listeners.signal.aborted) return;
-        error = 'HLS playback is unavailable in this browser.';
-        update('error')();
+        fail(video, 'HLS playback is unavailable in this browser.');
       });
     } else {
       video.src = media.url;

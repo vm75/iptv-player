@@ -55,6 +55,7 @@ internal class TvServer(private val context: Context) {
     @Volatile private var closed = false
     private data class Lease(val grant: JSONObject, val media: JSONObject)
     private val leases = java.util.concurrent.ConcurrentHashMap<String, Lease>()
+    private val portalHttpMedia = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     private var socket: WebSocket? = null
     private var socketGeneration = 0
     private var reconnect: Runnable? = null
@@ -93,9 +94,20 @@ internal class TvServer(private val context: Context) {
     private fun publicGrants(grants: JSONObject): JSONArray = JSONArray().apply {
         grants.keys().forEach { id ->
             val g = grants.getJSONObject(id)
-            put(JSONObject().put("id", id).put("url", g.getString("url"))
-                .put("label", g.getString("label")).put("allowHttpMedia", g.optBoolean("allowHttpMedia")))
+            put(JSONObject().put("id", id).put("url", g.getString("url")).put("label", g.getString("label")))
         }
+    }
+
+    private fun updatePortalPolicy(grantId: String, portals: JSONArray) {
+        var allow = false
+        for (i in 0 until portals.length()) {
+            val portal = portals.optJSONObject(i) ?: continue
+            if (portal.optBoolean("active") || (i == 0 && portals.length() == 1)) {
+                allow = portal.optBoolean("allow_http_media")
+                if (portal.optBoolean("active")) break
+            }
+        }
+        portalHttpMedia[grantId] = allow
     }
 
     private fun origin(value: String): String {
@@ -179,12 +191,15 @@ internal class TvServer(private val context: Context) {
                     "save", "login" -> {
                         val label = command.getString("label").trim()
                         val url = origin(command.getString("url").trim())
-                        val token = if (command.getString("type") == "login") {
-                            val client = command.getString("client").trim()
+                        val passwordSession = command.getString("type") == "login"
+                        val token = if (passwordSession) {
+                            val client = command.optString("client").trim()
                             val password = command.getString("password")
-                            require(client.matches(Regex("[a-zA-Z0-9_-]{1,64}")) && password.length in 12..256)
-                            val body = JSONObject().put("client", client).put("password", password)
-                                .toString().toRequestBody("application/json".toMediaType())
+                            require((client.isEmpty() || client.matches(Regex("[a-zA-Z0-9_-]{1,64}"))) && password.length in 12..256)
+                            val payload = JSONObject().put("password", password).apply {
+                                if (client.isNotEmpty()) put("client", client)
+                            }
+                            val body = payload.toString().toRequestBody("application/json".toMediaType())
                             http.newCall(Request.Builder().url("$url/api/v1/login").post(body).build()).execute().use { response ->
                                 check(response.isSuccessful)
                                 JSONObject(response.body?.string().orEmpty()).getString("token")
@@ -193,7 +208,8 @@ internal class TvServer(private val context: Context) {
                         require(label.isNotEmpty() && label.length <= 100 && token.matches(Regex("[0-9a-fA-F]{64}")))
                         val all = grants()
                         val key = java.util.UUID.randomUUID().toString()
-                        all.put(key, JSONObject().put("label", label).put("url", url).put("token", token).put("allowHttpMedia", command.optBoolean("allowHttpMedia")))
+                        all.put(key, JSONObject().put("label", label).put("url", url).put("token", token)
+                            .put("passwordSession", passwordSession))
                         save(all)
                         publicGrants(all)
                     }
@@ -203,20 +219,20 @@ internal class TvServer(private val context: Context) {
                         val target = all.optJSONObject(removing)
                         require(target == null || leases.values.none { it.grant.getString("token") == target.getString("token") })
                         if (target != null) {
-                            try { http.newCall(request(target, "/api/v1/login").delete().build()).execute().close() } catch (_: Exception) { }
+                            val logout = request(target, "/api/v1/login").delete().build()
+                            if (target.optBoolean("passwordSession")) {
+                                http.newCall(logout).execute().use { check(it.isSuccessful || it.code == 401) { "Unable to sign out. Try again." } }
+                            } else {
+                                try { http.newCall(logout).execute().close() } catch (_: Exception) { }
+                            }
                         }
+                        portalHttpMedia.remove(removing)
                         all.remove(removing)
                         save(all)
                         publicGrants(all)
                     }
-                    "mediaPolicy" -> {
-                        val all = grants()
-                        all.getJSONObject(command.getString("grantId"))
-                            .put("allowHttpMedia", command.getBoolean("allowHttpMedia"))
-                        save(all)
-                        publicGrants(all)
-                    }
                     "request" -> {
+                        val grantId = command.getString("grantId")
                         val grant = scopedGrant(command)
                         val path = command.getString("path")
                         val builder = request(grant, path)
@@ -237,6 +253,16 @@ internal class TvServer(private val context: Context) {
                         http.newCall(builder.method(method, body).build()).execute().use { response ->
                             val raw = response.body?.string().orEmpty()
                             val parsed = try { JSONTokener(raw).nextValue() } catch (_: Exception) { JSONObject.NULL }
+                            if (response.isSuccessful) {
+                                if (method == "GET" && path == "/api/v1/portals" && parsed is JSONArray) {
+                                    updatePortalPolicy(grantId, parsed)
+                                } else if (method == "PUT" && path.startsWith("/api/v1/portals/") && parsed is JSONObject && parsed.optBoolean("active")) {
+                                    portalHttpMedia[grantId] = parsed.optBoolean("allow_http_media")
+                                } else if ((method == "POST" && path.startsWith("/api/v1/portals/") && path.endsWith("/connection")) ||
+                                    (method == "DELETE" && path.startsWith("/api/v1/portals/") && !path.endsWith("/connection"))) {
+                                    portalHttpMedia.remove(grantId)
+                                }
+                            }
                             if (response.isSuccessful && method == "POST" && path == "/api/v1/playback" && parsed is JSONObject) {
                                 val url = parsed.getString("url")
                                 if (url.startsWith("/api/v1/saved/stream/")) {
@@ -331,11 +357,11 @@ internal class TvServer(private val context: Context) {
         socket = null
     }
 
-    /** Null rejects the load. A valid lease returns the grant's cleartext policy. */
+    /** Null rejects the load. A valid lease returns the active portal's cleartext policy. */
     fun mediaPolicy(id: String, url: String, userAgent: String): Boolean? {
         val lease = leases[id] ?: return null
         val target = url.toHttpUrlOrNull() ?: return null
-        val allowHttp = lease.grant.optBoolean("allowHttpMedia")
+        val allowHttp = lease.media.optBoolean("allow_http_media")
         return allowHttp.takeIf {
             (target.isHttps || allowHttp) && target.username.isEmpty() && target.password.isEmpty() &&
                 lease.media.getString("url") == url && lease.media.getString("user_agent") == userAgent
@@ -343,7 +369,8 @@ internal class TvServer(private val context: Context) {
     }
 
     fun artwork(uri: Uri): WebResourceResponse? = try {
-        val grant = grants().getJSONObject(uri.getQueryParameter("grant") ?: "")
+        val grantId = uri.getQueryParameter("grant") ?: ""
+        val grant = grants().getJSONObject(grantId)
         val channel = uri.getQueryParameter("channel")
         if (channel != null) {
             require(channel.isNotEmpty() && channel.length <= 512)
@@ -353,7 +380,16 @@ internal class TvServer(private val context: Context) {
             http.newCall(request(grant, "/api/v1/artwork?$parameters").build()).execute().use { artworkResponse(it) }
         } else {
             val url = uri.getQueryParameter("url")?.takeIf { it.length <= 4096 }?.toHttpUrlOrNull()
-            if (url == null || (!url.isHttps && !grant.optBoolean("allowHttpMedia")) ||
+            val allowHttp = portalHttpMedia[grantId] ?: run {
+                http.newCall(request(grant, "/api/v1/portals").build()).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val portals = runCatching { JSONTokener(response.body?.string().orEmpty()).nextValue() as? JSONArray }.getOrNull()
+                        if (portals != null) updatePortalPolicy(grantId, portals)
+                    }
+                }
+                portalHttpMedia[grantId] ?: false
+            }
+            if (url == null || (!url.isHttps && !allowHttp) ||
                 url.username.isNotEmpty() || url.password.isNotEmpty()) null
             else artworkHttp.newCall(Request.Builder().url(url).build()).execute().use { artworkResponse(it) }
         }
@@ -406,6 +442,6 @@ internal class TvServer(private val context: Context) {
         fun artworkMime(response: Response): String? = response.body?.contentType()?.let { "${it.type}/${it.subtype}" }
 
         val cachedPaths = setOf("/api/v1/health", "/api/v1/portals", "/api/v1/profiles", "/api/v1/categories",
-            "/api/v1/catalog", "/api/v1/catalog/counts", "/api/v1/search", "/api/v1/history", "/api/v1/watch")
+            "/api/v1/catalog", "/api/v1/catalog/counts", "/api/v1/live/adjacent", "/api/v1/search", "/api/v1/history", "/api/v1/watch", "/api/v1/youtube/status")
     }
 }

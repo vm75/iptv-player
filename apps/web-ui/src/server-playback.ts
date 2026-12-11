@@ -7,7 +7,7 @@ export interface PlaybackSource {
   close(media: MediaDescriptor): Promise<void>;
 }
 
-type Active = { lease: Lease; progress: Checkpoint; playedMs: number; last: number; playing: boolean; timer?: number; sampled: boolean; onPageHide?: () => void };
+type Active = { lease: Lease; selectionKind: Selection['kind']; progress: Checkpoint; playedMs: number; last: number; playing: boolean; timer?: number; sampled: boolean; onPageHide?: () => void };
 
 // Serialize lease transitions across rapid channel changes. An aborted POST may
 // still create a lease, so wait for its response and explicitly close it.
@@ -47,14 +47,15 @@ export class ServerPlayback {
         let pathname: string;
         try {
           const url = this.browser ? new URL(lease.url, location.origin) : new URL(lease.url);
-          if (!this.browser && url.protocol === 'http:' && !this.allowHttpMedia) throw new Error('This stream uses HTTP. Allow unencrypted provider media in Settings → Portal Management.');
+          const allowHttp = lease.allow_http_media ?? this.allowHttpMedia;
+          if (!this.browser && url.protocol === 'http:' && !allowHttp) throw new Error('This stream uses HTTP. Enable "Allow unencrypted provider media and artwork" in Settings → Portal Management → Edit portal.');
           if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('The portal returned an unsupported stream URL.');
           pathname = url.pathname.toLowerCase();
         } catch (error) {
           await this.api.stop(lease.id);
           throw error;
         }
-        const active: Active = { lease, progress: { position: lease.resume, duration: 0, played: 0, finished: false },
+        const active: Active = { lease, selectionKind: selection.kind, progress: { position: lease.resume, duration: 0, played: 0, finished: false },
           playedMs: 0, last: performance.now(), playing: false, sampled: false };
         this.active.set(id, active);
         if (this.browser) {
@@ -95,7 +96,7 @@ export class ServerPlayback {
         if (active.onPageHide) window.removeEventListener('pagehide', active.onPageHide);
         if (active.timer !== undefined) window.clearInterval(active.timer);
         try {
-          if (active.sampled) await this.api.checkpoint(active.lease.id, active.progress);
+          if (active.sampled && active.selectionKind !== 'live') await this.api.checkpoint(active.lease.id, active.progress);
         } finally { await this.api.stop(active.lease.id); }
       }),
     };

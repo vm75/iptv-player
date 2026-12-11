@@ -46,6 +46,39 @@ function focusForDirection(element: HTMLElement, behavior: ScrollBehavior = 'ins
   } finally { directionalSelection = false; directionalOrigin = undefined; }
 }
 
+function visualRows(elements: HTMLElement[]): HTMLElement[][] {
+  const measured = elements.map(element => ({ element, rect: element.getBoundingClientRect() }));
+  measured.sort((a, b) => a.rect.top - b.rect.top || a.rect.left - b.rect.left);
+  const rows: { bottom: number; items: typeof measured }[] = [];
+  for (const item of measured) {
+    const last = rows.at(-1);
+    if (last && item.rect.top < last.bottom - 4) {
+      last.items.push(item);
+      last.bottom = Math.max(last.bottom, item.rect.bottom);
+    } else {
+      rows.push({ bottom: item.rect.bottom, items: [item] });
+    }
+  }
+  return rows.map(row => row.items.sort((a, b) => a.rect.left - b.rect.left).map(entry => entry.element));
+}
+
+function nearestByX(active: HTMLElement, row: HTMLElement[]): HTMLElement | undefined {
+  if (row.length <= 1) return row[0];
+  const source = active.getBoundingClientRect();
+  const center = source.left + source.width / 2;
+  let best = row[0];
+  let bestDistance = Infinity;
+  for (const candidate of row) {
+    const rect = candidate.getBoundingClientRect();
+    const distance = Math.abs(rect.left + rect.width / 2 - center);
+    if (distance < bestDistance) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
 function directionalTarget(active: HTMLElement, candidates: HTMLElement[], [dx, dy]: number[], sameRow = false) {
   const source = active.getBoundingClientRect();
   const x = source.x + source.width / 2;
@@ -121,9 +154,11 @@ export function useDirectionalFocus() {
       if (active instanceof HTMLTextAreaElement) return;
 
       const overlay = active.closest<HTMLElement>('.player-overlay');
-      if (axis && overlay) {
+      const activeSurface = !dialog ? surface() : null;
+      const openOverlay = overlay ?? (activeSurface instanceof HTMLElement && activeSurface.matches('.player-overlay') ? activeSurface : null);
+      if (axis && openOverlay) {
         const [horizontal, vertical] = axis;
-        const bar = active.closest('.overlay-header, .playback-controls, .player-options, .tv-player-options');
+        const bar = overlay ? active.closest('.overlay-header, .playback-controls, .player-options, .tv-player-options') : null;
         if (horizontal) {
           if (active instanceof HTMLSelectElement && !bar?.matches('.player-options, .tv-player-options')) return;
           if (bar) {
@@ -136,22 +171,34 @@ export function useDirectionalFocus() {
         if (vertical) {
           if (active instanceof HTMLSelectElement) return;
           const tiers = [
-            controls(overlay.querySelector('.overlay-header') ?? overlay).filter(item => item.closest('.overlay-header')),
-            controls(overlay).filter(item => item.matches('.seek')),
-            controls(overlay).filter(item => item.closest('.player-options, .tv-player-options')),
-            controls(overlay).filter(item => item.closest('.playback-controls')),
+            controls(openOverlay.querySelector('.overlay-header') ?? openOverlay).filter(item => item.closest('.overlay-header')),
+            controls(openOverlay).filter(item => item.matches('.seek')),
+            controls(openOverlay).filter(item => item.closest('.player-options, .tv-player-options')),
+            controls(openOverlay).filter(item => item.closest('.playback-controls')),
           ].filter(tier => tier.length > 0);
           const currentTier = tiers.findIndex(tier => tier.includes(active));
           if (currentTier >= 0) {
             const nextTier = tiers[currentTier + vertical];
             event.preventDefault();
-            if (active.closest('.playback-controls') && vertical < 0) playbackOrigins.set(overlay, active);
+            if (active.closest('.playback-controls') && vertical < 0) playbackOrigins.set(openOverlay, active);
             if (nextTier) {
-              const remembered = nextTier[0]?.closest('.playback-controls') ? playbackOrigins.get(overlay) : undefined;
+              const remembered = nextTier[0]?.closest('.playback-controls') ? playbackOrigins.get(openOverlay) : undefined;
               (remembered && nextTier.includes(remembered) ? remembered : nextTier[0])?.focus();
+            } else if (!event.repeat && !openOverlay.querySelector('.player-options, .tv-player-options')) {
+              openOverlay.dispatchEvent(new CustomEvent('media-hub-player-cycle', { detail: vertical, cancelable: true }));
             }
             return;
           }
+          if (!overlay && !event.repeat && !openOverlay.querySelector('.player-options, .tv-player-options')) {
+            const handled = !openOverlay.dispatchEvent(new CustomEvent('media-hub-player-cycle', { detail: vertical, cancelable: true }));
+            if (handled) { event.preventDefault(); return; }
+          }
+        }
+        if (!overlay) {
+          const target = openOverlay.querySelector<HTMLElement>('[data-focus-id="play-pause"]') ?? controls(openOverlay)[0];
+          if (target) focus(target);
+          event.preventDefault();
+          return;
         }
       }
 
@@ -392,45 +439,65 @@ export function useDirectionalFocus() {
       const [dx, dy] = axis;
       const settingsNav = active.closest('.settings-nav');
       const settingsMain = active.closest('.settings-main');
-      if (dy && settingsNav) {
-        const tabs = controls(settingsNav);
-        const next = tabs[tabs.indexOf(active) + dy];
-        if (next) focusForDirection(next);
-        event.preventDefault();
-        return;
-      }
-      if (dx > 0 && settingsNav) {
-        const first = candidates.find(element => element.closest('.settings-main'));
-        if (first) focus(first);
-        event.preventDefault();
-        return;
-      }
-      if (dx < 0 && settingsMain) {
-        const panelControls = candidates.filter(element => settingsMain.contains(element));
-        if (active === panelControls[0]) {
-          const tab = candidates.find(element => element.matches('.settings-nav [aria-pressed="true"]'));
-          if (tab) focus(tab);
-          event.preventDefault();
-          return;
+      if (settingsNav) {
+        if (dy) {
+          const tabs = controls(settingsNav);
+          const next = tabs[tabs.indexOf(active) + dy];
+          if (next) focusForDirection(next);
+        } else if (dx < 0) {
+          const settingsLink = document.querySelector<HTMLElement>('.sidebar nav [data-focus-id="nav:Settings"]')
+            ?? document.querySelector<HTMLElement>('.sidebar nav [aria-current="page"]');
+          if (settingsLink) focus(settingsLink);
+        } else if (dx > 0) {
+          const mainPanel = document.querySelector<HTMLElement>('.settings-main');
+          const first = mainPanel ? visualRows(controls(mainPanel))[0]?.[0] : undefined;
+          if (first) focus(first);
         }
+        event.preventDefault();
+        return;
+      }
+      if (settingsMain) {
+        const rows = visualRows(candidates.filter(element => settingsMain.contains(element)));
+        const rowIndex = rows.findIndex(row => row.includes(active));
+        const colIndex = rowIndex >= 0 ? rows[rowIndex].indexOf(active) : -1;
+        if (rowIndex >= 0) {
+          if (dy) {
+            const nextRow = rows[rowIndex + dy];
+            const target = nextRow ? nearestByX(active, nextRow) : undefined;
+            if (target) focus(target);
+          } else if (dx > 0) {
+            const next = rows[rowIndex][colIndex + 1];
+            if (next) focus(next);
+          } else if (dx < 0) {
+            if (colIndex > 0) {
+              focus(rows[rowIndex][colIndex - 1]);
+            } else {
+              const tab = candidates.find(element => element.matches('.settings-nav [aria-pressed="true"]'));
+              if (tab) focus(tab);
+            }
+          }
+        }
+        event.preventDefault();
+        return;
       }
 
       const openDialog = active.closest('dialog[open]');
-      if (openDialog && dy) {
-        const dialogControls = candidates.filter(element => openDialog.contains(element));
-        const close = dialogControls.find(element => element.closest('header'));
-        const body = dialogControls.find(element => !element.closest('header,footer'));
-        if (dy > 0 && active === close) {
-          const next = body ?? dialogControls.find(element => element.closest('footer'));
-          if (next) focus(next);
-          event.preventDefault();
-          return;
+      if (openDialog) {
+        const rows = visualRows(candidates.filter(element => openDialog.contains(element)));
+        const rowIndex = rows.findIndex(row => row.includes(active));
+        const colIndex = rowIndex >= 0 ? rows[rowIndex].indexOf(active) : -1;
+        if (rowIndex >= 0) {
+          if (dy) {
+            const nextRow = rows[rowIndex + dy];
+            const target = nextRow ? nearestByX(active, nextRow) : undefined;
+            if (target) focus(target);
+          } else if (dx) {
+            const next = rows[rowIndex][colIndex + dx];
+            if (next) focus(next);
+          }
         }
-        if (dy < 0 && active === body && close) {
-          focus(close);
-          event.preventDefault();
-          return;
-        }
+        event.preventDefault();
+        return;
       }
 
       const detailActions = active.closest('.detail-hero .actions');
@@ -579,7 +646,8 @@ export function restoreFocus(snapshot?: FocusSnapshot) {
   const exact = snapshot?.id ? candidates.find(element => identity(element) === snapshot.id &&
       element.closest('[aria-label]:not(button):not(input)')?.getAttribute('aria-label') === snapshot.zone) : undefined;
   const target = exact ?? (snapshot?.id ? candidates.at(snapshot.index) : undefined);
-  const fallback = candidates.find(element => element.matches('.detail-hero .actions .selected, .playback-controls > button:first-child'))
+  const fallback = candidates.find(element => element.matches('.detail-hero .actions .selected, .playback-controls > [data-focus-id="play-pause"]'))
+    ?? candidates.find(element => element.matches('.playback-controls > button:first-child'))
     ?? candidates.find(element => element.matches('nav [aria-current="page"]')) ?? candidates[0];
   if (target || isTv) (target ?? fallback)?.focus({ preventScroll: true });
   document.querySelectorAll(scrollable).forEach((node, index) => {

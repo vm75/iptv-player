@@ -1,4 +1,4 @@
-use media_hub_core::{portal_settings::{write_private_file, PortalSettings}, Command, Event, PortalSender, Store};
+use media_hub_core::{playback::StreamLimit, portal_settings::{write_private_file, PortalSettings}, Command, Event, PortalSender, Store};
 use media_hub_library::portal_account_key;
 use media_hub_providers::stalker::{Config, Stalker};
 use serde::{Deserialize, Serialize};
@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{atomic::{AtomicBool, Ordering}, Arc, RwLock},
 };
 use tokio::sync::{mpsc, oneshot, Mutex, MutexGuard, Semaphore};
 
@@ -74,6 +74,10 @@ pub struct PortalInput {
     pub portal_version: Option<String>,
     #[serde(default)]
     pub media_user_agent: Option<String>,
+    #[serde(default)]
+    pub allow_http_media: bool,
+    #[serde(default)]
+    pub allow_multiple_streams: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -101,10 +105,12 @@ pub struct Portal {
     pub key: String,
     runtime: RwLock<PortalRuntime>,
     pub commands: PortalSender,
-    pub playback_slot: Arc<Semaphore>,
+    pub stream_limit: Arc<StreamLimit>,
     pub saved_media: Mutex<()>,
     pub catalog_sync: Arc<Semaphore>,
     pub favorite_sync: tokio::sync::Notify,
+    connected: AtomicBool,
+    connecting: AtomicBool,
     state: Mutex<Connection>,
 }
 
@@ -177,6 +183,7 @@ fn validate_entry(
     }
     let endpoint = input.url.trim().to_owned();
     let parsed = reqwest::Url::parse(&endpoint).ok();
+    let is_http = parsed.as_ref().is_some_and(|url| url.scheme() == "http");
     if parsed.as_ref().is_none_or(|url| {
         !matches!(url.scheme(), "http" | "https")
             || url.host_str().is_none()
@@ -219,6 +226,8 @@ fn validate_entry(
         image_version: clean_override(input.image_version.as_deref())?,
         portal_version: clean_override(input.portal_version.as_deref())?,
         media_user_agent: clean_override(input.media_user_agent.as_deref())?,
+        allow_http_media: is_http && input.allow_http_media,
+        allow_multiple_streams: input.allow_multiple_streams.or_else(|| existing.and_then(|settings| settings.allow_multiple_streams)),
     };
     if settings.mag520 {
         let serial_ok = settings.serial.len() == 13 && settings.serial.bytes().all(|c| c.is_ascii_alphanumeric());
@@ -354,22 +363,26 @@ impl Portal {
         let (events, incoming) = mpsc::unbounded_channel();
         std::thread::Builder::new().name("media-hub-portal".into())
             .spawn(move || media_hub_core::worker_with_store(Some(store), receiver, events)).expect("portal worker");
+        let runtime = PortalRuntime {
+            account_key: key.clone(),
+            primary_id,
+            settings_path,
+            managed_path,
+            allowed_media_origins,
+            active_id,
+            entries,
+        };
+        let allow_multiple = Self::active_entry(&runtime).settings.allow_multiple_streams.unwrap_or(true);
         Self {
-            key: key.clone(),
-            runtime: RwLock::new(PortalRuntime {
-                account_key: key,
-                primary_id,
-                settings_path,
-                managed_path,
-                allowed_media_origins,
-                active_id,
-                entries,
-            }),
+            key,
+            runtime: RwLock::new(runtime),
             commands,
-            playback_slot: Arc::new(Semaphore::new(1)),
+            stream_limit: Arc::new(StreamLimit::new(allow_multiple)),
             saved_media: Mutex::new(()),
             catalog_sync: Arc::new(Semaphore::new(1)),
             favorite_sync: tokio::sync::Notify::new(),
+            connected: AtomicBool::new(false),
+            connecting: AtomicBool::new(false),
             state: Mutex::new(Connection { connected: false, events: incoming }),
         }
     }
@@ -400,6 +413,14 @@ impl Portal {
         Self::active_entry(&self.read_runtime()).browser_media_origins.clone()
     }
 
+    pub fn allow_http_media(&self) -> bool {
+        Self::active_entry(&self.read_runtime()).settings.allow_http_media
+    }
+
+    fn update_stream_limit(&self, runtime: &PortalRuntime) {
+        self.stream_limit.set_allow_multiple(Self::active_entry(runtime).settings.allow_multiple_streams.unwrap_or(true));
+    }
+
     pub fn has_entry(&self, id: &str) -> bool {
         self.read_runtime().entries.iter().any(|entry| entry.id == id)
     }
@@ -414,7 +435,8 @@ impl Portal {
     }
 
     pub fn list_summaries(&self, can_manage: bool) -> Vec<Value> {
-        let connected = self.try_lock().map(|state| state.connected);
+        let connected = self.connected.load(Ordering::Acquire);
+        let connecting = self.connecting.load(Ordering::Acquire);
         let runtime = self.read_runtime();
         runtime
             .entries
@@ -426,9 +448,11 @@ impl Portal {
                     "label": entry.label,
                     "url": entry.settings.endpoint,
                     "active": active,
-                    "connected": if active { json!(connected) } else { json!(false) },
-                    "busy": active && connected.is_none(),
+                    "connected": active && connected,
+                    "busy": active && connecting,
                     "can_manage": can_manage,
+                    "allow_http_media": entry.settings.allow_http_media,
+                    "allow_multiple_streams": entry.settings.allow_multiple_streams.unwrap_or(true),
                 })
             })
             .collect()
@@ -450,6 +474,8 @@ impl Portal {
             "image_version": s.image_version,
             "portal_version": s.portal_version,
             "media_user_agent": s.media_user_agent,
+            "allow_http_media": s.allow_http_media,
+            "allow_multiple_streams": s.allow_multiple_streams.unwrap_or(true),
             "configured": {
                 "serial": !s.serial.is_empty(),
                 "device_id": !s.device_id.is_empty(),
@@ -463,15 +489,16 @@ impl Portal {
     }
 
     pub fn entry_connection(&self, id: &str) -> Option<Value> {
-        let connected = self.try_lock().map(|state| state.connected);
+        let connected = self.connected.load(Ordering::Acquire);
+        let connecting = self.connecting.load(Ordering::Acquire);
         let runtime = self.read_runtime();
         if !runtime.entries.iter().any(|entry| entry.id == id) {
             return None;
         }
         let active = id == runtime.active_id;
         Some(json!({
-            "connected": if active { json!(connected) } else { json!(false) },
-            "busy": active && connected.is_none(),
+            "connected": active && connected,
+            "busy": active && connecting,
         }))
     }
 
@@ -482,8 +509,15 @@ impl Portal {
 
     pub async fn connect(&self, state: &mut Connection, profile: i64) -> Result<(), String> {
         if state.connected {
+            self.connected.store(true, Ordering::Release);
             return Ok(());
         }
+        struct ConnectingGuard<'a>(&'a AtomicBool);
+        impl Drop for ConnectingGuard<'_> {
+            fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+        }
+        self.connecting.store(true, Ordering::Release);
+        let _guard = ConnectingGuard(&self.connecting);
         let config = Self::active_entry(&self.read_runtime()).config.clone();
         let _trace = media_hub_core::diagnostics::Span::new("portal.connect");
         self.commands.send(Command::Connect {
@@ -492,6 +526,7 @@ impl Portal {
         match state.events.recv().await {
             Some(Event::Connected { account, .. }) if account == self.key => {
                 state.connected = true;
+                self.connected.store(true, Ordering::Release);
                 Ok(())
             }
             _ => Err("Portal connection failed".into()),
@@ -515,8 +550,10 @@ impl Portal {
                 runtime.active_id = previous;
                 return Err(PortalConfigError::Storage);
             }
+            self.update_stream_limit(&runtime);
             let _ = self.commands.send(Command::Disconnect);
             state.connected = false;
+            self.connected.store(false, Ordering::Release);
         }
         self.connect(&mut state, profile).await.map_err(|_| PortalConfigError::Portal)
     }
@@ -533,6 +570,7 @@ impl Portal {
         if active && state.connected {
             let _ = self.commands.send(Command::Disconnect);
             state.connected = false;
+            self.connected.store(false, Ordering::Release);
         }
         Ok(false)
     }
@@ -557,6 +595,8 @@ impl Portal {
             "connected": false,
             "busy": false,
             "can_manage": true,
+            "allow_http_media": entry.settings.allow_http_media,
+            "allow_multiple_streams": entry.settings.allow_multiple_streams.unwrap_or(true),
         });
         runtime.entries.push(entry);
         if let Err(error) = persist_runtime(&runtime, false) {
@@ -566,49 +606,63 @@ impl Portal {
         Ok(summary)
     }
 
-    pub fn update_entry(&self, id: &str, input: PortalInput, other_identities: &HashSet<String>) -> std::result::Result<Value, PortalConfigError> {
+    pub async fn update_entry(&self, id: &str, input: PortalInput, other_identities: &HashSet<String>, profile: i64) -> std::result::Result<Value, PortalConfigError> {
         let mut state = self.try_lock().ok_or(PortalConfigError::Busy)?;
-        let mut runtime = self.runtime.write().unwrap_or_else(|e| e.into_inner());
-        let Some(index) = runtime.entries.iter().position(|entry| entry.id == id) else {
-            return Err(PortalConfigError::Forbidden);
+        let (reconnect, mut summary) = {
+            let mut runtime = self.runtime.write().unwrap_or_else(|e| e.into_inner());
+            let Some(index) = runtime.entries.iter().position(|entry| entry.id == id) else {
+                return Err(PortalConfigError::Forbidden);
+            };
+            let updated = validate_entry(
+                id.to_owned(),
+                input,
+                Some(&runtime.entries[index].settings),
+                &runtime.allowed_media_origins,
+            )?;
+            if other_identities.contains(&updated.identity)
+                || runtime
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .any(|(i, existing)| i != index && existing.identity == updated.identity)
+            {
+                return Err(PortalConfigError::Duplicate);
+            }
+            let previous = runtime.entries[index].clone();
+            let active = id == runtime.active_id;
+            let write_primary = id == runtime.primary_id;
+            let mut previous_connection = previous.settings.clone();
+            previous_connection.allow_multiple_streams = updated.settings.allow_multiple_streams;
+            let reconnect = active && state.connected && previous_connection != updated.settings;
+            runtime.entries[index] = updated;
+            if let Err(error) = persist_runtime(&runtime, write_primary) {
+                runtime.entries[index] = previous;
+                return Err(error);
+            }
+            if active { self.update_stream_limit(&runtime); }
+            if reconnect {
+                let _ = self.commands.send(Command::Disconnect);
+                state.connected = false;
+                self.connected.store(false, Ordering::Release);
+            }
+            let current = &runtime.entries[index];
+            let summary = json!({
+                "id": current.id,
+                "label": current.label,
+                "url": current.settings.endpoint,
+                "active": active,
+                "connected": active && state.connected,
+                "busy": false,
+                "can_manage": true,
+                "allow_http_media": current.settings.allow_http_media,
+                "allow_multiple_streams": current.settings.allow_multiple_streams.unwrap_or(true),
+            });
+            (reconnect, summary)
         };
-        let updated = validate_entry(
-            id.to_owned(),
-            input,
-            Some(&runtime.entries[index].settings),
-            &runtime.allowed_media_origins,
-        )?;
-        if other_identities.contains(&updated.identity)
-            || runtime
-                .entries
-                .iter()
-                .enumerate()
-                .any(|(i, existing)| i != index && existing.identity == updated.identity)
-        {
-            return Err(PortalConfigError::Duplicate);
+        if reconnect && self.connect(&mut state, profile).await.is_ok() {
+            summary["connected"] = json!(true);
         }
-        let previous = runtime.entries[index].clone();
-        let active = id == runtime.active_id;
-        let write_primary = id == runtime.primary_id;
-        runtime.entries[index] = updated;
-        if let Err(error) = persist_runtime(&runtime, write_primary) {
-            runtime.entries[index] = previous;
-            return Err(error);
-        }
-        if active && state.connected {
-            let _ = self.commands.send(Command::Disconnect);
-            state.connected = false;
-        }
-        let current = &runtime.entries[index];
-        Ok(json!({
-            "id": current.id,
-            "label": current.label,
-            "url": current.settings.endpoint,
-            "active": active,
-            "connected": false,
-            "busy": false,
-            "can_manage": true,
-        }))
+        Ok(summary)
     }
 
     pub fn remove_entry(&self, id: &str) -> std::result::Result<(), PortalConfigError> {
@@ -632,9 +686,11 @@ impl Portal {
             runtime.active_id = previous_active;
             return Err(error);
         }
+        if was_active { self.update_stream_limit(&runtime); }
         if was_active && state.connected {
             let _ = self.commands.send(Command::Disconnect);
             state.connected = false;
+            self.connected.store(false, Ordering::Release);
         }
         Ok(())
     }

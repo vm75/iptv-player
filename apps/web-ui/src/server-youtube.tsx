@@ -7,12 +7,12 @@ import { ActionDialog, BrowseLoadMarker, Button, Card, Empty, Filter, Heading, I
 import { browseSelectionDelay, deferBrowseRead, useBackLayer, useViewState } from './navigation';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 
-type Props = { api: ServerApi; bridge: ServerBridge; grant: SavedGrant };
+type Props = { api: ServerApi; bridge: ServerBridge; grant: SavedGrant; revision?: number };
 const message = (e: unknown) => e instanceof Error ? e.message : 'YouTube operation failed';
 const matches = (value: string, filter: string) => value.toLowerCase().includes(filter.trim().toLowerCase());
 const byDate = (a: YouTubeVideo, b: YouTubeVideo) => b.published.localeCompare(a.published);
 
-function useStatus(api: ServerApi) {
+function useStatus(api: ServerApi, revision = 0) {
   const [value, setValue] = useState<YouTubeStatus>();
   const [error, setError] = useState('');
   const generation = useRef(0);
@@ -30,12 +30,12 @@ function useStatus(api: ServerApi) {
     const onFocus = () => void refresh();
     window.addEventListener('focus', onFocus);
     return () => { generation.current++; window.removeEventListener('focus', onFocus); };
-  }, [api]);
+  }, [api, revision]);
   return { value, error, refresh };
 }
 
-export function YouTubeSettings({ api }: Props) {
-  const status = useStatus(api);
+export function YouTubeSettings({ api, revision = 0 }: Props) {
+  const status = useStatus(api, revision);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [authorization, setAuthorization] = useState<{ url: string; user_code: string; until: number }>();
@@ -66,11 +66,17 @@ export function YouTubeSettings({ api }: Props) {
     } catch (e) { setError(message(e)); }
     finally { setBusy(false); }
   }
+  const statusText = status.value?.reauthorization_required ? 'Google authorization needs to be renewed. Connect Google again.' : status.value
+    ? (status.value.connected ? 'Connected to Google' : status.value.configured ? 'No account connected' : 'Server configuration required')
+    : status.error ? 'Unable to check Google status' : 'Checking server configuration…';
+  const statusDot = status.value?.reauthorization_required ? 'Reconnect required' : status.value
+    ? (status.value.connected ? 'Connected' : status.value.configured ? 'Disconnected' : 'Not configured')
+    : status.error ? 'Unavailable' : 'Loading…';
   return <>
     <p className="muted">Connect a Google account for the active IPTV profile. Read-only access to subscriptions and video metadata.</p>
     <div className="account-box"><span className="avatar">G</span><div><strong>Google account</strong>
-      <small>{status.value?.connected ? 'Connected to Google' : status.value?.configured ? 'No account connected' : 'Server configuration required'}</small>
-      <small className={status.value?.connected ? 'good' : 'muted'}>● {status.value?.connected ? 'Connected' : status.value?.configured ? 'Disconnected' : 'Not configured'}</small></div>
+      <small>{statusText}</small>
+      <small className={status.value?.connected ? 'good' : 'muted'}>● {statusDot}</small></div>
       <Button disabled={busy || !status.value?.can_manage} onClick={() => status.value?.connected ? void disconnect() : void connect()}>{status.value?.connected ? 'Disconnect' : 'Connect Google'}</Button>
     </div>
     {authorization && <section className="youtube-auth" aria-label="Google device authorization">

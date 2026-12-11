@@ -68,6 +68,7 @@ IDs may be reused across restarts and migrations.
 | POST | /catalog/refresh | JSON kind and optional category |
 | POST | /catalog/sync | Queue a background refresh of the granted portal's Live TV, Movies and TV Series catalogs |
 | GET | /catalog?kind=movie&limit=50 | Scoped cached rows; category, q, offset optional |
+| GET | /live/adjacent?id=ID | Next visible live channel, wrapping within the current list. Accepts category or `favorites`, sort, pin_favorites, filter, and previous. |
 | GET | /search?q=title | Global visible search |
 | GET | /details?kind=movie&id=ID | Sanitized title details |
 | GET | /epg?id=ID | Channel guide; force=true optional |
@@ -95,7 +96,7 @@ Playback returns a signed URL, media user agent, numeric lease ID, resume
 position and lease duration. These responses are not cacheable. Only the
 owning client can checkpoint or close a lease. Use seconds, and send a
 checkpoint at least every 30 seconds even when paused; `played` is cumulative
-actual playing time. One lease per client and at most one lease per portal account, with a 120-second inactivity timeout. This conservative account limit avoids assuming multi-stream entitlement. An optional unique Idempotency-Key header on POST /playback allows a retry of the same request to recover its active lease without resolving another stream. Close a lease on stop; shutdown also releases active links using
+actual playing time. Clients can hold several leases, each with a 120-second inactivity timeout. The [portal's simultaneous-stream setting](A4-VERIFICATION.md#browser-playback-and-input) controls whether provider playback and transfers can overlap. An optional unique Idempotency-Key header on POST /playback allows a retry of the same request to recover its active lease without resolving another stream. Close a lease on stop; shutdown also releases active links using
 the resolving portal. Clients never receive API cookies, credentials, or raw
 catalog JSON. Signed media URLs are sensitive: do not log or store them.
 Provider release is best effort, as in the shared core. A hard kill cannot

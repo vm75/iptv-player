@@ -2,15 +2,14 @@ import type { Method, ServerEvent, Transport } from './server-api';
 
 type Bridge = { postMessage(message: string): void; onmessage?: (event: MessageEvent<string>) => void };
 declare global { interface Window { mediaHubServer?: Bridge } }
-export type SavedGrant = { id: string; label: string; url: string; allowHttpMedia?: boolean };
+export type SavedGrant = { id: string; label: string; url: string };
 export interface ServerBridge {
   readonly platform: 'android' | 'browser';
   openExternal(grantId: string, url: string): Promise<void>;
   list(): Promise<SavedGrant[]>;
-  save(label: string, url: string, token: string, allowHttpMedia?: boolean): Promise<SavedGrant[]>;
-  login?(label: string, url: string, client: string, password: string, allowHttpMedia?: boolean): Promise<SavedGrant[]>;
+  save(label: string, url: string, token: string): Promise<SavedGrant[]>;
+  login?(label: string, url: string, password: string, client?: string): Promise<SavedGrant[]>;
   remove(grantId: string): Promise<SavedGrant[]>;
-  setMediaPolicy(grantId: string, allowHttpMedia: boolean): Promise<SavedGrant[]>;
   transport(grantId: string, profileId?: number): Transport;
   connectEvents(grantId: string, profileId?: number): Promise<unknown>;
   disconnectEvents(): Promise<unknown>;
@@ -71,16 +70,13 @@ export class NativeServerBridge implements ServerBridge {
 
   openExternal(grantId: string, url: string) { return this.call<void>({ type: 'openExternal', grantId, url }); }
   list() { return this.call<SavedGrant[]>({ type: 'list' }); }
-  save(label: string, url: string, token: string, allowHttpMedia = false) {
-    return this.call<SavedGrant[]>({ type: 'save', label, url, token, allowHttpMedia });
+  save(label: string, url: string, token: string) {
+    return this.call<SavedGrant[]>({ type: 'save', label, url, token });
   }
-  login(label: string, url: string, client: string, password: string, allowHttpMedia = false) {
-    return this.call<SavedGrant[]>({ type: 'login', label, url, client, password, allowHttpMedia });
+  login(label: string, url: string, password: string, client?: string) {
+    return this.call<SavedGrant[]>({ type: 'login', label, url, password, ...(client ? { client } : {}) });
   }
   remove(grantId: string) { return this.call<SavedGrant[]>({ type: 'remove', grantId }); }
-  setMediaPolicy(grantId: string, allowHttpMedia: boolean) {
-    return this.call<SavedGrant[]>({ type: 'mediaPolicy', grantId, allowHttpMedia });
-  }
   transport(grantId: string, profileId?: number): Transport {
     const session = adultSessionAccess(grantId, profileId);
     return {

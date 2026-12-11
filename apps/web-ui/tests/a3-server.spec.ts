@@ -9,7 +9,6 @@ test.beforeEach(async ({ page }) => {
     const profiles: any[] = JSON.parse(localStorage.getItem('test-profiles') ?? 'null') ??
       [{ id: 1, account: 'test', client: 'tv', name: 'Test profile', default: true }];
     let hidden = false;
-    let allowHttpMedia = false;
     let mediaScheme = 'https';
     let heldPlayback: (() => void) | undefined;
     let holdPlayback = false;
@@ -20,10 +19,11 @@ test.beforeEach(async ({ page }) => {
     let parentalPin = '', adultUnlocked = false;
     const mockPortals: any[] = [{
       id: 'test', label: 'Test portal', url: 'https://portal.example/stalker_portal', mac: '02:00:00:00:00:01',
-      mag520: false, active: true, connected: false, busy: false, can_manage: true,
+      mag520: false, allow_http_media: false, active: true, connected: false, busy: false, can_manage: true,
       configured: { serial: false, device_id: false, device_id2: false, signature: false, prehash: false, hw_version_2: false, adid: false },
     }];
     let ytWatched = false, ytConnected = false, ytFail = false, ytQueued = false;
+    let ytReauthorizationRequired = false;
     let ytChannelHidden = false, ytChannelFavorite = false;
     let ytVideoFavorite = false;
     const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', channel_id: 'UC1234567890123456789012', published: '2026-01-01', watched: ytWatched, favorite: ytVideoFavorite });
@@ -35,7 +35,8 @@ test.beforeEach(async ({ page }) => {
     const channel = { kind: 'live', id: 'l1', title: 'Authorized test channel', parent: null, position: 0, watched: false, favorite: false, portal_favorite: true, channel_number: 247, logo_available: true, catchup: true };
     const historyEpisode = { item: { ...series, kind: 'episode', title: 'Next test episode', id: 'episode-watch-id' },
       episode: ['show', 'season/1', 'episode/1', null], catalog_id: 's1' };
-    w.a3Test = { requests, commands, failYouTube(value: boolean) { ytFail = value; }, connectYouTube() { ytConnected = true; }, useHttp() { mediaScheme = 'http'; }, emit(generation: number, patch: Partial<PlayerState>) {
+    w.a3Test = { requests, commands, failYouTube(value: boolean) { ytFail = value; }, connectYouTube() { ytConnected = true; },
+      requireYouTubeReauthorization() { ytReauthorizationRequired = true; }, useHttp() { mediaScheme = 'http'; }, emit(generation: number, patch: Partial<PlayerState>) {
       w.mediaHubTv.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ generation, state: {
         status: 'playing', positionMs: 47000, durationMs: 100000, bufferedMs: 50000,
         playWhenReady: true, seekable: true, audio: [], subtitles: [], muted: false, rate: 1, aspect: 'fit', ...patch
@@ -58,9 +59,8 @@ test.beforeEach(async ({ page }) => {
       const reply = (value: unknown) => queueMicrotask(() => w.mediaHubServer.onmessage?.(new MessageEvent('message', {
         data: JSON.stringify({ requestId: request.requestId, value })
       })));
-      if (request.type === 'mediaPolicy') allowHttpMedia = request.allowHttpMedia;
-      if (['list', 'save', 'mediaPolicy'].includes(request.type)) {
-        reply([{ id: 'grant', label: 'Test grant', url: 'https://example.test', allowHttpMedia }]); return;
+      if (['list', 'save'].includes(request.type)) {
+        reply([{ id: 'grant', label: 'Test grant', url: 'https://example.test' }]); return;
       }
       if (request.type === 'openExternal' && ytFail) {
         queueMicrotask(() => w.mediaHubServer.onmessage?.(new MessageEvent('message', {
@@ -77,14 +77,28 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true };
       else if (path === 'collections') data = [];
       else if (path === 'password') {
-        if (request.method === 'PUT') passwordConfigured = true;
-        data = { configured: passwordConfigured, can_reset: true };
+        if (request.method === 'PUT') {
+          if (request.body.token !== 'test-client-token') {
+            status = 403; data = { error: { code: 'invalid_client_token', message: 'Invalid client token' } };
+          } else {
+            passwordConfigured = true;
+            data = { configured: passwordConfigured, can_reset: true };
+          }
+        } else {
+          data = { configured: passwordConfigured, can_reset: true };
+        }
       }
       else if (path === 'parental') {
         if (request.method === 'PUT') {
-          parentalPin = request.body.pin; adultUnlocked = false;
+          if (request.body.token !== 'test-client-token') {
+            status = 403; data = { error: { code: 'invalid_client_token', message: 'Invalid client token' } };
+          } else {
+            parentalPin = request.body.pin; adultUnlocked = false;
+            data = { configured: !!parentalPin, can_reset: true, unlocked: false };
+          }
+        } else {
+          data = { configured: !!parentalPin, can_reset: true, unlocked: adultUnlocked && !!request.adultSession };
         }
-        data = { configured: !!parentalPin, can_reset: true, unlocked: adultUnlocked && !!request.adultSession };
       }
       else if (path === 'parental/unlock') {
         if (request.method === 'DELETE') { adultUnlocked = false; data = {unlocked:false}; }
@@ -93,9 +107,11 @@ test.beforeEach(async ({ page }) => {
       }
       else if (path === 'portals') {
         if (request.method === 'POST') {
+          const isHttp = String(request.body.url || '').toLowerCase().startsWith('http://');
           const created = {
             id: 'portal_' + (mockPortals.length + 1),
             label: request.body.label, url: request.body.url, mac: request.body.mac, mag520: !!request.body.mag520,
+            allow_http_media: isHttp && !!request.body.allow_http_media,
             timezone: request.body.timezone ?? null, user_agent: request.body.user_agent ?? null,
             hw_version: request.body.hw_version ?? null, image_version: request.body.image_version ?? null,
             portal_version: request.body.portal_version ?? null, media_user_agent: request.body.media_user_agent ?? null,
@@ -107,9 +123,9 @@ test.beforeEach(async ({ page }) => {
             },
           };
           mockPortals.push(created);
-          data = { id: created.id, label: created.label, url: created.url, active: false, connected: false, busy: false, can_manage: true };
+          data = { id: created.id, label: created.label, url: created.url, active: false, connected: false, busy: false, can_manage: true, allow_http_media: created.allow_http_media };
         } else {
-          data = mockPortals.map(p => ({ id: p.id, label: p.label, url: p.url, active: p.active, connected: p.connected, busy: p.busy, can_manage: p.can_manage }));
+          data = mockPortals.map(p => ({ id: p.id, label: p.label, url: p.url, active: p.active, connected: p.connected, busy: p.busy, can_manage: p.can_manage, allow_http_media: !!p.allow_http_media }));
         }
       }
       else if (/^portals\/[^/]+\/connection$/.test(path)) {
@@ -131,16 +147,19 @@ test.beforeEach(async ({ page }) => {
         const target = mockPortals.find(p => p.id === portalId);
         if (!target) { status = 403; }
         else if (request.method === 'PUT') {
+          const isHttp = String(request.body.url || '').toLowerCase().startsWith('http://');
           Object.assign(target, {
             label: request.body.label, url: request.body.url, mac: request.body.mac, mag520: !!request.body.mag520,
+            allow_http_media: isHttp && !!request.body.allow_http_media,
             timezone: request.body.timezone ?? null, user_agent: request.body.user_agent ?? null,
             hw_version: request.body.hw_version ?? null, image_version: request.body.image_version ?? null,
             portal_version: request.body.portal_version ?? null, media_user_agent: request.body.media_user_agent ?? null,
           });
-          data = { id: target.id, label: target.label, url: target.url, active: target.active, connected: target.connected, busy: false, can_manage: true };
+          data = { id: target.id, label: target.label, url: target.url, active: target.active, connected: target.connected, busy: false, can_manage: true, allow_http_media: target.allow_http_media };
         } else {
           data = {
             id: target.id, label: target.label, url: target.url, mac: target.mac, mag520: target.mag520,
+            allow_http_media: !!target.allow_http_media,
             timezone: target.timezone ?? null, user_agent: target.user_agent ?? null,
             hw_version: target.hw_version ?? null, image_version: target.image_version ?? null,
             portal_version: target.portal_version ?? null, media_user_agent: target.media_user_agent ?? null,
@@ -160,7 +179,8 @@ test.beforeEach(async ({ page }) => {
         localStorage.setItem('test-profiles', JSON.stringify(profiles));
         data = { updated: true };
       }
-      else if (path === 'youtube/status') data = { configured: true, connected: ytConnected, can_manage: true, pending: false };
+      else if (path === 'youtube/status') data = { configured: true, connected: ytConnected, can_manage: true, pending: false,
+        reauthorization_required: ytReauthorizationRequired && !ytConnected };
       else if (path === 'youtube/connect') data = { url: 'https://www.google.com/device', user_code: 'ABCD-EFGH', expires_seconds: 300 };
       else if (path === 'youtube/subscriptions') data = { total:3, items: [
         { id: 'UC1234567890123456789012', title: 'Test YouTube channel', favorite:ytChannelFavorite, watch_next_hidden:ytChannelHidden, video_count:1234 },
@@ -229,7 +249,11 @@ test.beforeEach(async ({ page }) => {
           data = { updated: true };
         } else data = kind === 'series' ? { ...series, watch_next_hidden: watchNextHidden, watch_next_tracked: !watchNextHidden } : movie();
       }
-      else if (path === 'series') data = { complete: true, episodes: [{ season: 'season/1', id: 'episode/1', title: 'Real episode', position: 0, watched: false }] };
+      else if (path === 'series') data = { complete: true, episodes: localStorage.getItem('test-multi-episodes') ? [
+        { season: 'season/1', id: 'episode/1', title: 'Episode one', position: 0, watched: false },
+        { season: 'season/1', id: 'episode/2', title: 'Episode two', position: 0, watched: false },
+        { season: 'season/2', id: 'episode/3', title: 'Season two premiere', position: 0, watched: false },
+      ] : [{ season: 'season/1', id: 'episode/1', title: 'Real episode', position: 0, watched: false }] };
       else if (path === 'epg') {
         const now = Math.floor(Date.now() / 1000);
         data = { programs: [{ start: now - 600, end: now + 1200, title: 'Real program' },
@@ -251,11 +275,20 @@ test.beforeEach(async ({ page }) => {
         data = { items };
       }
       else if (path === 'search') data = { items: [movie(), series, channel], limit: 100 };
+      else if (path === 'live/adjacent') {
+        data = url.searchParams.get('category') === 'favorites' && url.searchParams.get('sort') === 'channel_number_desc'
+          ? url.searchParams.get('id') === 'l2' ? channel : { ...channel, id: 'l2', title: 'Second favorite channel', channel_number: 248 }
+          : null;
+      }
       else if (path === 'favorites') {
         if (request.method === 'PUT') { favorite = request.body.value; data = { updated: true }; }
+        else if (localStorage.getItem('test-cycle-favorites')) {
+          const second = { ...channel, id: 'l2', title: 'Second favorite channel', channel_number: 248 };
+          data = url.searchParams.get('sort') === 'channel_number_desc' ? [second, channel] : [channel, second];
+        }
         else data = favorite ? [movie(), channel] : [channel];
       }
-      else if (path === 'playback') data = { id: 7, url: mediaScheme + '://media.example.test/movie.mp4', user_agent: 'Test media agent', resume: 43, lease_seconds: 120 };
+      else if (path === 'playback') data = { id: 7, url: mediaScheme + '://media.example.test/movie.mp4', user_agent: 'Test media agent', resume: 43, lease_seconds: 120, allow_http_media: !!(mockPortals.find(p => p.active)?.allow_http_media) };
       else if (path === 'playback/7') data = { updated: true, closed: true };
       else { status = 404; data = { error: { code: 'not_found' } }; }
       if (path === 'playback' && holdPlayback) heldPlayback = () => reply({ status, data });
@@ -321,25 +354,31 @@ test('native A3 uses server data, sends favorite, and resumes and closes a lease
   await expect.poll(requests).toContainEqual(expect.objectContaining({ method: 'DELETE', path: '/api/v1/playback/7' }));
 });
 
-test('TV remote reaches both connection options in form order', async ({ page }) => {
+test('TV remote reaches connection form controls without client ID or media policy option', async ({ page }) => {
   await page.goto('/');
   await page.locator('.profile-control > button').click();
   await page.getByRole('button', { name: 'Choose connection', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Saved connections' })).toBeVisible();
 
+  await expect(page.getByLabel('Client ID', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('checkbox', { name: 'Allow unencrypted provider media and artwork' })).toHaveCount(0);
   const legacyToken = page.getByRole('checkbox', { name: 'Use legacy client token' });
-  const httpMedia = page.getByRole('checkbox', { name: 'Allow unencrypted provider media and artwork' });
+  await page.getByLabel('Server HTTPS URL').fill('https://mediahub.example.net');
   await page.getByLabel('Server HTTPS URL').focus();
   await page.keyboard.press('ArrowDown');
+  await expect(legacyToken).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByLabel('Password', { exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowUp');
   await expect(legacyToken).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(legacyToken).toBeChecked();
   await page.keyboard.press('ArrowDown');
-  await expect(page.getByLabel('Client token', { exact: true })).toBeFocused();
+  const tokenInput = page.getByLabel('Client token', { exact: true });
+  await expect(tokenInput).toBeFocused();
+  await tokenInput.fill('a'.repeat(64));
   await page.keyboard.press('ArrowDown');
-  await expect(httpMedia).toBeFocused();
-  await page.keyboard.press('Enter');
-  await expect(httpMedia).toBeChecked();
+  await expect(page.getByRole('button', { name: 'Connect', exact: true })).toBeFocused();
 });
 
 test('server search, series and live guide are not fixture data', async ({ page }) => {
@@ -358,6 +397,20 @@ test('server search, series and live guide are not fixture data', async ({ page 
   const commands = () => page.evaluate(() => (window as any).a3Test.commands);
   const loads = async () => (await commands()).filter((command: PlayerCommand) => command.type === 'load');
   await expect.poll(async () => (await loads()).length).toBe(2);
+  const video = page.locator('.live-preview .native-video');
+  const status = video.getByRole('status');
+  await expect(status).toHaveText('Opening stream…');
+  const frame = (await video.boundingBox())!;
+  const label = (await status.boundingBox())!;
+  expect(label.x).toBeGreaterThanOrEqual(frame.x);
+  expect(label.x + label.width).toBeLessThanOrEqual(frame.x + frame.width);
+  expect(label.y).toBeGreaterThanOrEqual(frame.y);
+  expect(label.y + label.height).toBeLessThanOrEqual(frame.y + frame.height);
+  await page.evaluate(generation => (window as any).a3Test.emit(generation, { status: 'buffering' }), (await loads())[1].generation);
+  await expect(status).toHaveText('Buffering…');
+  expect(await page.evaluate(() => (window as any).a3Test.requests.some(
+    (request: { path?: string }) => request.path?.startsWith('/api/v1/epg?'),
+  ))).toBe(false);
   await page.evaluate(generation => (window as any).a3Test.emit(generation, {}), (await loads())[1].generation);
   await expect(page.getByText('Real program')).toBeVisible();
   await expect(page.getByText('Next program')).toBeVisible();
@@ -372,6 +425,13 @@ test('server search, series and live guide are not fixture data', async ({ page 
   await expect(page.getByRole('button', { name: 'Playback settings' })).toHaveCount(0);
   await channel.click();
   await expect(page.locator('.live-video')).not.toHaveClass(/tv-fullscreen/);
+  await channel.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.live-video')).toHaveClass(/tv-fullscreen/);
+  await expect(page.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.live-video')).not.toHaveClass(/tv-fullscreen/);
+  await expect(channel).toBeFocused();
   await playChannel.click();
   await expect(page.locator('.live-video')).toHaveClass(/tv-fullscreen/);
   await expect(page.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
@@ -379,10 +439,134 @@ test('server search, series and live guide are not fixture data', async ({ page 
   await expect(page.locator('.live-video')).not.toHaveClass(/tv-fullscreen/);
   await expect(playChannel).toBeFocused();
   expect(await loads()).toHaveLength(2);
+  const releases = () => page.evaluate(() => (window as any).a3Test.requests.filter(
+    (request: { method?: string; path?: string }) => request.method === 'DELETE' && request.path === '/api/v1/playback/7',
+  ).length);
+  const previousReleases = await releases();
+  await page.evaluate(generation => (window as any).a3Test.emit(generation, {
+    status: 'error', error: 'The media server returned HTTP 403.',
+  }), (await loads())[1].generation);
+  await expect(video.getByRole('alert')).toHaveText('The media server returned HTTP 403.');
+  await expect.poll(releases).toBe(previousReleases + 1);
+  await page.locator('.live-title').getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.poll(async () => (await loads()).length).toBe(3);
   await page.evaluate(() => (window as any).a3Test.event('offline'));
   await expect(page.getByText('Server offline')).toBeVisible();
   await page.evaluate(() => (window as any).a3Test.event('resync'));
   await expect(page.getByText('Server connected')).toBeVisible();
+});
+
+test('fullscreen Live TV cycles through Favorites in the last Live TV sort order', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-cycle-favorites', '1'));
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Live TV', exact: true }).click();
+  await page.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' }).click();
+  await page.getByRole('button', { name: 'Channel number (descending)' }).click();
+  await expect(page.getByRole('button', { name: 'Sort: Channel number (descending)' })).toBeVisible();
+  await page.getByRole('link', { name: 'Favorites', exact: true }).click();
+  await page.locator('.rows').getByRole('button', { name: /Second favorite channel/ }).first().click();
+  const player = page.locator('.live-video.tv-fullscreen');
+  await expect(player.getByRole('heading')).toContainText('Second favorite channel');
+  await expect(player.getByRole('button', { name: 'Back', exact: true })).toHaveAttribute('tabindex', '-1');
+  await expect(player.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(player.getByRole('heading')).toContainText('Authorized test channel');
+  await expect(player.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(player.getByRole('heading')).toContainText('Second favorite channel');
+  await expect(player.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
+  await player.getByRole('button', { name: 'Next channel' }).click();
+  await expect(player.getByRole('heading')).toContainText('Authorized test channel');
+  await expect(player.getByRole('button', { name: 'Next channel' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(player.getByRole('heading')).toContainText('Second favorite channel');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.categories').getByRole('button', { name: 'Favorites', exact: true })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('player skips Back focus, disables movie cycling, and jumps episodes in shows', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-multi-episodes', '1'));
+  await page.goto('/');
+  const commands = () => page.evaluate(() => (window as any).a3Test.commands as (PlayerCommand & { generation: number })[]);
+  const emitLoaded = async (index: number) => {
+    await expect.poll(async () => (await commands()).filter(c => c.type === 'load').length).toBeGreaterThan(index);
+    const loads = (await commands()).filter(c => c.type === 'load');
+    await page.evaluate(generation => (window as any).a3Test.emit(generation, {}), loads[index].generation);
+  };
+
+  // Movie: Up/Down stays between seek and controls without focusing Back or cycling.
+  await page.getByRole('button', { name: /Authorized test movie/ }).click();
+  await emitLoaded(0);
+  const backButton = page.getByRole('button', { name: 'Back', exact: true });
+  const seek = page.getByRole('slider', { name: 'Playback position' });
+  const pause = page.getByRole('button', { name: 'Pause', exact: true });
+  await expect(backButton).toHaveAttribute('tabindex', '-1');
+  await expect(pause).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(pause).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(seek).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(seek).toBeFocused();
+  await expect(backButton).not.toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+
+  // TV Show from details: Down from controls jumps to next episode, Up from seek jumps to previous episode.
+  await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
+  await page.getByRole('button', { name: 'Authorized test series', exact: true }).click();
+  await page.getByRole('button', { name: 'Episode two', exact: true }).click();
+  await emitLoaded(1);
+  const heading = page.locator('.overlay-header h1');
+  await expect(heading).toContainText('Authorized test series');
+  await expect(heading).toContainText('S1 E2 · Episode two');
+  await expect(backButton).toHaveAttribute('tabindex', '-1');
+  await expect(pause).toBeFocused();
+
+  await page.keyboard.press('ArrowUp');
+  await expect(seek).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await emitLoaded(2);
+  await expect(heading).toContainText('S1 E1 · Episode one');
+  await expect(pause).toBeFocused();
+
+  // Clamps at first episode.
+  await page.keyboard.press('ArrowUp');
+  await expect(seek).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(heading).toContainText('S1 E1 · Episode one');
+  expect((await commands()).filter(c => c.type === 'load')).toHaveLength(3);
+
+  // Jumps across seasons and clamps at last episode.
+  await page.keyboard.press('ArrowDown');
+  await expect(pause).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await emitLoaded(3);
+  await expect(heading).toContainText('S1 E2 · Episode two');
+  await page.keyboard.press('ArrowDown');
+  await emitLoaded(4);
+  await expect(heading).toContainText('S2 E1 · Season two premiere');
+  await page.keyboard.press('ArrowDown');
+  await expect(heading).toContainText('S2 E1 · Season two premiere');
+  expect((await commands()).filter(c => c.type === 'load')).toHaveLength(5);
+
+  // Back returns directly to series details, skipping cycled episodes.
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: 'Authorized test series', exact: true })).toBeVisible();
+
+  // TV Show launched from Home Watch Next resolves series title on episode jump and returns to Home on Back.
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  const nextCard = page.getByRole('region', { name: 'Watch Next' }).getByRole('button', { name: /Next test episode/ });
+  await nextCard.focus();
+  await page.keyboard.press('Enter');
+  await emitLoaded(5);
+  await page.keyboard.press('ArrowDown');
+  await emitLoaded(6);
+  await expect(heading).toContainText('Authorized test series');
+  await expect(heading).toContainText('S1 E2 · Episode two');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+  await expect(nextCard).toBeFocused();
 });
 
 test('server catalog renders artwork and edits profile category visibility', async ({ page }) => {
@@ -413,7 +597,7 @@ test('server catalog renders artwork and edits profile category visibility', asy
   await expect(categories.getByRole('button', { name: 'Test category' })).toBeVisible();
 });
 
-test('HTTP VOD requires an opt-in that can be saved on an existing connection', async ({ page }) => {
+test('HTTP VOD requires enabling unencrypted media in HTTP portal settings', async ({ page }) => {
   await page.goto('/');
   await page.evaluate(() => (window as any).a3Test.useHttp());
   await page.getByRole('button', { name: /Authorized test movie/ }).click();
@@ -422,9 +606,17 @@ test('HTTP VOD requires an opt-in that can be saved on an existing connection', 
   expect((await commands()).filter((command: PlayerCommand) => command.type === 'load')).toHaveLength(0);
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
-  const setting = page.getByRole('checkbox', { name: 'Allow unencrypted provider media and artwork' });
+  await expect(page.getByRole('checkbox', { name: 'Allow unencrypted provider media and artwork' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Edit Test portal', exact: true }).click();
+  const editDialog = page.getByRole('dialog', { name: 'Edit portal', exact: true });
+  await expect(editDialog.getByRole('checkbox', { name: 'Allow unencrypted provider media and artwork' })).toHaveCount(0);
+  await editDialog.getByLabel('Portal URL', { exact: true }).fill('http://portal.example/stalker_portal');
+  const setting = editDialog.getByRole('checkbox', { name: 'Allow unencrypted provider media and artwork' });
+  await expect(setting).toBeVisible();
   await setting.check();
   await expect(setting).toBeChecked();
+  await editDialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(editDialog).toHaveCount(0);
   await page.getByRole('link', { name: 'Home', exact: true }).click();
   await page.getByRole('button', { name: /Authorized test movie/ }).click();
   await expect.poll(commands).toContainEqual(expect.objectContaining({ type: 'load', media: expect.objectContaining({
@@ -873,12 +1065,19 @@ test('YouTube device sign-in and successful external handoff only mark launched 
   await page.goto('/');
   await page.getByRole('link', { name: 'YouTube', exact: true }).click();
   await page.getByRole('button', { name: 'YouTube Settings' }).click();
+  await expect(page.getByText('No account connected')).toBeVisible();
+  await page.evaluate(() => {
+    (window as any).a3Test.requireYouTubeReauthorization();
+    window.dispatchEvent(new Event('focus'));
+  });
+  await expect(page.getByText('Google authorization needs to be renewed. Connect Google again.')).toBeVisible();
   await page.getByRole('button', { name: 'Connect Google' }).click();
   await expect(page.getByText('ABCD-EFGH', { exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Google device authorization' }).getByText('www.google.com/device', { exact: true })).toBeVisible();
   await page.evaluate(() => (window as any).a3Test.connectYouTube());
   await page.getByRole('button', { name: 'Check connection' }).click();
   await expect(page.getByRole('button', { name: 'Disconnect', exact: true })).toBeVisible();
+  await expect(page.getByText('Reconnect required')).toHaveCount(0);
   await page.getByRole('link', { name: 'YouTube', exact: true }).click();
   const video = page.getByRole('button', { name: /Test YouTube upload/ }).first();
   await video.click({ button: 'right' });
@@ -979,7 +1178,7 @@ test('settings tabs transfer focus to the active panel and back', async ({ page 
   await page.locator('.settings-nav').getByRole('button', { name: 'Local Library', exact: true }).click();
   await expect(page.getByRole('button', { name: '+ Add Folder', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Scan all', exact: true })).toBeDisabled();
-  await expect(page.getByText('Local Library folder configuration, scanning, and playback are scheduled for A5.4.')).toBeVisible();
+  await expect(page.getByText('Local Library folder configuration, scanning, and playback are scheduled for A5.8.')).toBeVisible();
 });
 
 test('profile menu opens on current profile and Down selects the next profile', async ({ page }) => {
@@ -1011,12 +1210,59 @@ test('Favorites has one profile-owned list and no collection navigation', async 
   await expect(page.getByRole('button', { name: 'Collections', exact: true })).toHaveCount(0);
 });
 
+test('settings navigation keeps strict menu, sidebar, card, and modal ordering', async ({ page }) => {
+  await page.goto('/');
+  const settingsLink = page.getByRole('link', { name: 'Settings', exact: true });
+  await settingsLink.click();
+  const portalTab = page.locator('.settings-nav').getByRole('button', { name: 'Portal Management', exact: true });
+  const profileTab = page.locator('.settings-nav').getByRole('button', { name: 'Profile Management', exact: true });
+  const addPortal = page.getByRole('button', { name: '+ Add Portal', exact: true });
+  const editPortal = page.getByRole('button', { name: 'Edit Test portal', exact: true });
+  const portalActions = page.getByRole('button', { name: 'Actions for Test portal', exact: true });
+  const setPassword = page.getByRole('button', { name: 'Set password', exact: true });
+  const resetPin = page.getByRole('button', { name: 'Reset PIN', exact: true });
+
+  await portalTab.focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(settingsLink).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(portalTab).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(profileTab).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(portalTab).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(portalTab).toBeFocused();
+
+  await page.keyboard.press('ArrowRight');
+  await expect(addPortal).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(addPortal).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(editPortal).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(portalActions).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(portalActions).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(editPortal).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(setPassword).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(resetPin).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(resetPin).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(portalTab).toBeFocused();
+});
+
 test('token connection can set and reset its password in Settings', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   const set = page.getByRole('button', { name: 'Set password', exact: true });
   await set.click();
   const dialog = page.getByRole('dialog', { name: 'Set password', exact: true });
+  await dialog.getByLabel('Client token', { exact: true }).fill('test-client-token');
   await dialog.getByLabel('New password', { exact: true }).fill('initial-test-password');
   await dialog.getByLabel('Confirm password', { exact: true }).fill('different-password');
   await expect(dialog.getByRole('button', { name: 'Save password' })).toBeDisabled();
@@ -1026,8 +1272,10 @@ test('token connection can set and reset its password in Settings', async ({ pag
   await page.getByRole('button', { name: 'Reset password', exact: true }).click();
   const reset = page.getByRole('dialog', { name: 'Reset password', exact: true });
   await expect(reset.locator('form.editor')).toBeVisible();
+  const clientToken = reset.getByLabel('Client token', { exact: true });
   const newPassword = reset.getByLabel('New password', { exact: true });
   const confirmPassword = reset.getByLabel('Confirm password', { exact: true });
+  await expect(clientToken).toBeVisible();
   await expect(newPassword).toBeVisible();
   await expect(confirmPassword).toBeVisible();
   const first = (await newPassword.boundingBox())!;
@@ -1039,15 +1287,21 @@ test('token connection can set and reset its password in Settings', async ({ pag
   expect(second.y).toBeGreaterThan(first.y + first.height);
   await reset.getByRole('button', { name: 'Close', exact: true }).focus();
   await page.keyboard.press('ArrowDown');
+  await expect(clientToken).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   await expect(newPassword).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(confirmPassword).toBeFocused();
-  await reset.getByLabel('New password', { exact: true }).fill('replacement-test-password');
-  await reset.getByLabel('Confirm password', { exact: true }).fill('replacement-test-password');
+  await clientToken.fill('wrong-token');
+  await newPassword.fill('replacement-test-password');
+  await confirmPassword.fill('replacement-test-password');
+  await reset.getByRole('button', { name: 'Save password' }).click();
+  await expect(reset.getByRole('alert')).toHaveText('Invalid client token');
+  await clientToken.fill('test-client-token');
   await reset.getByRole('button', { name: 'Save password' }).click();
   await expect(reset).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.filter(
-    (r: any) => r.path === '/api/v1/password' && r.method === 'PUT').length)).toBe(2);
+    (r: any) => r.path === '/api/v1/password' && r.method === 'PUT').length)).toBe(3);
 });
 
 test('Google device authorization renders a large square QR code and readable code', async ({ page }) => {
@@ -1077,7 +1331,9 @@ test('global PIN settings are separate from profile unlock and use aligned crede
   await page.getByRole('button',{name:'Reset PIN',exact:true}).click();
   const pin = page.getByRole('dialog',{name:'Reset PIN'});
   await expect(pin.locator('form.editor')).toBeVisible();
-  await expect(pin.getByLabel('Client token',{exact:true})).toHaveCount(0);
+  const tokenInput = pin.getByLabel('Client token',{exact:true});
+  await expect(tokenInput).toBeVisible();
+  await tokenInput.fill('test-client-token');
   const next = pin.getByLabel('New PIN',{exact:true});
   const confirm = pin.getByLabel('Confirm PIN',{exact:true});
   await next.fill('1234'); await confirm.fill('4321');

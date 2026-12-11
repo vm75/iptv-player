@@ -14,7 +14,7 @@ run-mock:
 
 run-server:
 	npm --prefix apps/web-ui run build:browser
-	cargo run --locked -p media-hub-server -- ~/.config/media-hub/server.json
+	source dist/env.sh && cargo run --locked -p media-hub-server -- ~/.config/media-hub/server.json
 
 test:
 	cargo test --locked --workspace

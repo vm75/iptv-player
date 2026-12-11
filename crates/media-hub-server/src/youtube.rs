@@ -16,7 +16,12 @@ struct Settings { id: String, secret: String, key: LessSafeKey, path: PathBuf }
 struct Pending { device_code: String, user_code: String, url: String, until: Instant, next_poll: Instant, interval: Duration }
 struct Access { token: String, until: Instant }
 #[derive(Default)]
-struct Account { refresh: Option<String>, access: Option<Access>, pending: Option<Pending> }
+struct Account {
+    refresh: Option<String>,
+    access: Option<Access>,
+    pending: Option<Pending>,
+    reauthorization_required: bool,
+}
 
 
 pub struct Youtube {
@@ -58,18 +63,25 @@ fn seal(key: &LessSafeKey, profile: i64, token: &str) -> std::result::Result<Vec
         .map_err(|_| "Cannot encrypt YouTube credentials")?;
     let mut out = nonce.to_vec(); out.extend(data); Ok(out)
 }
-fn unseal(key: &LessSafeKey, profile: i64, mut data: Vec<u8>) -> std::result::Result<String, String> {
+fn unseal(key: &LessSafeKey, profile: i64, data: Vec<u8>) -> std::result::Result<String, String> {
     if data.len() < 28 || data.len() > 16384 { return Err("Invalid encrypted credentials".into()); }
     let nonce: [u8; 12] = data[..12].try_into().map_err(|_| "Invalid nonce")?;
-    let token = key.open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(credential_aad(profile).as_bytes()), &mut data[12..])
+    let open = |aad: &str| {
+        let mut ciphertext = data[12..].to_vec();
+        let token = key.open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(aad.as_bytes()), &mut ciphertext)?;
+        Ok::<_, ring::error::Unspecified>(token.to_vec())
+    };
+    // The rebrand changed the authenticated label for existing profile credentials.
+    let token = open(&credential_aad(profile))
+        .or_else(|_| open(&format!("iptv-youtube-profile-v2:{profile}")))
         .map_err(|_| "Cannot decrypt YouTube credentials")?;
-    String::from_utf8(token.to_vec()).map_err(|_| "Invalid YouTube credentials".into())
+    String::from_utf8(token).map_err(|_| "Invalid YouTube credentials".into())
 }
-fn read_token(config: &Settings, profile: i64) -> std::result::Result<Option<String>, String> {
+fn load_account(config: &Settings, profile: i64) -> std::result::Result<Account, String> {
     let path = credential_path(config, profile);
     let file = match fs::symlink_metadata(&path) {
         Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Account::default()),
         Err(_) => return Err("Cannot inspect YouTube credentials".into()),
     };
     if !file.is_file() || file.len() > 16384 { return Err("Invalid YouTube credential file".into()); }
@@ -77,7 +89,14 @@ fn read_token(config: &Settings, profile: i64) -> std::result::Result<Option<Str
         use std::os::unix::fs::PermissionsExt;
         if file.permissions().mode() & 0o077 != 0 { return Err("YouTube credentials must be owner-only".into()); }
     }
-    Ok(Some(unseal(&config.key, profile, fs::read(&path).map_err(|_| "Cannot read credentials")?)?))
+    let data = fs::read(&path).map_err(|_| "Cannot read YouTube credentials")?;
+    match unseal(&config.key, profile, data) {
+        Ok(refresh) => Ok(Account { refresh: Some(refresh), ..Account::default() }),
+        Err(error) => {
+            eprintln!("YouTube profile {profile}: {error}; authorization required");
+            Ok(Account { reauthorization_required: true, ..Account::default() })
+        }
+    }
 }
 fn save_token(config: &Settings, profile: i64, token: &str) -> Result<()> {
     let path = credential_path(config, profile);
@@ -123,15 +142,19 @@ impl Youtube {
             .build().map_err(|_| "Cannot initialize YouTube HTTP client")?;
         Ok(Self { http, config, profiles: Mutex::new(HashMap::new()) })
     }
+    pub fn is_configured(&self) -> bool { self.config.is_some() }
     fn configured(&self) -> Result<&Settings> { self.config.as_ref().ok_or_else(Error::forbidden) }
     async fn profile(&self, profile: i64) -> Result<Arc<ProfileYoutube>> {
         let mut profiles = self.profiles.lock().await;
         if let Some(state) = profiles.get(&profile) { return Ok(state.clone()); }
         // Never import a server-wide refresh token into an arbitrary profile.
-        let refresh = self.config.as_ref().map(|config| read_token(config, profile))
-            .transpose().map_err(|_| Error::internal())?.flatten();
+        let account = self.config.as_ref().map(|config| load_account(config, profile))
+            .transpose().map_err(|error| {
+                eprintln!("YouTube profile {profile}: {error}");
+                Error::internal()
+            })?.unwrap_or_default();
         let state = Arc::new(ProfileYoutube {
-            account: Mutex::new(Account { refresh, ..Default::default() }),
+            account: Mutex::new(account),
             ..Default::default()
         });
         profiles.insert(profile, state.clone());
@@ -150,11 +173,10 @@ impl Youtube {
         let value = read_json(response).await?;
         if !status.is_success() {
             if value["error"] == "invalid_grant" {
-                match fs::remove_file(credential_path(config, profile)) {
-                    Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(_) => return Err(Error::internal()),
-                }
+                eprintln!("YouTube profile {profile}: Google rejected the saved authorization (invalid_grant); authorization required");
                 account.refresh = None;
                 account.access = None;
+                account.reauthorization_required = true;
             }
             return Err(Error::portal());
         }
@@ -190,8 +212,23 @@ pub async fn status(State(app): State<Shared>, headers: HeaderMap) -> Result<Jso
     let state = app.youtube.profile(grant.profile).await?;
     let account = state.account.lock().await;
     Ok(Json(json!({"configured":app.youtube.config.is_some(),"connected":account.refresh.is_some(),
-        "can_manage":app.youtube.config.is_some(),"pending":account.pending.as_ref().is_some_and(|p| p.until > Instant::now())})))
+        "can_manage":app.youtube.config.is_some(),"pending":account.pending.as_ref().is_some_and(|p| p.until > Instant::now()),
+        "reauthorization_required":account.reauthorization_required})))
 }
+fn google_error_code(value: &Value) -> &'static str {
+    match value["error"].as_str() {
+        Some("invalid_client") => "invalid_client",
+        Some("unauthorized_client") => "unauthorized_client",
+        Some("invalid_scope") => "invalid_scope",
+        Some("invalid_request") => "invalid_request",
+        Some("access_denied") => "access_denied",
+        Some("expired_token") => "expired_token",
+        Some("rate_limit_exceeded") => "rate_limit_exceeded",
+        Some("admin_policy_enforced") => "admin_policy_enforced",
+        _ => "unknown_error",
+    }
+}
+
 pub async fn connect(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
     let config = app.youtube.configured()?;
@@ -215,16 +252,7 @@ pub async fn connect(State(app): State<Shared>, headers: HeaderMap) -> Result<Js
     })?;
     if !status.is_success() {
         // Log only known error codes, never response bodies, tokens, or device codes.
-        let code = match value["error"].as_str() {
-            Some("invalid_client") => "invalid_client",
-            Some("unauthorized_client") => "unauthorized_client",
-            Some("invalid_scope") => "invalid_scope",
-            Some("invalid_request") => "invalid_request",
-            Some("access_denied") => "access_denied",
-            Some("rate_limit_exceeded") => "rate_limit_exceeded",
-            Some("admin_policy_enforced") => "admin_policy_enforced",
-            _ => "unknown_error",
-        };
+        let code = google_error_code(&value);
         eprintln!("YouTube device authorization: Google HTTP {status}, error={code}");
         return Err(Error::portal());
     }
@@ -263,27 +291,38 @@ async fn poll(app: &Shared, profile: i64) -> Result<()> {
         Ok(r) => r,
         Err(_) => { p.interval = (p.interval * 2).min(Duration::from_secs(300)); p.next_poll = Instant::now()+p.interval; return Err(Error::portal()); }
     };
-    let success = response.status().is_success();
-    let transient = response.status().is_server_error() || response.status() == StatusCode::TOO_MANY_REQUESTS;
+    let status = response.status();
+    let success = status.is_success();
+    let transient = status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS;
     let value = read_json(response).await?;
     if !success {
         match value["error"].as_str() {
             Some("authorization_pending") => (),
             Some("slow_down") => { p.interval += Duration::from_secs(5); p.next_poll = Instant::now()+p.interval; }
             _ if transient => { p.interval = (p.interval*2).min(Duration::from_secs(300)); p.next_poll = Instant::now()+p.interval; }
-            _ => { account.pending = None; }
+            _ => {
+                eprintln!("YouTube token polling: Google HTTP {status}, error={}", google_error_code(&value));
+                account.pending = None;
+            }
         }
         return Ok(());
     }
     account.pending = None;
-    if !value["scope"].as_str().unwrap_or("").split_whitespace().any(|s| s == SCOPE) { return Err(Error::forbidden()); }
-    let refresh = value["refresh_token"].as_str().filter(|s| !s.is_empty() && s.len() <= 8192).ok_or_else(Error::portal)?;
+    if !value["scope"].as_str().unwrap_or("").split_whitespace().any(|s| s == SCOPE) {
+        eprintln!("YouTube token polling: authorized scope mismatch");
+        return Err(Error::forbidden());
+    }
+    let refresh = value["refresh_token"].as_str().filter(|s| !s.is_empty() && s.len() <= 8192).ok_or_else(|| {
+        eprintln!("YouTube token polling: missing refresh_token");
+        Error::portal()
+    })?;
     let access = access_from(&value)?;
     save_token(config, profile, refresh)?;
     state.cache.lock().await.clear();
     *state.feed.lock().await = None;
     account.refresh = Some(refresh.into());
     account.access = Some(access);
+    account.reauthorization_required = false;
     for account in app.portals.keys() { app.events.publish(account.clone(),Some(profile),"youtube"); }
     Ok(())
 }
@@ -397,13 +436,15 @@ async fn refresh_feed(app: &Shared, profile: i64) -> Result<Value> {
     use futures_util::{stream, StreamExt};
     let config = app.youtube.configured()?;
     let state = app.youtube.profile(profile).await?;
-    let mut account = state.account.lock().await;
-    if account.refresh.is_none() { return Err(Error::forbidden()); }
+    let token = {
+        let mut account = state.account.lock().await;
+        if account.refresh.is_none() { return Err(Error::forbidden()); }
+        app.youtube.access(&mut account,config,profile).await?
+    };
     let mut cache = state.feed.lock().await;
     if let Some((until, value)) = cache.as_ref() {
         if *until > Instant::now() { return Ok(value.clone()); }
     }
-    let token = app.youtube.access(&mut account,config,profile).await?;
     let mut ids = Vec::new();
     let mut next = None::<String>;
     loop {
@@ -801,6 +842,19 @@ mod tests {
         encrypted[15]^=1; assert!(unseal(&key,1,encrypted).is_err());
         assert!(key_from_hex(&"x".repeat(64)).is_err());
     }
+    #[test]
+    fn opens_pre_rebrand_credentials_for_the_same_profile() {
+        let key = key_from_hex(&"ab".repeat(32)).unwrap();
+        let nonce = [42; 12];
+        let mut ciphertext = b"old refresh token".to_vec();
+        key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce),
+            Aad::from(b"iptv-youtube-profile-v2:1"), &mut ciphertext).unwrap();
+        let mut saved = nonce.to_vec();
+        saved.extend(ciphertext);
+
+        assert_eq!(unseal(&key, 1, saved.clone()).unwrap(), "old refresh token");
+        assert!(unseal(&key, 2, saved).is_err());
+    }
     #[tokio::test]
     async fn connection_state_is_profile_scoped() {
         let service = Youtube {
@@ -830,15 +884,44 @@ mod tests {
             path: dir.join("library.youtube-device.enc"),
         };
         fs::write(&config.path, b"legacy file must not be imported").unwrap();
-        assert!(read_token(&config, 1).unwrap().is_none());
+        let account = load_account(&config, 1).unwrap();
+        assert!(account.refresh.is_none());
+        assert!(!account.reauthorization_required);
         save_token(&config, 1, "one").ok().unwrap();
         save_token(&config, 2, "two").ok().unwrap();
-        assert_eq!(read_token(&config, 1).unwrap().as_deref(), Some("one"));
-        assert_eq!(read_token(&config, 2).unwrap().as_deref(), Some("two"));
+        assert_eq!(load_account(&config, 1).unwrap().refresh.as_deref(), Some("one"));
+        assert_eq!(load_account(&config, 2).unwrap().refresh.as_deref(), Some("two"));
         fs::remove_file(credential_path(&config, 1)).unwrap();
-        assert!(read_token(&config, 1).unwrap().is_none());
-        assert_eq!(read_token(&config, 2).unwrap().as_deref(), Some("two"));
+        assert!(load_account(&config, 1).unwrap().refresh.is_none());
+        assert_eq!(load_account(&config, 2).unwrap().refresh.as_deref(), Some("two"));
         assert!(config.path.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn saved_token_with_wrong_key_allows_reauthorization() {
+        let dir = std::env::temp_dir().join(format!("media-hub-youtube-test-{}", random().ok().unwrap()));
+        fs::create_dir(&dir).unwrap();
+        let mut config = Settings {
+            id: "client".into(), secret: "secret".into(),
+            key: key_from_hex(&"ab".repeat(32)).unwrap(),
+            path: dir.join("library.youtube-device.enc"),
+        };
+        save_token(&config, 1, "old token").ok().unwrap();
+        let path = credential_path(&config, 1);
+        let original = fs::read(&path).unwrap();
+        config.key = key_from_hex(&"cd".repeat(32)).unwrap();
+        save_token(&config, 2, "other profile").ok().unwrap();
+
+        let account = load_account(&config, 1).unwrap();
+        assert!(account.refresh.is_none());
+        assert!(account.reauthorization_required);
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        save_token(&config, 1, "new token").ok().unwrap();
+        let account = load_account(&config, 1).unwrap();
+        assert_eq!(account.refresh.as_deref(), Some("new token"));
+        assert!(!account.reauthorization_required);
+        assert_eq!(load_account(&config, 2).unwrap().refresh.as_deref(), Some("other profile"));
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
