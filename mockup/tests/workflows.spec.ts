@@ -604,3 +604,14 @@ test('YouTube channel icons and Watch Next popup match the shared UI', async ({ 
   await actions.getByRole('button', { name: 'Add to Watch Next' }).click();
   await expect(actions.getByRole('button', { name: 'Add to Watch Next' })).toHaveCount(0);
 });
+
+test('live recording uses the same record and stop controls as production', async ({ page }) => {
+  await page.goto('/#live/sky');
+  const record = page.getByRole('button', { name: 'Start recording', exact: true });
+  await expect(record.locator('[data-icon="record"]')).toBeVisible();
+  await record.click();
+  const stop = page.getByRole('button', { name: 'Stop recording', exact: true });
+  await expect(stop.locator('[data-icon="stop-recording"]')).toBeVisible();
+  await stop.click();
+  await expect(stop).toHaveCount(0);
+});

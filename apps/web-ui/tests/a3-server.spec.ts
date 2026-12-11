@@ -269,7 +269,8 @@ test.beforeEach(async ({ page }) => {
       }
       else if (path === 'transfers') {
         const queued = requests.some(req => req.path === '/api/v1/transfers' && req.method === 'POST');
-        data = request.method === 'POST' ? { id: 1 } : { items: queued ? [{
+        const recording = requests.some(req => req.path === '/api/v1/transfers' && req.method === 'POST' && req.body?.kind === 'live');
+        data = request.method === 'POST' ? { id: 1 } : { items: recording ? [{ id: 1, title: channel.title, kind: 'live', state: 'running', bytes: 1024 }] : queued ? [{
           id: 1, title: 'Archived match', kind: 'catchup', state: 'queued', bytes: 0,
           archive: { channel: 'l1', channel_title: channel.title, start: 1700000000 },
         }] : [] };
@@ -1844,4 +1845,14 @@ test('category editor does not offer parental classification overrides', async (
   const editor=page.getByRole('dialog',{name:'Edit categories',exact:true});
   await expect(editor.getByRole('checkbox').first()).toBeVisible();
   await expect(editor.getByRole('combobox')).toHaveCount(0);
+});
+
+test('live recording uses record and stop glyphs instead of download', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Live TV', exact: true }).click();
+  const record = page.getByRole('button', { name: 'Start recording', exact: true });
+  await expect(record.locator('[data-icon="record"]')).toBeVisible();
+  await record.click();
+  await expect(page.getByRole('button', { name: 'Stop recording', exact: true }).locator('[data-icon="stop-recording"]')).toBeVisible();
+  await expect(page.locator('.download-row')).toContainText('Recording');
 });

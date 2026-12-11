@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { Circle, ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Settings, Volume2, VolumeX } from 'lucide-react';
+import { ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Settings, Volume2, VolumeX } from 'lucide-react';
 import { channels, clock, getMedia, recorded, times, type Media } from './catalog';
 import { Categories, useBrowse } from './library';
 import { isDirectionalSelection } from './navigation';
 import { useSession } from './session';
-import { ActionDialog, Artwork, Button, DownloadGlyph, Empty, Favorite, Heading, HoldButton, IconButton, MaterialIcon, Meter, Row } from './ui';
+import { ActionDialog, Artwork, Button, DownloadGlyph, RecordGlyph, Empty, Favorite, Heading, HoldButton, IconButton, MaterialIcon, Meter, Row } from './ui';
 
 function isTvLayout() {
   return new URLSearchParams(window.location.search).get('layout') === 'tv';
@@ -246,7 +246,7 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
         <div className="live-title"><h2>{channel.title}</h2><div className="live-channel-actions">
           <IconButton className="detail-icon-action" label="Play channel" onClick={event => { opener.current = event.currentTarget; setPlaying(true); setFull(true); }}><Play fill="currentColor" /></IconButton>
           {channel.catchup && <IconButton className="detail-icon-action" label="Open catch-up" onClick={() => go(`catchup/${channel.id}`)}><History /></IconButton>}
-          <IconButton className="detail-icon-action" label="Record channel" onClick={() => { download(channel, `recording-${channel.id}`, 'Live TV recording'); go('downloads'); }}><Circle fill="currentColor" /></IconButton>
+          <IconButton className="detail-icon-action" label="Start recording" onClick={() => { download(channel, `recording-${channel.id}`, 'Live TV recording'); go('downloads'); }}><RecordGlyph /></IconButton>
         </div></div>
         <p className="muted">{channel.id === 'sky' ? 'Premier League: Man City vs Liverpool' : 'Now playing · Live programming'}</p>
         <div className="epg-progress"><span>14:00 – 16:00</span><Meter value={.68} /><span className="accent">Live</span></div>

@@ -59,6 +59,8 @@ export function MaterialIcon({ name, className = '' }: { name: MaterialIconName;
 }
 
 export function DownloadGlyph() { return <MaterialIcon name="download" />; }
+export function RecordGlyph() { return <svg className="material-icon recording-glyph" data-icon="record" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="7" fill="#ef5350" /></svg>; }
+export function StopRecordingGlyph() { return <svg className="material-icon recording-glyph" data-icon="stop-recording" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="5" width="14" height="14" rx="1" fill="#ef5350" /></svg>; }
 export function WatchNextGlyph() { return <MaterialIcon name="playlist_add" />; }
 
 export function Filter({ label, value, change }: { label: string; value: string; change: (value: string) => void }) {

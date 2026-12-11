@@ -3,7 +3,7 @@ import { Edit3, FolderOpen, MoreHorizontal, RefreshCw, Trash2 } from 'lucide-rea
 import { getMedia, groups, sections, type Section } from './catalog';
 import { matches, type Modal, useSession } from './session';
 import { emptyProfile, toggle, type DownloadStatus, type LibraryMediaType, type Portal } from './store';
-import { Button, Dialog, DownloadGlyph, Empty, Filter, Heading, IconButton, MaterialIcon, Meter, Row, Tabs } from './ui';
+import { Button, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Filter, Heading, IconButton, MaterialIcon, Meter, Row, Tabs } from './ui';
 
 export function ManageCategories() {
   const { profile, updateProfile } = useSession();
@@ -266,12 +266,12 @@ export function Downloads() {
     <div className="panel storage"><header><strong>Server storage</strong><strong>240 GB free of 1 TB</strong></header><Meter value={.76} /><small>Server volume · Shared library</small></div>
     <Tabs options={statusTabs.map((name, index): [string, string] => [name, index === 4 ? name : `${name} (${state.downloads.filter(item => index === 0 || item.status === (index === 1 ? 'Downloading' : name)).length})`])} value={tab} change={setTab} />
     <div className="panel download-list">{items.length ? items.map(item => <div className="download-row" key={item.id}>
-      <span className="download-icon"><DownloadGlyph /></span><div><strong>{getMedia(item.mediaId).title}</strong><small>{item.detail}</small></div>
-      <div><span className="accent">{item.status}</span><Meter value={item.percent / 100} /><small>{item.size}</small></div>
+      <span className="download-icon">{item.id.startsWith('recording-') ? <RecordGlyph /> : <DownloadGlyph />}</span><div><strong>{getMedia(item.mediaId).title}</strong><small>{item.detail}</small></div>
+      <div><span className="accent">{item.id.startsWith('recording-') && item.status === 'Downloading' ? 'Recording' : item.status}</span><Meter value={item.percent / 100} /><small>{item.size}</small></div>
       <div className="download-actions"><Button onClick={() => {
         if (item.status === 'Completed') { start(getMedia(item.mediaId)); return; }
-        setState(current => ({ ...current, downloads: item.status === 'Queued' ? current.downloads.filter(entry => entry.id !== item.id) : current.downloads.map(entry => entry.id === item.id ? { ...entry, status: next[item.status] ?? item.status } : entry) }));
-      }}>{item.status === 'Downloading' ? <><MaterialIcon name="pause" />Pause</> : item.status === 'Completed' ? <><MaterialIcon name="play_arrow" />Play</> : item.status === 'Queued' ? <><MaterialIcon name="close" />Cancel</> : item.status === 'Failed' ? <><MaterialIcon name="refresh" />Retry</> : <><MaterialIcon name="play_arrow" />Resume</>}</Button>
+        setState(current => ({ ...current, downloads: item.status === 'Queued' ? current.downloads.filter(entry => entry.id !== item.id) : current.downloads.map(entry => entry.id === item.id ? { ...entry, status: entry.id.startsWith('recording-') && item.status === 'Downloading' ? 'Completed' : next[item.status] ?? item.status } : entry) }));
+      }}>{item.status === 'Downloading' ? item.id.startsWith('recording-') ? <><StopRecordingGlyph />Stop recording</> : <><MaterialIcon name="pause" />Pause</> : item.status === 'Completed' ? <><MaterialIcon name="play_arrow" />Play</> : item.status === 'Queued' ? <><MaterialIcon name="close" />Cancel</> : item.status === 'Failed' ? <><MaterialIcon name="refresh" />Retry</> : <><MaterialIcon name="play_arrow" />Resume</>}</Button>
       <IconButton label={`Delete ${getMedia(item.mediaId).title} download`} onClick={() => setState(current => ({ ...current, downloads: current.downloads.filter(entry => entry.id !== item.id) }))}><Trash2 /></IconButton></div>
     </div>) : <Empty>No downloads in this view</Empty>}</div>
   </div>;

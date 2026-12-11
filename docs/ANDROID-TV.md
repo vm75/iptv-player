@@ -148,3 +148,5 @@ Android TV tries installed SmartTube variants first, followed by PipePipe (F-Dro
 ### Adult channel visibility
 
 Live TV adult-content classification is automatic, using provider flags and category names. Manage visibility through Settings → Profile Management → Enable adult channels, protected by the global parental PIN. Edit categories only manages ordinary category visibility, independent of parental access. No manual classification overrides are supported.
+
+Live TV uses a red record circle for Start recording. In Downloads, a running live recording has a red stop square and Stop recording action. Movies, episodes and catch-up retain download icons. The existing transfer workflow is unchanged.

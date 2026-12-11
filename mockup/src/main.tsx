@@ -196,7 +196,7 @@ function App() {
     setState(current => {
       const existing = current.downloads.find(entry => entry.id === id);
       if (existing && existing.status !== 'Completed' && existing.status !== 'Failed') return current;
-      const entry = { id, mediaId: item.id, detail, status: 'Queued' as const, percent: 0, size: 'Waiting' };
+      const entry = { id, mediaId: item.id, detail, status: id.startsWith('recording-') ? 'Downloading' as const : 'Queued' as const, percent: 0, size: id.startsWith('recording-') ? 'Recording' : 'Waiting' };
       return { ...current, downloads: existing ? current.downloads.map(row => row.id === id ? entry : row) : [...current.downloads, entry] };
     });
     setNotice(`${item.title} added to Downloads`);

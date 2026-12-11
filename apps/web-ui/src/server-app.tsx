@@ -7,7 +7,7 @@ import { ServerPlayback } from './server-playback';
 import { browseSelectionDelay, captureFocus, deferBrowseRead, focusSection, isDirectionalSelection, selectionOrigin, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
 import { isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
-import { ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph } from './ui';
+import { ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph } from './ui';
 import { clock, type Media } from './catalog';
 import { launchYouTubeVideo, ServerYouTube, YouTubeSettings, VideoDetails, usePage } from './server-youtube';
 import logoUrl from './logo.png';
@@ -886,7 +886,7 @@ function LivePreviewPanel({ api, channel, playback, full, openFullscreen, exitFu
       actions: <>
         {channel.catchup && <IconButton className="detail-icon-action" label="Catch-up" onClick={() => openCatchup(channel)}><History /></IconButton>}
         {capabilities.value?.transfers === true && <TransferButton api={api} selection={{ kind: 'live', id: channel.id }}
-          label="Record" notice={notice} after={openDownloads} />}
+          label="Start recording" notice={notice} after={openDownloads} />}
         <Favorite keyboard title={channel.title} active={channel.favorite} action={() => favorite(channel)} />
       </>,
     }} />;
@@ -1276,7 +1276,7 @@ function TransferButton({ api, selection, label, notice, after }: {
     finally { setBusy(false); }
   }
   return <IconButton className="detail-icon-action" label={busy ? 'Queuing…' : label}
-    disabled={busy} aria-busy={busy} onClick={() => void enqueue()}><DownloadGlyph /></IconButton>;
+    disabled={busy} aria-busy={busy} onClick={() => void enqueue()}>{selection.kind === 'live' ? <RecordGlyph /> : <DownloadGlyph />}</IconButton>;
 }
 
 const transferStatusTabs = ['All', 'Active', 'Completed', 'Queued', 'Failed / canceled'] as const;
@@ -1349,15 +1349,15 @@ function ServerDownloads({ api, revisions, retry, play, notice }: Actions) {
       {result.error && <Status result={result} retry={retry} />}
       {result.loading && !result.value && <Status result={result} retry={retry} />}
       <div className="panel download-list">{items.length ? items.map(job => <div className="download-row" key={job.id}>
-        <span className="download-icon"><DownloadGlyph /></span>
+        <span className="download-icon">{job.kind === 'live' ? <RecordGlyph /> : <DownloadGlyph />}</span>
         <div><strong>{job.title}</strong>
           {job.archive && <small>{job.archive.channel_title} · {new Date(job.archive.start * 1000).toLocaleString([], {
             dateStyle: 'medium', timeStyle: 'short',
           })}</small>}
           <small>{(job.kind === 'live' ? 'Recording' : 'Download') + (job.error ? ' · ' + job.error : '')}</small></div>
-        <div><span className="accent">{stateLabel(job.state)}</span><Meter value={job.state === 'complete' ? 1 : job.state === 'running' ? 0.5 : 0} /><small>{size(job.bytes)}</small></div>
+        <div><span className="accent">{job.kind === 'live' && job.state === 'running' ? 'Recording' : stateLabel(job.state)}</span><Meter value={job.state === 'complete' ? 1 : job.state === 'running' ? 0.5 : 0} /><small>{size(job.bytes)}</small></div>
         <div className="download-actions">
-          {['queued', 'running'].includes(job.state) && <Button disabled={busy} onClick={() => void change(job, 'stop')}>{job.kind === 'live' && job.state === 'running' ? 'Stop recording' : 'Cancel'}</Button>}
+          {['queued', 'running'].includes(job.state) && <Button disabled={busy} onClick={() => void change(job, 'stop')}>{job.kind === 'live' && job.state === 'running' ? <><StopRecordingGlyph />Stop recording</> : 'Cancel'}</Button>}
           {job.state === 'complete' && <Button onClick={() => open(job)}>Play</Button>}
           {job.kind !== 'live' && ['failed', 'canceled'].includes(job.state) && <Button disabled={busy} onClick={() => void change(job, 'retry')}>Retry</Button>}
           <IconButton className="detail-icon-action" label={`Delete ${job.title}`} disabled={busy} onClick={() => setDeleting(job)}><Trash2 /></IconButton>
