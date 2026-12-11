@@ -1,8 +1,14 @@
 name: Version consistency
 on:
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
 permissions:
   contents: read
 jobs:

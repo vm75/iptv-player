@@ -13,6 +13,7 @@ on:
       - 'apps/desktop/Cargo.toml'
       - 'scripts/container-smoke.sh'
       - '.github/workflows/container.yml'
+      - '!**/*.md'
   workflow_dispatch:
 permissions:
   contents: read

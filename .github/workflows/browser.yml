@@ -10,6 +10,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/browser.yml'
+      - '!**/*.md'
   pull_request:
     paths: *browser_paths
   workflow_dispatch:

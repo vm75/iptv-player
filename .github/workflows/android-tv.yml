@@ -10,6 +10,7 @@ on:
       - '.github/workflows/android-tv.yml'
       - 'scripts/sign-release-apk.sh'
       - 'scripts/gradle-ci.sh'
+      - '!**/*.md'
   pull_request:
     paths: *tv_paths
 concurrency:
