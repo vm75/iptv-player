@@ -13,7 +13,7 @@ export function ManageCategories() {
   const names = section === 'Live TV' ? ['News', 'Sports', 'Adult', 'Religion', 'Shopping', ...group.values.slice(2).map(([name]) => name)] : [...group.values, ...group.extra].map(([name]) => name);
   return <div className="list-page category-page"><Heading title="Manage Categories" subtitle="Show or hide categories from navigation and search." />
     <Tabs options={sections} value={section} change={value => setSection(value as Section)} /><Filter label="Filter categories..." value={text} change={setText} />
-    <div className="rows">{[group.all, 'Favorites', ...names].filter(name => matches(name, text)).map(name => {
+    <div className="rows">{[group.all, 'Favorites', ...names].filter(name => matches(name, text) && (section !== 'Live TV' || name !== 'Adult' || profile.adultUnlocked)).map(name => {
       const fixed = name === group.all || name === 'Favorites';
       const visible = !profile.excluded[section].includes(name);
       return <Row key={name} title={name} detail={name === group.all ? 'Always shown' : visible ? 'Visible' : 'Excluded'} trailing={
@@ -30,7 +30,7 @@ function ManagementHeading({ title, subtitle, children }: { title: string; subti
 export function Profiles() {
   const { state, setModal, setState } = useSession();
   return <div className="list-page"><ManagementHeading title="Profile Management" subtitle="Manage IPTV profiles, favorites and history per profile."><Button primary onClick={() => setModal({ type: 'profile' })}>+ Add Profile</Button></ManagementHeading>
-    <div className="rows">{state.profiles.map((profile, index) => <Row key={index} title={profile.name} open={() => setState(current => ({ ...current, active: index }))} detail={index === state.active ? 'Active · Last used now' : index === 2 ? 'Last used 1 week ago' : 'Last used 2 days ago'}
+    <div className="rows">{state.profiles.map((profile, index) => <Row key={index} title={profile.name} open={() => setState(current => ({ ...current, active: index, profiles: current.profiles.map(entry => ({ ...entry, adultUnlocked: false })) }))} detail={index === state.active ? 'Active' : 'Switch profile'}
       trailing={<IconButton label={`Edit ${profile.name}`} onClick={() => setModal({ type: 'profile', index })}><Edit3 /></IconButton>} />)}</div>
   </div>;
 }
@@ -161,7 +161,7 @@ function PortalCredentials() {
       parentalPin: value,
       profiles: current.profiles.map(profile => ({
         ...profile,
-        excluded: { ...profile.excluded, 'Live TV': [...new Set([...profile.excluded['Live TV'], 'Adult'])] },
+        adultUnlocked: false,
       })),
     }));
     setNotice(isPin ? 'PIN saved. Adult channels are locked for all profiles.' : 'Demo password reset.');
@@ -364,7 +364,7 @@ export function ModalView({ modal }: { modal: Modal }) {
   const { profile, updateProfile, setModal, state, setState, download } = useSession();
   const [skip, setSkip] = useState(true);
   const [name, setName] = useState(modal.type === 'profile' && modal.index !== undefined ? state.profiles[modal.index].name : '');
-  const adultWasEnabled = modal.type === 'profile' && modal.index !== undefined && !state.profiles[modal.index].excluded['Live TV'].includes('Adult');
+  const adultWasEnabled = modal.type === 'profile' && modal.index !== undefined && !!state.profiles[modal.index].adultUnlocked;
   const [adultEnabled, setAdultEnabled] = useState(adultWasEnabled);
   const [adultPin, setAdultPin] = useState('');
   const [adultPinError, setAdultPinError] = useState(false);
@@ -373,7 +373,7 @@ export function ModalView({ modal }: { modal: Modal }) {
   if (modal.type === 'categories') {
     const { section } = modal;
     const group = groups[section];
-    const names = (section === 'Live TV' ? [...group.values.slice(0, 6), ...group.extra, ...group.values.slice(6)] : [...group.values, ...group.extra]).map(([value]) => value);
+    const names = [...group.values, ...group.extra].map(([value]) => value).filter(value => section !== 'Live TV' || value !== 'Adult' || profile.adultUnlocked).sort((a,b) => a.localeCompare(b));
     return <Dialog title="Edit categories" className="category-dialog" close={close}>
       <p className="muted">{section === 'TV Series' ? 'TV Shows' : section} · Choose which categories appear in browsing and search.</p>
       <div className="checkbox-list">{names.map(value => {
@@ -411,18 +411,17 @@ export function ModalView({ modal }: { modal: Modal }) {
     }
     setState(current => {
       const entry = index === undefined ? emptyProfile(name.trim()) : current.profiles[index];
-      const excluded = entry.excluded['Live TV'].filter(category => category !== 'Adult');
       const next = {
         ...entry,
         name: name.trim(),
-        excluded: { ...entry.excluded, 'Live TV': adultEnabled ? excluded : [...excluded, 'Adult'] },
+        adultUnlocked: adultEnabled,
       };
       return { ...current, profiles: index === undefined ? [...current.profiles, next] : current.profiles.map((profile, i) => i === index ? next : profile) };
     });
     close();
   }
   return <Dialog title={`${editing ? 'Edit' : 'Add'} profile`} close={close}>
-    <form className="editor" onSubmit={submit}><label>Name<input required value={name} onChange={event => setName(event.target.value)} /></label>
+    <form className="editor" onSubmit={submit}><label>Profile name<input required value={name} onChange={event => setName(event.target.value)} /></label>
       <label className="editor-checkbox"><input type="checkbox" checked={adultEnabled} onChange={event => {
         setAdultEnabled(event.target.checked);
         setAdultPin('');

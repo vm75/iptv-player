@@ -81,9 +81,9 @@ export function Categories({ section, value, change }: { section: Section; value
   const { profile, setModal } = useSession();
   const group = groups[section];
   const count = { 'Live TV': 24, Movies: 58, 'TV Series': 42 }[section];
-  const rows: [string, string][] = [[group.all, group.total], ['Favorites', group.favorites], ...[...group.values, ...group.extra].filter(([key]) => !profile.excluded[section].includes(key))];
+  const rows: [string, string][] = [[group.all, group.total], ['Favorites', group.favorites], ...[...group.values, ...group.extra].filter(([key]) => !profile.excluded[section].includes(key) && (section !== 'Live TV' || key !== 'Adult' || profile.adultUnlocked))];
   return <aside className="panel categories" data-browse-pane="categories">
-    <header><h3>Categories ({count})</h3><IconButton data-list-config label={`Manage ${section} categories`} onClick={() => setModal({ type: 'categories', section })}><Settings /></IconButton></header>
+    <header><h3>Categories ({count})</h3><IconButton data-list-config label="Edit categories" onClick={() => setModal({ type: 'categories', section })}><Settings /></IconButton></header>
     {rows.map(([label, total]) => <Button selectOnFocus key={label} primary={value === label} aria-pressed={value === label} onClick={() => { if (value !== label) change(label); }}>{label === 'Favorites' ? <Heart size={14} /> : label === group.all ? <ListVideo size={16} /> : null}{label}<small>{total}</small></Button>)}
   </aside>;
 }

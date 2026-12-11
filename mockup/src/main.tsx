@@ -72,7 +72,7 @@ function Sidebar({ active }: { active: string }) {
           if (document.activeElement !== (event.shiftKey ? first : last)) return;
           event.preventDefault();
           (event.shiftKey ? last : first).focus();
-        }}>{state.profiles.map((entry, index) => <Button key={index} primary={state.active === index} onClick={() => { setState(current => ({ ...current, active: index })); setExpanded(false); }}>{entry.name}</Button>)}
+        }}>{state.profiles.map((entry, index) => <Button key={index} primary={state.active === index} onClick={() => { setState(current => ({ ...current, active: index, profiles: current.profiles.map(entry => ({ ...entry, adultUnlocked: false })) })); setExpanded(false); }}>{entry.name}</Button>)}
         <Button onClick={() => visit('settings/Profile Management')}><Users />Manage profiles</Button></dialog>}
     </div><nav aria-label="Main navigation">{links.map(([id, label, Icon]) =>
       <a key={id} data-navigation="select-on-focus" data-nav-child={id === 'catchup' ? 'live' : undefined} data-feature={id === 'catchup' ? 'live' : id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={event => { event.preventDefault(); visit(id); }}>{id === 'downloads' ? <DownloadGlyph /> : <Icon />}<span>{label}</span></a>)}
@@ -161,6 +161,7 @@ function App() {
         return { ...current, downloads: current.downloads.map(entry => {
           if (entry.id === next) return { ...entry, status: 'Downloading', size: 'Starting transfer…' };
           if (entry.status !== 'Downloading') return entry;
+          if (entry.id.startsWith('recording-')) return { ...entry, size: 'Recording' };
           const percent = Math.min(entry.percent + 5, 100);
           return { ...entry, percent, status: percent === 100 ? 'Completed' : 'Downloading', size: percent === 100 ? 'Available on server' : `${percent}% transferred` };
         }) };
@@ -176,7 +177,7 @@ function App() {
     updateProfile(current => ({ ...current, favorites: toggle(current.favorites, id) }));
   }
   function visible(item: Media) {
-    return item.kind === 'YouTube' ? state.google : !profile.excluded[item.kind].includes(item.category);
+    return item.kind === 'YouTube' ? state.google : !profile.excluded[item.kind].includes(item.category) && (item.kind !== 'Live TV' || item.category !== 'Adult' || !!profile.adultUnlocked);
   }
   function open(item: Media) {
     if (item.kind === 'Live TV') {

@@ -11,6 +11,7 @@ export interface Profile {
   excluded: Record<Section, string[]>;
   channelFavorites: string[];
   youtubeHiddenChannels?: string[];
+  adultUnlocked?: boolean;
 }
 export type DownloadStatus = 'Downloading' | 'Completed' | 'Queued' | 'Failed' | 'Paused';
 export interface Download {
@@ -54,7 +55,7 @@ export interface State {
   settings: Record<string, string>;
 }
 export const emptyProfile = (name: string): Profile => ({
-  name, favorites: [], progress: {}, history: [], excluded: excludedDefaults, channelFavorites: [],
+  name, favorites: [], progress: {}, history: [], excluded: excludedDefaults, channelFavorites: [], adultUnlocked: false,
 });
 const seed: State = {
   active: 0,
@@ -86,7 +87,13 @@ export function useStore() {
   const [state, setState] = useState<State>(() => {
     try {
       const saved = localStorage.getItem(storageKey);
-      return saved ? { ...seed, ...JSON.parse(saved) } : seed;
+      if (!saved) return seed;
+      const restored: State = { ...seed, ...JSON.parse(saved) };
+      return { ...restored, profiles: restored.profiles.map(profile => ({
+        ...profile,
+        excluded: profile.adultUnlocked === undefined ? { ...profile.excluded, 'Live TV': profile.excluded['Live TV'].filter(name => name !== 'Adult') } : profile.excluded,
+        adultUnlocked: false,
+      })) };
     } catch {
       return seed;
     }

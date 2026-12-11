@@ -59,7 +59,7 @@ test('browse, hide categories, search, favorite and switch profile', async ({ pa
   await page.goto('/#movies');
   await page.getByRole('searchbox', { name: 'Filter movies' }).fill('dune');
   await expect(page.getByRole('button', { name: 'Dune: Part Two', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Manage Movies categories' }).click();
+  await page.getByRole('button', { name: 'Edit categories' }).click();
   await page.getByRole('checkbox', { name: /Sci-Fi/ }).uncheck();
   await page.getByRole('button', { name: 'Done', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Dune: Part Two', exact: true })).toHaveCount(0);
@@ -268,7 +268,7 @@ test('mobile layouts and TV directional focus', async ({ page }) => {
   expect(await page.locator(':focus-visible').count()).toBe(1);
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Live TV', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Manage Live TV categories' }).click();
+  await page.getByRole('button', { name: 'Edit categories' }).click();
   await page.keyboard.press('ArrowDown');
   expect(await page.getByRole('dialog').locator(':focus').count()).toBe(1);
   await page.keyboard.press('Escape');
@@ -620,7 +620,7 @@ test('live recording uses the same record and stop controls as production', asyn
 test('category dialog uses a full inset focus ring and immediate save in both layouts', async ({ page }) => {
   for (const layout of ['', '?layout=tv']) {
     await page.goto('/' + layout + '#movies');
-    await page.getByRole('button', { name: 'Manage Movies categories' }).click();
+    await page.getByRole('button', { name: 'Edit categories' }).click();
     const editor = page.getByRole('dialog', { name: 'Edit categories' });
     const checkbox = editor.getByRole('checkbox').first();
     await page.keyboard.press('Tab');
@@ -639,7 +639,7 @@ test('category dialog uses a full inset focus ring and immediate save in both la
     await page.keyboard.press('Space');
     await expect(checkbox).toBeChecked({ checked: !before });
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'Manage Movies categories' }).click();
+    await page.getByRole('button', { name: 'Edit categories' }).click();
     await expect(checkbox).toBeChecked({ checked: !before });
     await editor.getByRole('button', { name: 'Done', exact: true }).click();
   }
