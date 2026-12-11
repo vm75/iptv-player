@@ -966,8 +966,8 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   }, [result.value, text]);
   const remembered = lastLiveChannels.get(memoryKey(category));
   const fallbackChannel = items.find(item => item.id === remembered?.id) ?? items[0];
-  const channel = preview ?? fallbackChannel;
-  const selectedChannelId = focused?.id ?? channel?.id;
+  const channel = full ? preview ?? fallbackChannel : preview && items.some(item => item.id === preview.id) ? preview : fallbackChannel;
+  const selectedChannelId = focused && items.some(item => item.id === focused.id) ? focused.id : channel?.id;
   function selectChannel(item: ServerItem) {
     // Highlight now; debounce only the actual stream/EPG switch.
     setPreview(old => old ?? channel);

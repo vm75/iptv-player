@@ -162,17 +162,19 @@ function PlaybackOverlay({
   </>;
 }
 
+const mockLiveSelections = new Map<string, string>();
+
 export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
-  const { route, go, open, profile, favorite, download } = useSession();
+  const { route, go, open, profile, favorite, download, state } = useSession();
   const { tools, category, setCategory, items: available, list, more } = useBrowse('Live TV');
   const selected = getMedia(route[1] ?? 'sky');
-  const lastChannels = useRef(new Map<string, string>());
-  const channel = available.find(item => item.id === route[1]) ?? available.find(item => item.id === lastChannels.current.get(category)) ?? available[0] ?? selected;
+  const memoryKey = (name: string) => JSON.stringify([state.active, name]);
+  const channel = available.find(item => item.id === route[1]) ?? available.find(item => item.id === mockLiveSelections.get(memoryKey(category))) ?? available[0] ?? selected;
   function changeCategory(next: string) {
     if (next === category) return;
-    lastChannels.current.set(category, channel.id);
+    if (available.length) mockLiveSelections.set(memoryKey(category), channel.id);
     setCategory(next);
-    go(`live/${lastChannels.current.get(next) ?? ''}`.replace(/\/$/, ''), true);
+    go(`live/${mockLiveSelections.get(memoryKey(next)) ?? ''}`.replace(/\/$/, ''), true);
   }
   const [playing, setPlaying] = useState(true);
   const [muted, setMuted] = useState(false);
@@ -210,18 +212,18 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
           <HoldButton data-navigation="preview-on-focus" aria-current={channel.id === item.id || undefined}
             onFocus={() => {
               if (!isDirectionalSelection() || item.id === channel.id || full || actionChannel) return;
-              lastChannels.current.set(category, item.id);
+              mockLiveSelections.set(memoryKey(category), item.id);
               go(`live/${item.id}`, true);
             }}
             onHold={() => setActionChannel(item)}
-            onClick={() => { lastChannels.current.set(category, item.id); open(item); }}>
+            onClick={() => { mockLiveSelections.set(memoryKey(category), item.id); open(item); }}>
             <small>{String(channels.indexOf(item) + 1).padStart(3, '0')}</small><b>{item.logo || <MaterialIcon name="crop_16_9" />}</b><span>{item.title}{item.catchup && <small className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up</small>}</span>
           </HoldButton><Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />
         </div>) : <Empty />}
         {more}
       </section>
       <section className="live-preview" data-browse-pane="preview">
-        {full ? <div ref={overlayRef} className="live-video fixture-fullscreen player-overlay">
+        {!available.length ? <Empty>No channels available.</Empty> : <>{full ? <div ref={overlayRef} className="live-video fixture-fullscreen player-overlay">
           <PlaybackOverlay
             title={channel.title}
             subtitle={<p className="muted">{channel.id === 'sky' ? 'Premier League: Man City vs Liverpool' : 'Now playing · Live programming'}</p>}
@@ -250,6 +252,7 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
         <div className="epg-progress"><span>14:00 – 16:00</span><Meter value={.68} /><span className="accent">Live</span></div>
         <h3>Upcoming programs</h3>
         {['Premier League Highlights', 'Football Today', 'EFL: Leicester vs Leeds', 'The Locker Room'].map((name, i) => <div className="epg-row" key={name}><span>{['16:00 – 17:00', '17:00 – 18:00', '18:00 – 20:00', '20:00 – 21:00'][i]}</span>{channel.id === 'sky' ? name : ['Afternoon update', 'Today on TV', 'Evening program', 'Late edition'][i]}</div>)}
+        </>}
       </section>
     </div>
     {actionChannel && <ActionDialog title={actionChannel.title} subtitle="Live TV · Channel" close={() => setActionChannel(null)} actions={[

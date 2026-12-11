@@ -549,3 +549,69 @@ test('browser player supports Up/Down cycling for live TV and shows without focu
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Series', exact: true }).first()).toBeVisible();
 });
+
+test('browser Live TV selection is immediate and category switching restores the last channel', async ({ page }) => {
+  await signIn(page, 'b'.repeat(64));
+  await expect(page.getByText('Server connected')).toBeVisible();
+  await page.route('**/api/v1/catalog?*', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    if (new URL(route.request().url()).searchParams.get('kind') === 'live' && data.items?.length === 1)
+      data.items.push({ ...data.items[0], id: '2', title: 'Sports', channel_number: 13 });
+    await route.fulfill({ response, json: data });
+  });
+  await page.route('**/api/v1/browser/playback', async route => {
+    if (route.request().postDataJSON()?.id === '2') {
+      await route.fulfill({ json: { id: 99, url: '/api/v1/browser/stream/reader/missing', resume: 0, lease_seconds: 120, hls: false } });
+    } else await route.continue();
+  });
+  await page.getByRole('link', { name: 'Live TV', exact: true }).click();
+  const channels = page.locator('.channel-list');
+  const news = channels.getByRole('button', { name: 'News', exact: true });
+  const sports = channels.getByRole('button', { name: 'Sports', exact: true });
+  await expect(news).toHaveAttribute('aria-current', 'true');
+  await news.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(sports).toBeFocused();
+  await expect(sports).toHaveAttribute('aria-current', 'true');
+  await expect(sports).toHaveCSS('outline-style', 'none');
+  await expect(page.locator('.live-title h2')).toHaveText('Sports');
+  const categories = page.locator('.categories');
+  await categories.locator('button[data-focus-id^="category:"]').first().click();
+  await expect(news).toHaveAttribute('aria-current', 'true');
+  await categories.getByRole('button', { name: 'All Channels', exact: true }).click();
+  await expect(sports).toHaveAttribute('aria-current', 'true');
+  await expect(page.locator('.live-title h2')).toHaveText('Sports');
+});
+
+test('browser YouTube grid scrolls row by row while Down is held', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.route('**/api/v1/youtube/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    let data: unknown = { items: [] };
+    if (path.endsWith('/status')) data = { configured: true, connected: true, can_manage: true, pending: false };
+    if (path.endsWith('/videos')) data = { items: Array.from({ length: 48 }, (_, i) => ({
+      id: 'video' + String(i).padStart(6, '0'), title: 'Video ' + i, channel: 'Channel', published: '2026-01-01'
+    })) };
+    await route.fulfill({ json: data });
+  });
+  await signIn(page);
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  const feed = page.locator('.youtube-feed');
+  const cards = feed.locator('.card-link');
+  await expect(cards).toHaveCount(48);
+  await expect(feed).toHaveCSS('overflow-y', 'auto');
+  await expect(feed).toHaveCSS('scrollbar-width', 'auto');
+  await cards.first().focus();
+  const position = () => feed.evaluate(el => document.activeElement!.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop);
+  let previous = await position();
+  try {
+    for (let i = 0; i < 5; i++) {
+      await page.keyboard.down('ArrowDown');
+      const next = await position();
+      expect(next).toBeGreaterThan(previous + 5);
+      previous = next;
+    }
+  } finally { await page.keyboard.up('ArrowDown'); }
+  await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+});

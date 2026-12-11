@@ -966,8 +966,9 @@ dialog::backdrop { background: #080a10a8; }
 [data-navigation="preview-on-focus"][aria-current="true"]:focus-visible {
   outline: none;
   filter: none;
-  background: color-mix(in srgb, var(--accent) 46%, var(--panel));
-  box-shadow: inset 4px 0 0 var(--accent);
+  background: color-mix(in srgb, var(--accent) 58%, var(--panel));
+  box-shadow: inset 4px 0 0 var(--text);
+  border-radius: 8px;
   color: var(--text);
 }
 .row:has(> .row-main:focus-visible),
@@ -995,7 +996,30 @@ dialog::backdrop { background: #080a10a8; }
   color: var(--muted);
   white-space: nowrap;
 }
-.episode-progress svg { width: 16px; height: 16px; }
+.episode-progress svg { width: 16px; height: 16px; margin: 0; }
+.episode > button:first-child { min-width: 0; overflow-wrap: anywhere; }
+.episode > button > .episode-progress { margin-inline-start: 10px; }
+.episode-progress small { font-size: .86em; }
+.catch-channels .selected > .row:has(> .row-main:focus-visible) {
+  background: color-mix(in srgb, var(--accent) 58%, var(--panel));
+  box-shadow: inset 4px 0 0 var(--text);
+}
+.catch-channels .row-main[data-navigation="select-on-focus"]:focus-visible {
+  background: transparent;
+  box-shadow: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .row:not(:focus-within):has(> .row-main:hover),
+  .catchup-program:not(:focus-within):has(> .program:hover),
+  .episode:not(:focus-within):has(> button:first-child:hover) {
+    background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+    border-radius: 8px;
+  }
+}
+@media (max-width: 650px) {
+  .episode-progress { white-space: normal; }
+  .episode > button > .episode-progress { margin-inline-start: 6px; }
+}
 @media (min-width: 651px) {
   .shell.page-youtube .browse-layout > .youtube-feed {
     min-height: 0;

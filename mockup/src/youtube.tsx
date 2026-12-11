@@ -39,12 +39,13 @@ export function YouTube() {
     </div>
   </>}</Heading>
     {!state.google ? <section className="panel connection-empty"><h2>Connect YouTube</h2><p>Sign in with one Google account to load your subscriptions.</p><Button primary onClick={() => setModal({ type: 'google' })}>Connect Google</Button></section> :
-      <div className="browse-layout">
-        <aside className="panel categories subscriptions" data-browse-pane="subscriptions"><header><h3>Subscriptions (42)</h3></header>
-        {['', 'Favorites', ...subscriptions].map(name => <Button selectOnFocus key={name} primary={channel === name} aria-pressed={channel === name} onClick={() => { if (channel === name) return; setPageSize(browsePageSize); go(name ? `youtube/${name}` : 'youtube'); }}>
-            {name === '' ? <ListVideo size={16} /> : name === 'Favorites' ? <Heart size={16} /> : null}<strong>{name || 'All subscriptions'}</strong><small>{name === 'Favorites' ? favorites.length : name ? ({ Veritasium: 3, 'Technology Connections': 2, 'Linus Tech Tips': 5, 'Marques Brownlee': 1, '3Blue1Brown': 1, 'Smarter Every Day': 2, Computerphile: 4, 'Tom Scott': 0 } as Record<string, number>)[name] : 42}</small>
+      <div className="browse-layout youtube-browse">
+        <aside className="panel categories subscriptions youtube-subscriptions" data-browse-pane="subscriptions"><header><h3>Subscriptions (42)</h3></header>
+        {['', 'Favorites', ...subscriptions].map(name => <Button selectOnFocus key={name} primary={channel === name} aria-pressed={channel === name} onClick={() => { if (channel === name) return; setText(''); setPageSize(browsePageSize); go(name ? `youtube/${name}` : 'youtube'); }}>
+            {name === '' ? <ListVideo size={16} /> : name === 'Favorites' ? <Heart size={16} /> : null}<strong>{name || 'All subscriptions'}</strong><small className="subscription-count">{name === 'Favorites' ? favorites.length : name ? ({ Veritasium: 3, 'Technology Connections': 2, 'Linus Tech Tips': 5, 'Marques Brownlee': 1, '3Blue1Brown': 1, 'Smarter Every Day': 2, Computerphile: 4, 'Tom Scott': 0 } as Record<string, number>)[name] : 42}</small>
         </Button>)}</aside>
         <section className="youtube-feed" data-browse-pane="results" aria-label="YouTube videos">
+        {channel && channel !== 'Favorites' && <div className="youtube-feed-heading"><div className="youtube-feed-label"><h3>{channel}</h3><small>Channel uploads</small></div></div>}
         {filtered.length ? list ? filtered.slice(0, pageSize).map(item => <MediaActionRow key={item.id} item={item} detail={`${item.category} · ${item.meta}`} open={() => go(`youtube-player/${item.id}`)} subtitle={`YouTube · ${item.category}`} />)
           : <div className="poster-grid video-grid">{filtered.slice(0, pageSize).map(item => card(item, { favorite: true, caption: `${item.category} · ${item.meta}` }))}</div> : <Empty />}
         <BrowseLoadMarker shown={pageSize} total={filtered.length} loadMore={() => setPageSize(current => current + browsePageSize)} />

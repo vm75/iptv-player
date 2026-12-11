@@ -413,3 +413,25 @@ test('automatic navigation uses selected fill rather than a focus box', async ({
   await expect(card).toHaveCSS('outline-style', 'solid');
   await expect(page.locator('.detail-hero')).toHaveCount(0);
 });
+
+test('mockup restores category channel selection and distinguishes active focus', async ({ page }) => {
+  await page.goto('/#live');
+  const categories = page.locator('.categories');
+  const channels = page.locator('.channel-list');
+  const sports = categories.getByRole('button', { name: /^Sports/ });
+  const news = categories.getByRole('button', { name: /^News/ });
+  await sports.click();
+  const first = channels.locator('.channel-row > button:first-child').first();
+  const second = channels.locator('.channel-row > button:first-child').nth(1);
+  await expect(first).toHaveAttribute('aria-current', 'true');
+  await first.focus();
+  await page.keyboard.press('ArrowDown');
+  const label = await second.innerText();
+  await expect(second).toBeFocused();
+  await expect(second).toHaveAttribute('aria-current', 'true');
+  await expect(second).toHaveCSS('outline-style', 'none');
+  await news.click();
+  await expect(channels.locator('.channel-row > button:first-child').first()).toHaveAttribute('aria-current', 'true');
+  await sports.click();
+  await expect(channels.locator('button[aria-current="true"]')).toHaveText(label);
+});
