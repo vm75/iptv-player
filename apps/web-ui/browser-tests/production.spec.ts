@@ -651,7 +651,7 @@ test('series episode, season menu, show menu and Back navigate vertically', asyn
     await expect(moreInfo).toBeFocused();
     await page.keyboard.press('ArrowDown');
   }
-  await expect(seasonMenu.first()).toBeFocused();
+  await expect(seasonMenu.last()).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(episode).toBeFocused();
 });
@@ -669,4 +669,18 @@ test('held vertical keys stop at series episode boundaries in the browser', asyn
   await expect(first).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(page.locator('.season-actions button:enabled').first()).toBeFocused();
+});
+
+test('catalog header returns to the content that opened it', async ({ page }) => {
+  await signIn(page, 'b'.repeat(64));
+  for (const name of ['Movies', 'TV Shows', 'Live TV']) {
+    await page.getByRole('link', { name, exact: true }).click();
+    const content = page.locator(name === 'Live TV' ? '.channel-list .channel-row > button:first-child' : '.poster-grid .card-link').first();
+    await content.focus();
+    await page.keyboard.press('ArrowUp');
+    await expect(page.locator('.heading[data-browse-toolbar] :focus')).toHaveCount(1);
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowDown');
+    await expect(content).toBeFocused();
+  }
 });

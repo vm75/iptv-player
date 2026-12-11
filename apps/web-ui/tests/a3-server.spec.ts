@@ -914,7 +914,7 @@ test('series navigation separates actions from seasons and episodes', async ({ p
     await expect(moreInfo).toBeFocused();
     await page.keyboard.press('ArrowDown');
   }
-  await expect(seasonWatched).toBeFocused();
+  await expect(order).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(episode).toBeFocused();
   await page.keyboard.press('ArrowDown');
@@ -1808,4 +1808,20 @@ test('held vertical keys stop at episode and channel list boundaries; a tap can 
   await expect(channel).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(page.locator('.heading :focus')).toHaveCount(1);
+});
+
+test('catalog headers retrace to the originating pane and focused control', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(()=> (window as any).a3Test.connectYouTube());
+  for (const name of ['Movies', 'TV Shows', 'Live TV', 'YouTube']) {
+    await page.getByRole('link', { name, exact: true }).click();
+    const content = page.locator(name === 'Live TV' ? '.channel-list .channel-row > button:first-child' : '.poster-grid .card-link').first();
+    const header = page.locator('.heading[data-browse-toolbar]');
+    await content.focus();
+    await page.keyboard.press('ArrowUp');
+    await expect(header.locator(':focus')).toHaveCount(1);
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowDown');
+    await expect(content).toBeFocused();
+  }
 });

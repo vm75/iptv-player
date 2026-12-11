@@ -474,7 +474,7 @@ test('series navigation includes the season toolbar in both directions', async (
     await page.keyboard.press('Enter');
     await expect(moreInfo).toHaveText('Show more');
     await page.keyboard.press('ArrowDown');
-    await expect(seasonMenu.first()).toBeFocused();
+    await expect(seasonMenu.nth(2)).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await expect(episodes.first()).toBeFocused();
     await page.keyboard.press('ArrowDown');
@@ -509,5 +509,72 @@ test('held arrows clamp grids and episode lists, while a tap can leave', async (
     await expect(episodes.first()).toBeFocused();
     await page.keyboard.press('ArrowUp');
     await expect(page.locator('.season-actions button:enabled').first()).toBeFocused();
+  }
+});
+
+test('reverse navigation follows the most recent season or episode branch', async ({ page }) => {
+  for (const layout of ['', '?layout=tv']) {
+    await page.goto('/' + layout + '#series/stranger');
+    const season = page.locator('.season-list > button').first();
+    const refresh = page.getByRole('button', { name: 'Refresh episodes', exact: true });
+    const info = page.locator('.synopsis-toggle');
+    const show = page.locator('.detail-hero .actions button:enabled');
+    const back = page.locator('.heading.with-back .icon-button');
+    const episode = page.locator('.episode-list .episode > button:first-child').first();
+    const sort = page.getByRole('button', { name: 'Newest first', exact: true });
+    await season.click();
+    await season.focus();
+    await page.keyboard.press('ArrowUp');
+    await expect(refresh).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(info).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(show.first()).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(show.nth(1)).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(back).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(show.nth(1)).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(info).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(refresh).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(season).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(episode).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(page.locator('.season-actions button:enabled').first()).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await expect(sort).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(info).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowUp');
+    await expect(back).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await expect(info).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(sort).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(episode).toBeFocused();
+  }
+});
+
+test('browse header returns to the original content on every media screen', async ({ page }) => {
+  for (const layout of ['', '?layout=tv']) {
+    for (const route of ['movies', 'series', 'youtube', 'live']) {
+      await page.goto('/' + layout + '#' + route);
+      const content = page.locator(route === 'live' ? '.channel-list .channel-row > button:first-child' : '.poster-grid .card-link').first();
+      await content.focus();
+      await page.keyboard.press('ArrowUp');
+      await expect(page.locator('.heading[data-browse-toolbar] :focus')).toHaveCount(1);
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowDown');
+      await expect(content).toBeFocused();
+    }
   }
 });

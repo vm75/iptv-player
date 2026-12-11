@@ -14,7 +14,8 @@ const controls = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>(se
 const identity = (element: HTMLElement) =>
   element.dataset.focusId || (element.getAttribute('aria-label') || element.getAttribute('href') || element.textContent?.trim());
 
-function focus(element: HTMLElement, behavior: ScrollBehavior = 'instant') {
+function focus(element: HTMLElement, behavior: ScrollBehavior = 'instant', resolve = true) {
+  if (resolve) element = directionalDestination?.(element) ?? element;
   element.focus({ preventScroll: true });
   element.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior });
 }
@@ -37,10 +38,11 @@ export function deferBrowseRead(run: () => void, delay: number) {
 }
 
 function focusForDirection(element: HTMLElement, behavior: ScrollBehavior = 'instant') {
+  element = directionalDestination?.(element) ?? element;
   directionalOrigin = element.matches('.sidebar nav a') ? captureFocus() : undefined;
   directionalSelection = true;
   try {
-    focus(element, behavior);
+    focus(element, behavior, false);
     if (document.activeElement === element && element.dataset.navigation === 'select-on-focus' &&
         !element.matches('[aria-pressed="true"], [aria-current="page"], :disabled, [aria-disabled="true"]')) element.click();
   } finally { directionalSelection = false; directionalOrigin = undefined; }
@@ -121,6 +123,37 @@ function verticalCollection(active: HTMLElement) {
   if (list && active.dataset.navigation === 'select-on-focus')
     return { scope: list, items: controls(list).filter(item => item.dataset.navigation === 'select-on-focus') };
 }
+
+// Remember only crossings between navigation regions, not individual
+// arrow presses within a grid, list or toolbar.
+const regionSelector = '.season-actions,.season-list header,.season-list,.categories header,.episode-list,.detail-hero .actions,.synopsis-toggle,.heading.with-back,.youtube-feed-heading,[data-browse-toolbar],.poster-grid,.list-results,.rows,.rail,.sidebar nav,.profile-control,.settings-nav,.settings-main,[data-browse-pane]';
+const oppositeDirection: Record<string, string> = { ArrowUp: 'ArrowDown', ArrowDown: 'ArrowUp', ArrowLeft: 'ArrowRight', ArrowRight: 'ArrowLeft' };
+function navigationRegion(element: HTMLElement) {
+  return element.closest(regionSelector) ?? element.closest('main');
+}
+function navigationScreen() {
+  return document.querySelector('main .route-view > div:last-child') ?? document.querySelector('main > .heading') ?? document.querySelector('main');
+}
+function rememberControl(element: HTMLElement) {
+  const id = element.dataset.focusId ?? element.getAttribute('aria-label') ?? element.getAttribute('href') ?? element.textContent?.trim();
+  const scroll: { node: HTMLElement; top: number; left: number }[] = [];
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    if (node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth)
+      scroll.push({ node, top: node.scrollTop, left: node.scrollLeft });
+  }
+  return { element, id, region: navigationRegion(element), scroll };
+}
+type RegionOrigin = ReturnType<typeof rememberControl>;
+function availableOrigin(origin: RegionOrigin) {
+  if (!origin.region?.isConnected) return;
+  const candidates = controls(origin.region).filter(element => navigationRegion(element) === origin.region);
+  if (origin.region instanceof HTMLElement && origin.region.matches(selector) && origin.region.tabIndex >= 0 && origin.region.getClientRects().length) candidates.unshift(origin.region);
+  if (origin.element.isConnected && candidates.includes(origin.element)) return origin.element;
+  if (!origin.id) return;
+  const matches = candidates.filter(element => (element.dataset.focusId ?? element.getAttribute('aria-label') ?? element.getAttribute('href') ?? element.textContent?.trim()) === origin.id);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+let directionalDestination: ((target: HTMLElement) => HTMLElement) | undefined;
 
 export function useDirectionalFocus() {
   useEffect(() => {
@@ -285,7 +318,7 @@ export function useDirectionalFocus() {
 
           if (toolbar && toolbar === top) {
             const origin = toolbarOrigins.get(toolbar);
-            return move(vertical > 0 ? (origin?.isConnected ? origin : selectedChannel) : undefined);
+            return move(vertical > 0 ? (origin?.isConnected ? origin : firstRecordingControl ?? selectedChannel) : undefined);
           }
           if (category.contains(active) && horizontal > 0) {
             if (firstRecordingControl) return enterPane(result);
@@ -319,8 +352,10 @@ export function useDirectionalFocus() {
           if (event.key === 'ArrowDown' || event.key === 'Escape' || event.key === 'BrowserBack') {
             const origin = toolbarOrigins.get(toolbar);
             const content = toolbar.getAttribute('data-browse-toolbar') === 'results'
-              ? result : toolbar.closest('[data-browse-pane]') ?? category ?? result ?? main;
-            const fallback = content && controls(content).find(item => !item.closest('[data-browse-toolbar]') && !item.hasAttribute('data-list-config'));
+              ? result : toolbar.closest('[data-browse-pane]') ?? result ?? category ?? main;
+            const contentControls = content ? controls(content).filter(item => !item.closest('[data-browse-toolbar]') && !item.hasAttribute('data-list-config')) : [];
+            const fallback = contentControls.find(item => item.matches('.channel-row.selected > button:first-child, [data-navigation="select-on-focus"][aria-pressed="true"]'))
+              ?? contentControls.find(item => item.matches('.card-link, .row-main, .channel-row > button:first-child, .program')) ?? contentControls[0];
             const resultsFallback = toolbar !== libraryTabs && libraryTabs
               ? controls(libraryTabs).find(item => item.getAttribute('aria-pressed') === 'true') : undefined;
             return move(origin?.isConnected && origin.getClientRects().length ? origin : resultsFallback ?? fallback ?? sidebarEntry);
@@ -653,6 +688,56 @@ export function useDirectionalFocus() {
       if (best) focusForDirection(best, 'instant');
       if (best || dx || isTv) event.preventDefault();
     }
+    let memoryScreen: Element | null = null;
+    let regionOrigins = new WeakMap<Element, Map<string, RegionOrigin>>();
+    function runNavigation(event: KeyboardEvent) {
+      const reverse = oppositeDirection[event.key];
+      const active = document.activeElement;
+      if (!reverse || !(active instanceof HTMLElement) || event.defaultPrevented ||
+          event.altKey || event.ctrlKey || event.metaKey ||
+          active.closest('dialog[open], .player-overlay, .fixture-fullscreen, .tv-fullscreen') ||
+          document.querySelector('dialog[open], .player-overlay, .fixture-fullscreen, .tv-fullscreen')) {
+        navigate(event); return;
+      }
+      const screen = navigationScreen();
+      if (screen !== memoryScreen) { memoryScreen = screen; regionOrigins = new WeakMap(); }
+      const region = navigationRegion(active);
+      if (!screen || !region) { navigate(event); return; }
+      const source = rememberControl(active);
+      const origin = regionOrigins.get(region)?.get(event.key);
+      let proposed = false;
+      function restoreOrigin() {
+        const target = origin && availableOrigin(origin);
+        if (!target || !origin) return;
+        for (const { node, top, left } of origin.scroll) {
+          if (node.isConnected) { node.scrollTop = top; node.scrollLeft = left; }
+        }
+        return target;
+      }
+      const previousResolver = directionalDestination;
+      directionalDestination = target => {
+        proposed = true;
+        // Inside a region the normal navigation rules always win.
+        return navigationRegion(target) === region ? target : restoreOrigin() ?? target;
+      };
+      try {
+        navigate(event);
+        // Some branches intentionally have no default exit in one direction.
+        // A remembered reverse crossing still makes that exit available.
+        if (!proposed && event.defaultPrevented && document.activeElement === active && origin) {
+          const target = restoreOrigin();
+          if (target) focusForDirection(target);
+        }
+      } finally { directionalDestination = previousResolver; }
+      const target = document.activeElement;
+      const destination = target instanceof HTMLElement ? navigationRegion(target) : null;
+      if (destination && destination !== region && navigationScreen() === screen) {
+        const paths = regionOrigins.get(destination) ?? new Map<string, RegionOrigin>();
+        paths.set(reverse, source);
+        regionOrigins.set(destination, paths);
+      }
+    }
+
     // At a collection boundary, wait for keyup to distinguish a tap from
     // the beginning of a hold. Repeated keydowns cancel the pending exit.
     let held: { key: string; scope: Element; origin: HTMLElement; pendingExit: boolean; repeated: boolean } | undefined;
@@ -660,7 +745,7 @@ export function useDirectionalFocus() {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) {
         if (held && event.key !== held.key) clearHold();
-        navigate(event);
+        runNavigation(event);
         return;
       }
       const active = document.activeElement;
@@ -674,10 +759,10 @@ export function useDirectionalFocus() {
           return;
         }
       }
-      if (!collection || !(active instanceof HTMLElement)) { navigate(event); return; }
+      if (!collection || !(active instanceof HTMLElement)) { runNavigation(event); return; }
       const rows = visualRows(collection.items);
       const index = rows.findIndex(row => row.includes(active));
-      if (index < 0) { navigate(event); return; }
+      if (index < 0) { runNavigation(event); return; }
       const adjacent = rows[index + (event.key === 'ArrowUp' ? -1 : 1)];
       if (!held || !event.repeat) held = {
         key: event.key, scope: collection.scope, origin: active, pendingExit: !adjacent && !event.repeat, repeated: event.repeat
@@ -689,7 +774,7 @@ export function useDirectionalFocus() {
         return;
       }
       if (!adjacent) { event.preventDefault(); return; }
-      navigate(event);
+      runNavigation(event);
     }
     function handleKeyUp(event: KeyboardEvent) {
       if (held?.key !== event.key) return;
@@ -697,7 +782,7 @@ export function useDirectionalFocus() {
       clearHold();
       if (previous.pendingExit && !previous.repeated && previous.origin.isConnected && document.activeElement === previous.origin) {
         event.preventDefault();
-        navigate(new KeyboardEvent('keydown', { key: event.key, cancelable: true }));
+        runNavigation(new KeyboardEvent('keydown', { key: event.key, cancelable: true }));
       }
     }
     window.addEventListener('keydown', handleKeyDown);
