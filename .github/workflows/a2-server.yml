@@ -1,7 +1,7 @@
 name: A2 server
 on:
   push:
-    branches: [a2-server-foundation, a3-android-tv-core]
+    branches: [main, a2-server-foundation, a3-android-tv-core]
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
@@ -27,6 +27,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-backend
       - name: Rust regression and server tests
         run: cargo test --locked -p media-hub-server -p media-hub-core -p media-hub-library -p media-hub-providers
       - uses: astral-sh/setup-uv@v5

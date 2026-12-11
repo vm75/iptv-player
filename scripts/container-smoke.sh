@@ -4,6 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 engine="${1:-docker}"
 case "$engine" in docker|podman) ;; *) exit 2 ;; esac
+mode="${2:-}"
+if [[ -n "$mode" && ( "$mode" != --prebuilt || "$engine" != docker ) ]] || [[ "$#" -gt 2 ]]; then
+  echo "Usage: $0 [docker|podman] [--prebuilt (Docker only)]" >&2
+  exit 2
+fi
+run_flags=()
+up_flags=()
 tmp="$(mktemp -d)"
 project="mediahub-smoke-$$"
 export MEDIA_HUB_IMAGE=localhost/media-hub:smoke
@@ -14,8 +21,20 @@ printf 'MEDIA_HUB_TRACE=1\n' > "$MEDIA_HUB_ENV_FILE"
 compose() { "$engine" compose --env-file "$MEDIA_HUB_ENV_FILE" -p "$project" "$@"; }
 cleanup() { compose down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$tmp"; }
 trap cleanup EXIT
-compose build
-compose run --rm -T --no-deps --entrypoint /bin/sh media-hub -c '
+if [[ "$mode" == --prebuilt ]]; then
+  image_id="$(docker image inspect --format '{{.Id}}' "$MEDIA_HUB_IMAGE")"
+  run_flags=(--pull never)
+  up_flags=(--no-build --pull never)
+else
+  compose build
+fi
+verify_image() {
+  if [[ "$mode" == --prebuilt ]]; then
+    test "$(docker inspect --format '{{.Image}}' "$(compose ps -q media-hub)")" = "$image_id"
+    test "$(docker image inspect --format '{{.Id}}' "$MEDIA_HUB_IMAGE")" = "$image_id"
+  fi
+}
+compose run "${run_flags[@]}" --rm -T --no-deps --entrypoint /bin/sh media-hub -c '
   set -eu
   test "$(id -u)" = 10001
   test "$MEDIA_HUB_TRACE" = 1
@@ -39,12 +58,14 @@ ready() {
   echo "Server readiness failed" >&2
   return 1
 }
-compose up -d
+compose up -d "${up_flags[@]}"
 ready
+verify_image
 curl -fsS "http://127.0.0.1:$MEDIA_HUB_BIND_PORT/" | grep -qi '<html'
 compose exec -T media-hub /bin/sh -c 'test -s /var/lib/media-hub/library.sqlite && test -f /media/persistence-fixture && test "$(id -u)" = 10001'
 compose down
-compose up -d
+compose up -d "${up_flags[@]}"
 ready
+verify_image
 compose exec -T media-hub /bin/sh -c 'test -s /var/lib/media-hub/library.sqlite && test "$(cat /media/persistence-fixture)" = smoke'
 echo "$engine Compose deployment smoke passed"

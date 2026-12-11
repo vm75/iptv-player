@@ -32,3 +32,7 @@ Android verification and tagged release builds use Gradle's Actions cache and re
 ## Documentation-only changes
 
 Automatic push and pull-request CI excludes changes limited to `docs/**` or Markdown files (`**/*.md`). Mixed code/configuration and documentation changes still follow each workflow's normal path filters. Manual dispatch and version-tag release publication are unchanged. A skipped workflow is not a successful test result; if a workflow becomes a required branch-protection check, review the path-filter policy because skipped required checks can remain pending.
+
+## Release build reuse
+
+The release job builds and loads one linux/amd64 image, exercises that exact image with `scripts/container-smoke.sh docker --prebuilt`, and then tags and pushes it to both registries. The prebuilt smoke mode disallows pulls and rebuilds, and verifies the running image ID before and after the persistence cycle. Normal `docker` and `podman` smoke invocations still build locally. Docker CI warms the shared BuildKit cache on main; backend CI warms the shared Rust cache on main so subsequent version tags can restore default-branch caches (tag-only caches cannot be shared across distinct tags). PR caches are isolated by GitHub. BuildKit reuses unchanged layers; Rust source changes may invalidate the container Rust compilation layer. Neither main nor PR CI publishes images. The locally loaded single-platform image is pushed using Docker rather than a Buildx-generated manifest with attestations.

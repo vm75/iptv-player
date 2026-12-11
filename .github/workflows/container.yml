@@ -1,7 +1,8 @@
 name: Container deployment
 on:
-  pull_request:
-    paths:
+  push:
+    branches: [main]
+    paths: &container_paths
       - 'Containerfile'
       - 'compose.yaml'
       - '.dockerignore'
@@ -13,7 +14,10 @@ on:
       - 'apps/desktop/Cargo.toml'
       - 'scripts/container-smoke.sh'
       - '.github/workflows/container.yml'
+      - '.github/workflows/publish-image.yml'
       - '!**/*.md'
+  pull_request:
+    paths: *container_paths
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,5 +39,23 @@ jobs:
           podman info --format '{{.Host.Security.Rootless}}'
           test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
           echo "PODMAN_COMPOSE_PROVIDER=podman-compose" >> "$GITHUB_ENV"
-      - name: Build and verify persistence
-        run: bash scripts/container-smoke.sh ${{ matrix.engine }}
+      - uses: docker/setup-buildx-action@v3
+        if: matrix.engine == 'docker'
+      - name: Build and cache Docker image
+        if: matrix.engine == 'docker'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Containerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: localhost/media-hub:smoke
+          cache-from: type=gha,scope=media-hub-amd64
+          cache-to: type=gha,scope=media-hub-amd64,mode=max
+      - name: Verify prebuilt Docker image and persistence
+        if: matrix.engine == 'docker'
+        run: bash scripts/container-smoke.sh docker --prebuilt
+      - name: Build and verify Podman persistence
+        if: matrix.engine == 'podman'
+        run: bash scripts/container-smoke.sh podman
