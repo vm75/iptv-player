@@ -95,6 +95,7 @@ select { min-height: 36px; padding: 4px 10px; font-size: 15px; }
 .sidebar nav { display: grid; gap: 4px; align-content: start; margin: 18px -6px 0; padding: 6px; overflow: auto; min-height: 0; scrollbar-width: thin; }
 .sidebar nav a { display: flex; align-items: center; gap: 24px; height: 49px; padding: 0 20px; border-radius: 9px; font-size: 17px; }
 .sidebar nav a:hover { background: var(--panel); }
+.sidebar nav a[data-nav-child] { padding-inline-start: 36px; font-size: .9em; }
 .sidebar nav a[aria-current] { background: var(--selected); box-shadow: inset 3px 0 var(--accent); }
 .sidebar nav a svg { color: var(--accent); }
 .sidebar nav svg { width: 21px; height: 21px; }

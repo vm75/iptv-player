@@ -4,7 +4,7 @@ import type { ServerBridge, SavedGrant } from './server-bridge';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 import { ServerApi, itemKey, type BrowseSort, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
 import { ServerPlayback } from './server-playback';
-import { browseSelectionDelay, captureFocus, focusSection, isDirectionalSelection, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
+import { browseSelectionDelay, captureFocus, deferBrowseRead, focusSection, isDirectionalSelection, selectionOrigin, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
 import { isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
 import { ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, Empty, Favorite, Filter, Heading, IconButton, Meter, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph } from './ui';
@@ -85,9 +85,8 @@ function useLoad<T>(key: string, revision: number, load: () => Promise<T>, enabl
     }, error => {
       if (active) setResult(old => ({ key, value: old.key === key ? old.value : undefined, loading: false, error: errorText(error) }));
     });
-    const timer = delay ? window.setTimeout(run, delay) : undefined;
-    if (!delay) run();
-    return () => { active = false; window.clearTimeout(timer); };
+    const cancel = deferBrowseRead(run, delay);
+    return () => { active = false; cancel(); };
   }, [key, revision, enabled, delay]);
   return result.key === key ? result : { key, loading: enabled };
 }
@@ -434,9 +433,19 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     };
   }, [api, bridge, grant.id, profileId, retry, parentalChanged]);
   const directionalRoute = useRef(false);
+  const siblingRun = useRef(false);
+  useEffect(() => {
+    const leaveSidebar = (event: FocusEvent) => {
+      if (!(event.target instanceof HTMLElement) || !event.target.closest('.sidebar nav')) siblingRun.current = false;
+    };
+    document.addEventListener('focusin', leaveSidebar);
+    return () => document.removeEventListener('focusin', leaveSidebar);
+  }, []);
   const go = useCallback((next: Route, fromSidebar = false, automatic = false) => {
-    const coalesce = automatic && directionalRoute.current;
+    const coalesce = automatic && siblingRun.current;
+    siblingRun.current = automatic;
     directionalRoute.current = automatic;
+    const previousFocus = selectionOrigin() ?? captureFocus();
     const id = ++nextEntry;
     const trail = browserTrail.current;
     if (trail) {
@@ -444,7 +453,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
         trail.entries.splice(trail.index, Infinity, { route: next, entry: id });
         writeBrowserEntry(trail, true);
       } else {
-        trail.entries[trail.index].focus = captureFocus();
+        trail.entries[trail.index].focus = previousFocus;
         trail.entries.splice(trail.index + 1, Infinity, { route: next, entry: id });
         trail.index++;
         writeBrowserEntry(trail, false);
@@ -454,7 +463,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     } else if (fromSidebar && next.page === 'Home' && !automatic) {
       stack.current = [];
     } else {
-      stack.current.push({ route, entry, focus: captureFocus() });
+      stack.current.push({ route, entry, focus: previousFocus });
     }
     setEntry(id);
     restore.current = undefined;
@@ -465,6 +474,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     if (!browserPlayback) return;
     function pop(event: PopStateEvent) {
       directionalRoute.current = false;
+      siblingRun.current = false;
       const trail = browserTrail.current;
       if (!trail) return;
       window.dispatchEvent(new Event('stalker-dismiss', { cancelable: true }));
@@ -496,8 +506,9 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     return () => window.removeEventListener('popstate', pop);
   }, [browserPlayback, resetBrowserHistory]);
   const back = useCallback(() => {
-    directionalRoute.current = false;
     if (!window.dispatchEvent(new Event('stalker-dismiss', { cancelable: true }))) return true;
+    directionalRoute.current = false;
+    siblingRun.current = false;
     enteringSection.current = false;
     const trail = browserTrail.current;
     if (trail) {
@@ -518,7 +529,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     return true;
   }, [route, resetBrowserHistory]);
   useLayoutEffect(() => {
-    if (directionalRoute.current && document.activeElement?.closest('.sidebar nav')) return;
+    if (directionalRoute.current && !restore.current) return;
     if (enteringSection.current) {
       focusSection();
       if (info.value || route.page === 'Home') enteringSection.current = false;
@@ -623,7 +634,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
           <Button onClick={() => { setProfileOpen(false); go({ page: 'Settings', settingsTab: 'Profile Management' }, true); }}><Users />Manage profiles</Button>
           <Button onClick={() => { setProfileOpen(false); chooseGrant(); }}>Choose connection</Button>
         </dialog>}
-      </div><nav aria-label="Main navigation">{links.map(([page, Icon, linkFeature]) => <a key={page} data-navigation="select-on-focus" data-focus-id={'nav:' + page} data-feature={linkFeature} href={browserPlayback ? routeHash({ page }) : '#' + page} aria-current={activeNav === page ? 'page' : undefined} onClick={event => {
+      </div><nav aria-label="Main navigation">{links.map(([page, Icon, linkFeature]) => <a key={page} data-navigation="select-on-focus" data-nav-child={page === 'Catch-up' ? 'live' : undefined} data-focus-id={'nav:' + page} data-feature={linkFeature} href={browserPlayback ? routeHash({ page }) : '#' + page} aria-current={activeNav === page ? 'page' : undefined} onClick={event => {
         event.preventDefault(); setProfileOpen(false); setMobileOpen(false);
         if (route.page === page && !route.item && !route.youtubeChannel && !route.settingsTab) return;
         go({ page }, true, isDirectionalSelection());
@@ -886,7 +897,21 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
               onPointerDown={() => { heldClick.current = false; window.clearTimeout(holdTimer.current); holdTimer.current = window.setTimeout(() => { heldClick.current = true; setHeldItem(item); }, 550); }}
               onPointerUp={() => window.clearTimeout(holdTimer.current)} onPointerLeave={() => window.clearTimeout(holdTimer.current)}
               onContextMenu={event => { event.preventDefault(); heldClick.current = true; setHeldItem(item); }}
-              data-focus-id={'live:' + item.id} onFocus={() => setFocused(item)} onBlur={() => setFocused(undefined)} onClick={() => { if (heldClick.current) { heldClick.current = false; return; } setFocused(item); setPreview(item); }}>
+              data-focus-id={'live:' + item.id} data-navigation="preview-on-focus"
+              onFocus={() => { if (isDirectionalSelection()) setFocused(item); }}
+              onBlur={() => { setFocused(undefined); window.clearTimeout(holdTimer.current); holdTimer.current = undefined; }}
+              onKeyDown={event => {
+                if (event.key !== 'Enter') return;
+                event.preventDefault();
+                if (event.repeat) return;
+                heldClick.current = false;
+                window.clearTimeout(holdTimer.current);
+                holdTimer.current = window.setTimeout(() => { holdTimer.current = undefined; heldClick.current = true; setHeldItem(item); }, 550);
+              }}
+              onKeyUp={event => {
+                if (event.key !== 'Enter' || holdTimer.current === undefined) return;
+                event.preventDefault(); window.clearTimeout(holdTimer.current); holdTimer.current = undefined; event.currentTarget.click();
+              }} onClick={() => { if (heldClick.current) { heldClick.current = false; return; } setFocused(item); setPreview(item); }}>
               <small className="channel-number" aria-hidden="true">{number ?? '—'}</small>
               <b className="channel-mark" aria-hidden="true"><Thumbnail src={artwork(grantId, item)} fallback={logoArtwork(item)} /><span>{mark}</span></b>
               <span>{item.title}{item.catchup && <small className="accent">⌁ Catch-up</small>}</span>
@@ -918,7 +943,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
             {channel.catchup && <IconButton className="detail-icon-action" label="Catch-up" onClick={() => openCatchup(channel)}><History /></IconButton>}
             {capabilities.value?.transfers === true && <TransferButton api={api} selection={{kind:'live',id:channel.id}}
               label="Record" notice={notice} after={openDownloads} />}
-            <Favorite title={channel.title} active={channel.favorite} action={() => favorite(channel)} />
+            <Favorite keyboard title={channel.title} active={channel.favorite} action={() => favorite(channel)} />
             <AdultRule key={channel.id} api={api} target="channel" id={channel.id} retry={retry} />
           </>,
         }} /> : <Empty>Select a channel to play.</Empty>}</section>}
@@ -983,6 +1008,8 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
   const [dayIndex, setDayIndex] = useViewState('catchup-day', 6);
   const [selectedId, setSelectedId] = useViewState('catchup-channel', initialChannel?.id ?? '');
   const [archiveRevision, setArchiveRevision] = useState(0);
+  const [heldChannel, setHeldChannel] = useState<ServerItem>();
+  useBackLayer(!!heldChannel, () => setHeldChannel(undefined));
   const channelList = useRef<HTMLElement>(null);
   const focusedOnOpen = useRef(false);
   const capabilities = useLoad('catchup-capabilities', revisions.portals, () => api.capabilities());
@@ -1001,7 +1028,7 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
     () => api.archive(channel!.id, selectedDay.date), !!channel, browseSelectionDelay);
 
   useEffect(() => {
-    if (focusedOnOpen.current || !channel || !initialChannel || document.activeElement?.closest('.sidebar nav')) return;
+    if (focusedOnOpen.current || !channel || !initialChannel) return;
     const target = channelList.current?.querySelector<HTMLElement>('.selected .row-main');
     if (!target) return;
     focusedOnOpen.current = true;
@@ -1018,7 +1045,7 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
         <small>Only channels with recordings</small>
         <Status result={channelsResult} retry={retry} />
         {available.length ? available.map(item => <div className={channel?.id === item.id ? 'selected' : ''} key={item.id}>
-          <Row selectOnFocus selected={channel?.id === item.id} focusId={'catchup:' + item.id} title={item.title} detail="Catch-up available" open={() => { if (channel?.id !== item.id) setSelectedId(item.id); }}
+          <Row selectOnFocus selected={channel?.id === item.id} focusId={'catchup:' + item.id} title={item.title} detail="Catch-up available" open={() => { if (channel?.id !== item.id) setSelectedId(item.id); }} onHold={() => setHeldChannel(item)}
             trailing={<Favorite title={item.title} active={item.favorite} action={() => favorite(item)} />} />
         </div>) : !channelsResult.loading && <Empty>No catch-up channels available</Empty>}
       </aside>
@@ -1052,6 +1079,9 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
         </> : <Empty>Select a catch-up channel.</Empty>}
       </section>
     </div>
+    {heldChannel && <ActionDialog title={heldChannel.title} subtitle="Catch-up channel" close={() => setHeldChannel(undefined)} actions={[
+      { label: heldChannel.favorite ? 'Remove from favorites' : 'Add to favorites', primary: true, run: () => { favorite(heldChannel); setHeldChannel(undefined); } },
+    ]} />}
   </>;
 }
 
@@ -1373,12 +1403,12 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
       <div className="rows">{rows.map(({ item, episode, catalog_id }) => {
         const image = artwork(grantId, item, { catalogId: catalog_id });
         const fallback = logoArtwork(item);
-        return <Row key={itemKey(item.kind, item.id)} title={item.title} detail={media(item, grantId).meta || names[item.kind]}
+        return <Row key={itemKey(item.kind, item.id)} focusId={itemKey(item.kind, item.id)} title={item.title} detail={media(item, grantId).meta || names[item.kind]}
           leading={<RowArtwork src={image} fallback={fallback} kind={item.kind} />}
           open={() => {
             if (item.kind === 'episode' && episode && catalog_id) play(item, { kind: 'series', id: catalog_id, season: episode[1], episode: episode[2] }, item.title);
             else open(item);
-          }} trailing={item.kind !== 'episode' && <Favorite title={item.title} active={item.favorite} action={() => favorite(item)} />} />;
+          }} trailing={item.kind !== 'episode' && <Favorite keyboard title={item.title} active={item.favorite} action={() => favorite(item)} />} />;
       })}</div>
       {!rows.length && !result.loading && !result.error && <Empty>{isSearch&&!query?'Enter a title to search':type==='All'?'No IPTV matches found':'No matches found'}</Empty>}
     </>}
@@ -1393,7 +1423,7 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
             detail={row.kind==='channel'?'YouTube · Subscription':row.channel+' · YouTube'+(row.watched?' · Watched':'')+(page==='Watch History'&&row.watched_at?' · '+new Date(row.watched_at*1000).toLocaleDateString():'')}
             leading={<RowArtwork src={imageFor(row)} kind={row.kind} />}
             open={()=>row.kind==='channel'?openChannel(row):setSelected(row)}
-            trailing={<Favorite title={row.title} active={!!row.favorite} action={()=>void toggleYouTube(row)}/>}/>)}</div>
+            trailing={<Favorite keyboard title={row.title} active={!!row.favorite} action={()=>void toggleYouTube(row)}/>}/>)}</div>
           {!youtube.items.length&&!youtube.loading&&!youtube.error&&<Empty>No YouTube {page==='Favorites'?'favorites':page==='Watch History'?'watch history':'matches'} found</Empty>}
           {youtube.next&&<Button disabled={youtube.loading} onClick={()=>void youtube.fetchPage(true)}>More YouTube results</Button>}
         </>}

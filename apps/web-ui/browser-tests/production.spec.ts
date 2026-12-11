@@ -375,3 +375,32 @@ test('adds, edits and deletes server-backed portals without exposing secrets to 
   await expect(deletionResponse).resolves.toBeTruthy();
   await expect(page.locator('.portal-list .panel.portal')).toHaveCount(1);
 });
+
+
+test('arrow browsing coalesces sidebar history and leaves explicit actions untouched', async ({ page }) => {
+  await signIn(page);
+  await expect(page.getByText('Server connected')).toBeVisible();
+  const nav = page.getByRole('navigation', { name: 'Main navigation' });
+  const home = nav.getByRole('link', { name: 'Home', exact: true });
+  const live = nav.getByRole('link', { name: 'Live TV', exact: true });
+  const catchup = nav.getByRole('link', { name: 'Catch-up', exact: true });
+  const movies = nav.getByRole('link', { name: 'Movies', exact: true });
+  const before = await page.evaluate(() => history.length);
+  await home.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(live).toBeFocused();
+  await expect(live).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('video')).toHaveCount(0);
+  await page.keyboard.press('ArrowDown');
+  await expect(catchup).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(movies).toBeFocused();
+  await expect(movies).toHaveAttribute('aria-current', 'page');
+  expect(await page.evaluate(() => history.length)).toBe(before + 1);
+  await page.goBack();
+  await expect(home).toBeFocused();
+  await expect(home).toHaveAttribute('aria-current', 'page');
+  await page.goForward();
+  await expect(movies).toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('video')).toHaveCount(0);
+});

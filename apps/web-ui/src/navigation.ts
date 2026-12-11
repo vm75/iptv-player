@@ -20,15 +20,30 @@ function focus(element: HTMLElement, behavior: ScrollBehavior = 'instant') {
 }
 
 let directionalSelection = false;
+let directionalOrigin: ReturnType<typeof captureFocus> | undefined;
 export const isDirectionalSelection = () => directionalSelection;
+export const selectionOrigin = () => directionalOrigin;
 export const browseSelectionDelay = 200;
+export const browseNowEvent = 'media-hub-browse-now';
+
+export function deferBrowseRead(run: () => void, delay: number) {
+  if (!delay) { run(); return () => {}; }
+  let timer: number | undefined;
+  const cancel = () => { window.clearTimeout(timer); window.removeEventListener(browseNowEvent, start); };
+  const start = () => { cancel(); run(); };
+  timer = window.setTimeout(start, delay);
+  window.addEventListener(browseNowEvent, start);
+  return cancel;
+}
 
 function focusForDirection(element: HTMLElement, behavior: ScrollBehavior = 'instant') {
-  focus(element, behavior);
-  if (document.activeElement !== element || element.dataset.navigation !== 'select-on-focus' ||
-      element.matches('[aria-pressed="true"], [aria-current="page"], :disabled, [aria-disabled="true"]')) return;
+  directionalOrigin = element.matches('.sidebar nav a') ? captureFocus() : undefined;
   directionalSelection = true;
-  try { element.click(); } finally { directionalSelection = false; }
+  try {
+    focus(element, behavior);
+    if (document.activeElement === element && element.dataset.navigation === 'select-on-focus' &&
+        !element.matches('[aria-pressed="true"], [aria-current="page"], :disabled, [aria-disabled="true"]')) element.click();
+  } finally { directionalSelection = false; directionalOrigin = undefined; }
 }
 
 function directionalTarget(active: HTMLElement, candidates: HTMLElement[], [dx, dy]: number[], sameRow = false) {
@@ -63,8 +78,15 @@ export function useDirectionalFocus() {
     const toolbarOrigins = new WeakMap<Element, HTMLElement>();
     const paneOrigins = new WeakMap<Element, HTMLElement>();
     const playbackOrigins = new WeakMap<Element, HTMLElement>();
+    let paneObserver: MutationObserver | undefined;
+    let paneTimer: number | undefined;
+    function cancelPaneEntry() {
+      paneObserver?.disconnect(); paneObserver = undefined;
+      window.clearTimeout(paneTimer);
+    }
 
     function navigate(event: KeyboardEvent) {
+      cancelPaneEntry();
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.repeat && event.key === 'Enter') { event.preventDefault(); return; }
       const active = document.activeElement;
@@ -155,10 +177,21 @@ export function useDirectionalFocus() {
         function enterPane(destination?: Element | null) {
           if (!destination) return move();
           const items = controls(destination).filter(item => !item.closest('[data-browse-toolbar]') && !item.hasAttribute('data-list-config'));
-          const selected = items.find(item => item.matches('[aria-pressed="true"], .channel-row.selected > button, .selected > .row > .row-main, .program.selected, .subscription-row.is-current > button:first-child'));
+          const selected = items.find(item => item.matches('[data-navigation="select-on-focus"][aria-pressed="true"], .channel-row.selected > button, .selected > .row > .row-main, .program.selected, .subscription-row.is-current > button:first-child'));
           paneOrigins.set(destination, active as HTMLElement);
           const libraryControls = destination === result && libraryTabs ? controls(libraryTabs) : [];
-          move(selected ?? items[0] ?? libraryControls.find(item => item.getAttribute('aria-pressed') === 'true') ?? libraryControls[0]);
+          const target = selected ?? items[0] ?? libraryControls.find(item => item.getAttribute('aria-pressed') === 'true') ?? libraryControls[0];
+          if (target) return move(target);
+          move();
+          if (!destination.querySelector('[role="status"]')) return;
+          paneObserver = new MutationObserver(() => {
+            if (document.activeElement !== active || !destination.isConnected) { cancelPaneEntry(); return; }
+            const first = controls(destination).find(item => !item.closest('[data-browse-toolbar]') && !item.hasAttribute('data-list-config'));
+            if (first) { cancelPaneEntry(); focusForDirection(first); }
+          });
+          paneObserver.observe(destination, { childList: true, subtree: true });
+          paneTimer = window.setTimeout(cancelPaneEntry, 5000);
+          window.dispatchEvent(new Event(browseNowEvent));
         }
 
         function enterToolbar(destination = top) {
@@ -359,6 +392,13 @@ export function useDirectionalFocus() {
       const [dx, dy] = axis;
       const settingsNav = active.closest('.settings-nav');
       const settingsMain = active.closest('.settings-main');
+      if (dy && settingsNav) {
+        const tabs = controls(settingsNav);
+        const next = tabs[tabs.indexOf(active) + dy];
+        if (next) focusForDirection(next);
+        event.preventDefault();
+        return;
+      }
       if (dx > 0 && settingsNav) {
         const first = candidates.find(element => element.closest('.settings-main'));
         if (first) focus(first);
@@ -439,6 +479,12 @@ export function useDirectionalFocus() {
         return;
       }
       if (episodeLayout && dy < 0 && episodeList) {
+        if (episodeRow?.previousElementSibling?.matches('.row, .episode')) {
+          const previous = controls(episodeRow.previousElementSibling);
+          const index = controls(episodeRow).indexOf(active);
+          const target = previous[Math.min(Math.max(index, 0), previous.length - 1)];
+          if (target) { focus(target); event.preventDefault(); return; }
+        }
         const target = showMore ?? detailActionButtons[0] ?? backToShows;
         if (target) focus(target);
         event.preventDefault();
@@ -481,7 +527,8 @@ export function useDirectionalFocus() {
       if (best || dx || isTv) event.preventDefault();
     }
     window.addEventListener('keydown', navigate);
-    return () => window.removeEventListener('keydown', navigate);
+    window.addEventListener('pointerdown', cancelPaneEntry);
+    return () => { cancelPaneEntry(); window.removeEventListener('keydown', navigate); window.removeEventListener('pointerdown', cancelPaneEntry); };
   }, []);
 }
 

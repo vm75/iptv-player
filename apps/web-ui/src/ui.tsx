@@ -119,10 +119,10 @@ function ServerThumbnail({ src, load, onError }: {
   return url ? <ThumbnailImage src={url} onError={onError} /> : <span ref={marker} aria-hidden="true" className="thumbnail-observer" />;
 }
 
-export function Favorite({ title, active, portal, action }: { title: string; active: boolean; portal?: boolean; action: () => void }) {
+export function Favorite({ title, active, portal, action, keyboard = false }: { title: string; active: boolean; portal?: boolean; action: () => void; keyboard?: boolean }) {
   const highlighted = active || portal;
   const label = `${active ? 'Remove' : 'Add'} ${title} ${active ? 'from' : 'to'} ${portal ? 'profile favorites (portal favorite)' : 'favorites'}`;
-  return <IconButton tabIndex={-1} className={`favorite ${highlighted ? 'is-favorite' : ''}`} label={label} aria-pressed={active} onClick={action}><Heart fill={highlighted ? 'currentColor' : 'none'} /></IconButton>;
+  return <IconButton tabIndex={keyboard ? 0 : -1} className={`favorite ${highlighted ? 'is-favorite' : ''}`} label={label} aria-pressed={active} onClick={action}><Heart fill={highlighted ? 'currentColor' : 'none'} /></IconButton>;
 }
 
 export function Card({ item, open, favorite, active, portalFavorite, progress, caption, watched, onHold, passiveFavorite }: {

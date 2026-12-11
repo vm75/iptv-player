@@ -4,7 +4,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import type { ServerApi, YouTubeChannel, YouTubeVideo, YouTubeStatus, YouTubePage } from './server-api';
 import type { SavedGrant, ServerBridge } from './server-bridge';
 import { ActionDialog, BrowseLoadMarker, Button, Card, Empty, Filter, Heading, IconButton, Row, RowArtwork } from './ui';
-import { browseSelectionDelay, useBackLayer, useViewState } from './navigation';
+import { browseSelectionDelay, deferBrowseRead, useBackLayer, useViewState } from './navigation';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 
 type Props = { api: ServerApi; bridge: ServerBridge; grant: SavedGrant };
@@ -130,12 +130,10 @@ export function usePage<T extends { id: string }>(key: string, enabled: boolean,
     }
   }, []);
   useEffect(() => {
-    let timer: number | undefined;
-    if (enabled) {
-      if (delay) timer = window.setTimeout(() => void fetchPage(), delay);
-      else void fetchPage();
-    } else setState({ key, items: [], loading: false, refreshing: false });
-    return () => { generation.current++; window.clearTimeout(timer); };
+    let cancel: (() => void) | undefined;
+    if (enabled) cancel = deferBrowseRead(() => void fetchPage(), delay);
+    else setState({ key, items: [], loading: false, refreshing: false });
+    return () => { generation.current++; cancel?.(); };
   }, [key, revision, enabled, fetchPage, delay]);
   const current: typeof state = state.key === key && enabled ? state : { key, items: [], loading: enabled, refreshing: enabled };
   return { ...current, fetchPage };
@@ -152,11 +150,11 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
   const status = useStatus(api);
   const connected = status.value?.connected === true;
   const [channel, setChannel] = useViewState<YouTubeChannel | undefined>('youtube-channel', initialChannel);
-  const [search, setSearch] = useState('');
-  const [query, setQuery] = useState('');
+  const [search, setSearch] = useViewState('youtube-filter', '');
+  const [query, setQuery] = useViewState('youtube-query', '');
   const [{ sort, pinFavorites, list }, updatePrefs] = useBrowsePreferences(prefKey, 'movie');
   const [selected, setSelected] = useState<YouTubeVideo>();
-  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [favoritesOnly, setFavoritesOnly] = useViewState('youtube-favorites-only', false);
   const [actionError, setActionError] = useState('');
   const [channelMenu, setChannelMenu] = useState(false);
   const [channelBusy, setChannelBusy] = useState(false);

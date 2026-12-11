@@ -43,7 +43,7 @@ function Sidebar({ page, libraryOpen, setLibraryOpen }: { page: string; libraryO
   });
   const compact = ['home', 'live', 'catchup'].includes(page);
   const active = ({ catchup: 'live', pair: 'youtube', profiles: 'settings', portals: 'settings', categories: 'settings' } as Record<string, string>)[page] ?? page;
-  const visit = (path: string) => { setMobile(false); setExpanded(false); go(path, isDirectionalSelection()); };
+  const visit = (path: string) => { setMobile(false); setExpanded(false); go(path); };
   return <aside className={`sidebar ${mobile ? 'mobile-open' : ''}`}>
     <div className="sidebar-brand"><img className="brand-logo" src={logoUrl} alt="" /><strong>Media Hub</strong>
       <IconButton label={mobile ? 'Close navigation' : 'Open navigation'} className="mobile-menu" aria-expanded={mobile} onClick={() => setMobile(!mobile)}>{mobile ? <X /> : <Menu />}</IconButton>
@@ -74,11 +74,24 @@ function App() {
   const [entry, setEntry] = useState(0);
   const activeEntry = useRef(0);
   const snapshots = useRef(new Map<number, ReturnType<typeof captureFocus>>());
+  const autoSibling = useRef(false);
+  const preserveSidebar = useRef(false);
+  useEffect(() => {
+    const leaveSidebar = (event: FocusEvent) => {
+      if (!(event.target instanceof HTMLElement) || !event.target.closest('.sidebar nav')) autoSibling.current = false;
+    };
+    document.addEventListener('focusin', leaveSidebar);
+    return () => document.removeEventListener('focusin', leaveSidebar);
+  }, []);
   const go = useCallback((path: string, replace = false) => {
     const segments = path.split('/');
     const hash = segments.map(encodeURIComponent).join('/');
     if (window.location.hash.slice(1) === hash) return;
-    if (replace || (pathFromHash()[0] === 'live' && segments[0] === 'live' && segments.length > 1)) {
+    const automatic = isDirectionalSelection() && !!document.activeElement?.closest('.sidebar nav');
+    const coalesce = automatic && autoSibling.current;
+    autoSibling.current = automatic;
+    preserveSidebar.current = automatic;
+    if (replace || coalesce || (pathFromHash()[0] === 'live' && segments[0] === 'live' && segments.length > 1)) {
       history.replaceState({ entry: activeEntry.current }, '', '#' + hash);
       setRoute(segments);
       return;
@@ -105,6 +118,7 @@ function App() {
     if (isTv) document.documentElement.classList.add('tv');
     function read() {
       const next = history.state?.entry;
+      autoSibling.current = false; preserveSidebar.current = false;
       if (typeof next === 'number' && next === activeEntry.current) return;
       snapshots.current.set(activeEntry.current, captureFocus());
       activeEntry.current = typeof next === 'number' ? next : activeEntry.current + 1;
@@ -120,7 +134,7 @@ function App() {
       window.removeEventListener('hashchange', read);
     };
   }, []);
-  useLayoutEffect(() => { restoreFocus(snapshots.current.get(entry)); }, [entry]);
+  useLayoutEffect(() => { if (!preserveSidebar.current) restoreFocus(snapshots.current.get(entry)); }, [entry]);
 
   useLayoutEffect(() => {
     function handleBack() {

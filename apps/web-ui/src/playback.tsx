@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Captions, ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Settings, Volume2, VolumeX } from 'lucide-react';
 import { channels, clock, getMedia, recorded, times, type Media } from './catalog';
 import type { Aspect, PlayerState } from './contracts';
-import { useBackLayer, usePlaybackFocus, useViewState } from './navigation';
+import { isDirectionalSelection, useBackLayer, usePlaybackFocus, useViewState } from './navigation';
 import { isTv, usePlayback } from './platform';
 import { createSegmentSkipper, normalizeSegments } from './segments';
 import { Categories, useBrowse } from './library';
@@ -129,10 +129,10 @@ export function Catchup() {
   return <><Heading title="Live TV / Catch-up" back={() => { if (!back()) go(`live/${channel.id}`); }}><Button onClick={() => go(`live/${channel.id}`)}>Go to live TV</Button></Heading>
     <div className="catch-layout"><aside className="panel catch-channels"><h3>Catch-up channels</h3><small>Only channels with recordings</small>
       <Filter label="Filter channels..." value={text} change={setText} />
-      {available.length ? available.map(item => <div className={item.id === channel.id ? 'selected' : ''} key={item.id}><Row title={item.title} detail="Catch-up available" open={() => go(`catchup/${item.id}`)} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} /></div>) : <Empty />}
+      {available.length ? available.map(item => <div className={item.id === channel.id ? 'selected' : ''} key={item.id}><Row selectOnFocus selected={item.id === channel.id} focusId={'catchup:' + item.id} title={item.title} detail="Catch-up available" open={() => go(`catchup/${item.id}`, isDirectionalSelection())} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} /></div>) : <Empty />}
     </aside><section className="panel guide"><h2>{channel.title}</h2><p className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up available · Up to 7 days (example)</p>
       <div className="dates"><IconButton label="Previous day" disabled={day === 0} onClick={() => setDay(day - 1)}><ChevronLeft /></IconButton>
-        {dates.map((date, index) => <Button key={date} primary={index === day} onClick={() => setDay(index)}>{date}</Button>)}
+        {dates.map((date, index) => <Button selectOnFocus key={date} primary={index === day} aria-pressed={index === day} onClick={() => setDay(index)}>{date}</Button>)}
         <IconButton label="Next day" disabled={day === dates.length - 1} onClick={() => setDay(day + 1)}><ChevronRight /></IconButton>
       </div>
       <h3>{['Wednesday, Dec 2', 'Thursday, Dec 3', 'Friday, Dec 4', 'Saturday, Dec 5', 'Sunday, Dec 6', 'Monday, Dec 7', 'Today'][day]} · Recorded programs</h3>
