@@ -644,3 +644,18 @@ test('series episode, season menu, show menu and Back navigate vertically', asyn
   await page.keyboard.press('ArrowDown');
   await expect(episode).toBeFocused();
 });
+
+test('held vertical keys stop at series episode boundaries in the browser', async ({ page }) => {
+  await signIn(page, 'b'.repeat(64));
+  await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
+  await page.getByRole('button', { name: 'Series', exact: true }).click();
+  const first = page.locator('.episode-list .episode > button:first-child').first();
+  await first.focus();
+  try {
+    for (let i = 0; i < 8; i++) await page.keyboard.down('ArrowUp');
+    await expect(first).toBeFocused();
+  } finally { await page.keyboard.up('ArrowUp'); }
+  await expect(first).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.locator('.season-actions button:enabled').first()).toBeFocused();
+});

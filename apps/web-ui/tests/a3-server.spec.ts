@@ -1771,3 +1771,30 @@ test('large catalog prefetch appends only the next page and retains focus beyond
     .map((r: any) => Number(new URL(r.path, location.origin).searchParams.get('offset'))));
   expect(offsets).toEqual(Array.from({ length: 25 }, (_, i) => i * 100));
 });
+
+test('held vertical keys stop at episode and channel list boundaries; a tap can exit', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
+  await page.getByRole('button', { name: 'Authorized test series', exact: true }).click();
+  const episode = page.locator('.episode-list .episode > button:first-child').first();
+  await episode.focus();
+  for (const key of ['ArrowUp', 'ArrowDown']) {
+    try {
+      for (let i = 0; i < 6; i++) await page.keyboard.down(key);
+      await expect(episode).toBeFocused();
+    } finally { await page.keyboard.up(key); }
+    await expect(episode).toBeFocused();
+  }
+  await page.keyboard.press('ArrowUp');
+  await expect(page.locator('.season-actions button:enabled').first()).toBeFocused();
+  await page.getByRole('link', { name: 'Live TV', exact: true }).click();
+  const channel = page.locator('.channel-list .channel-row > button:first-child').first();
+  await channel.focus();
+  try {
+    for (let i = 0; i < 6; i++) await page.keyboard.down('ArrowUp');
+    await expect(channel).toBeFocused();
+  } finally { await page.keyboard.up('ArrowUp'); }
+  await expect(channel).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.locator('.heading :focus')).toHaveCount(1);
+});

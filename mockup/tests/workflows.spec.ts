@@ -470,3 +470,33 @@ test('series navigation includes the season toolbar in both directions', async (
     await expect(episodes.nth(1)).toBeFocused();
   }
 });
+
+test('held arrows clamp grids and episode lists, while a tap can leave', async ({ page }) => {
+  for (const layout of ['', '?layout=tv']) {
+    await page.goto('/' + layout + '#movies');
+    const cards = page.locator('.poster-grid .card-link');
+    const first = cards.first();
+    await first.focus();
+    try {
+      for (let i = 0; i < 8; i++) await page.keyboard.down('ArrowUp');
+      await expect(first).toBeFocused();
+    } finally { await page.keyboard.up('ArrowUp'); }
+    await expect(first).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(page.locator('.heading :focus')).toHaveCount(1);
+    await page.goto('/' + layout + '#series/stranger');
+    const episodes = page.locator('.episode-list .episode > button:first-child');
+    await episodes.first().focus();
+    try {
+      for (let i = 0; i < 10; i++) await page.keyboard.down('ArrowDown');
+      await expect(episodes.last()).toBeFocused();
+    } finally { await page.keyboard.up('ArrowDown'); }
+    try {
+      for (let i = 0; i < 10; i++) await page.keyboard.down('ArrowUp');
+      await expect(episodes.first()).toBeFocused();
+    } finally { await page.keyboard.up('ArrowUp'); }
+    await expect(episodes.first()).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(page.locator('.season-actions button:enabled').first()).toBeFocused();
+  }
+});

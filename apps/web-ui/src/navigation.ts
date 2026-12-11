@@ -106,6 +106,22 @@ function directionalTarget(active: HTMLElement, candidates: HTMLElement[], [dx, 
   return best;
 }
 
+// Keep repeated vertical movement inside the current collection.
+function verticalCollection(active: HTMLElement) {
+  if (active.closest('dialog[open], .player-overlay, .fixture-fullscreen, .tv-fullscreen, [data-browse-toolbar], .season-actions')) return;
+  const grid = active.closest('.poster-grid');
+  if (grid && active.matches('.card-link')) return { scope: grid, items: controls(grid).filter(item => item.matches('.card-link')) };
+  const row = active.closest('.episode, .catchup-program, .channel-row, .row');
+  if (row) {
+    const scope = row.closest('.episode-list, .guide, .channel-list, .catch-channels, [data-browse-pane="library"], [data-browse-pane="results"], .rows, .list-results') ?? row.parentElement;
+    const rowClass = ['episode', 'catchup-program', 'channel-row', 'row'].find(name => row.classList.contains(name));
+    if (scope && rowClass) return { scope, items: controls(scope).filter(item => item.closest('.' + rowClass) && !item.closest('[data-browse-toolbar]')) };
+  }
+  const list = active.closest('.categories, .season-list, .subscriptions');
+  if (list && active.dataset.navigation === 'select-on-focus')
+    return { scope: list, items: controls(list).filter(item => item.dataset.navigation === 'select-on-focus') };
+}
+
 export function useDirectionalFocus() {
   useEffect(() => {
     const toolbarOrigins = new WeakMap<Element, HTMLElement>();
@@ -637,10 +653,60 @@ export function useDirectionalFocus() {
       if (best) focusForDirection(best, 'instant');
       if (best || dx || isTv) event.preventDefault();
     }
-    window.addEventListener('keydown', navigate);
+    // At a collection boundary, wait for keyup to distinguish a tap from
+    // the beginning of a hold. Repeated keydowns cancel the pending exit.
+    let held: { key: string; scope: Element; origin: HTMLElement; pendingExit: boolean; repeated: boolean } | undefined;
+    function clearHold() { held = undefined; }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) {
+        if (held && event.key !== held.key) clearHold();
+        navigate(event);
+        return;
+      }
+      const active = document.activeElement;
+      const collection = active instanceof HTMLElement ? verticalCollection(active) : undefined;
+      if (held?.key !== event.key) clearHold();
+      if (event.repeat && held) {
+        held.repeated = true;
+        held.pendingExit = false;
+        if (!collection || collection.scope !== held.scope) {
+          event.preventDefault();
+          return;
+        }
+      }
+      if (!collection || !(active instanceof HTMLElement)) { navigate(event); return; }
+      const rows = visualRows(collection.items);
+      const index = rows.findIndex(row => row.includes(active));
+      if (index < 0) { navigate(event); return; }
+      const adjacent = rows[index + (event.key === 'ArrowUp' ? -1 : 1)];
+      if (!held || !event.repeat) held = {
+        key: event.key, scope: collection.scope, origin: active, pendingExit: !adjacent && !event.repeat, repeated: event.repeat
+      };
+      if (event.repeat) {
+        event.preventDefault();
+        const target = adjacent && nearestByX(active, adjacent);
+        if (target) focusForDirection(target);
+        return;
+      }
+      if (!adjacent) { event.preventDefault(); return; }
+      navigate(event);
+    }
+    function handleKeyUp(event: KeyboardEvent) {
+      if (held?.key !== event.key) return;
+      const previous = held;
+      clearHold();
+      if (previous.pendingExit && !previous.repeated && previous.origin.isConnected && document.activeElement === previous.origin) {
+        event.preventDefault();
+        navigate(new KeyboardEvent('keydown', { key: event.key, cancelable: true }));
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', clearHold);
+    window.addEventListener('pointerdown', clearHold);
     window.addEventListener('focusin', rememberFocus);
     window.addEventListener('pointerdown', cancelPaneEntry);
-    return () => { cancelPaneEntry(); window.removeEventListener('focusin', rememberFocus); window.removeEventListener('keydown', navigate); window.removeEventListener('pointerdown', cancelPaneEntry); };
+    return () => { cancelPaneEntry(); window.removeEventListener('focusin', rememberFocus); window.removeEventListener('keydown', handleKeyDown); window.removeEventListener('keyup', handleKeyUp); window.removeEventListener('blur', clearHold); window.removeEventListener('pointerdown', clearHold); window.removeEventListener('pointerdown', cancelPaneEntry); };
   }, []);
 }
 
