@@ -9,7 +9,7 @@ The Linux desktop prototype uses GTK 4.8 or later and GStreamer `playbin` with `
 ```
 sudo apt install libgtk-4-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 gst-inspect-1.0 gtk4paintablesink
-cargo run --locked -p iptv-desktop
+cargo run --locked -p media-hub-desktop
 ```
 Install gtk4paintablesink separately if the distribution does not package it; verify the plugin before launching. Only use authorized portal credentials. Open **Portal settings** to save your portal URL, device credentials, and profile. The portal URL can be a base URL from the Python app, a client page such as `/stalker_portal/c/`, or a full `/server/load.php` URL. **Save** works offline and keeps the settings available when you reopen the app. The app tries to connect at startup using your saved settings. Use **Connect** to retry or apply edits. The app displays connection errors and opens cached categories from the saved account while connecting. It keeps a keyring reference in `portal.json` when a desktop Secret Service and `secret-tool` are available. On other systems it can save to the user-only `portal.json` beside `library.sqlite` in the GLib user data directory. Saving an existing file on a system with a keyring migrates the settings.
 
@@ -17,7 +17,7 @@ Live TV, Movies, and Series open with no category selected. Choose a category to
 
 To play an episode, select the show and click **Play / Browse series**. Select a season and click Open / Play (or double-click); select an episode and do the same. Use **Back to seasons** to switch seasons. The player saves progress for movies and individual episodes.
 
-To capture input, dropdown, and category save diagnostics, close the running app and start it with `IPTV_DESKTOP_DEBUG=1 cargo run --locked -p iptv-desktop 2>&1 | tee /tmp/iptv-desktop.log`. The trace records event types, widget types, and category counts.
+To capture input, dropdown, and category save diagnostics, close the running app and start it with `MEDIA_HUB_DESKTOP_DEBUG=1 cargo run --locked -p media-hub-desktop 2>&1 | tee /tmp/media-hub-desktop.log`. The trace records event types, widget types, and category counts.
 
 The section, category, and sort menus open below the toolbar inside the main window. This avoids the [Wayland popup stacking issue in WSLg](https://github.com/microsoft/wslg/issues/1299) while letting GTK choose its normal display backend.
 
@@ -56,8 +56,8 @@ Run the workspace tests, the loopback fixture test and the GTK offline playback 
 
 ```sh
 cargo test --locked --workspace
-cargo test --locked -p iptv-core captures_http_movie_hls_episode_and_live_recording -- --ignored
-cargo test --locked -p iptv-desktop plays_saved_episode_from_downloads_with_portal_disconnected -- --ignored
+cargo test --locked -p media-hub-core captures_http_movie_hls_episode_and_live_recording -- --ignored
+cargo test --locked -p media-hub-desktop plays_saved_episode_from_downloads_with_portal_disconnected -- --ignored
 ```
 
 The loopback fixture uses FFmpeg and FFprobe. The GTK test needs a display and GStreamer video plugins. For desktop verification with an authorized portal, queue a movie and an episode, then record and save a live channel while a download runs. Restart while a download is pending and check that the queue continues after reconnecting. With the portal offline, reopen the app and play all three saved files. Seek in the movie or episode, stop, and reopen it to verify resume. Remove a saved file and check that it disappears from the queue and disk.

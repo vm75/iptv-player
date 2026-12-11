@@ -1,6 +1,6 @@
 """Compare actual Python/Rust HTTP requests against the same synthetic portal.
 
-Run after cargo build --locked -p iptv-providers --example a2_protocol_probe.
+Run after cargo build --locked -p media-hub-providers --example a2_protocol_probe.
 The binary must be the local build. No live credentials or URLs are used.
 """
 import hashlib
@@ -12,8 +12,8 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
-from stalker_tui.lib.stalker import StalkerPortal
-from stalker_tui.lib.stbemu import StbEmuMag520Portal
+from media_hub_tui.lib.stalker import StalkerPortal
+from media_hub_tui.lib.stbemu import StbEmuMag520Portal
 
 MAC = "02:00:00:00:00:01"
 MAG = {

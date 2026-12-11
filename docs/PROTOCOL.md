@@ -1,6 +1,6 @@
 # Stalker migration
 
-The Python clients in `src/stalker_tui/lib/stalker.py` and `stbemu.py` are the reference for Generic MAG250 and STBEmu MAG520 behavior. The Rust implementation lives in `crates/iptv-providers/src/stalker.rs` and exposes portal operations independently of GTK.
+The Python clients in `src/media_hub_tui/lib/stalker.py` and `stbemu.py` are the reference for Generic MAG250 and STBEmu MAG520 behavior. The Rust implementation lives in `crates/media-hub-providers/src/stalker.rs` and exposes portal operations independently of GTK.
 
 - Generic authentication supports the legacy HTTP 404 handshake fallback and derives default serial and device IDs from the configured MAC. MAG520 discovers the same-origin shell and JavaScript assets, then authenticates with provisioned identifiers. A replacement profile token applies to subsequent requests. The provider retries transient reads and refreshes rejected authentication within a bounded request sequence.
 - MAG520 loads the live channel snapshot during initialization and polls the watchdog while connected. A forced catalog refresh fetches a fresh snapshot. When the snapshot is unavailable, the provider uses the ordered-list endpoint.

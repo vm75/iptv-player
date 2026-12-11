@@ -1,11 +1,11 @@
 [package]
-name = "iptv-desktop"
+name = "media-hub-desktop"
 version = "0.1.0"
 edition = "2021"
 [dependencies]
-iptv-core = { path = "../../crates/iptv-core" }
-iptv-providers = { path = "../../crates/iptv-providers" }
-iptv-library = { path = "../../crates/iptv-library" }
+media-hub-core = { path = "../../crates/media-hub-core" }
+media-hub-providers = { path = "../../crates/media-hub-providers" }
+media-hub-library = { path = "../../crates/media-hub-library" }
 gtk = { package = "gtk4", version = "0.9", features = ["v4_8"] }
 gst = { package = "gstreamer", version = "0.23" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros"] }

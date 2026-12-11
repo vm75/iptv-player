@@ -625,7 +625,7 @@ export function useBackLayer(active: boolean, dismiss: () => void) {
       event.preventDefault();
       callback.current();
     };
-    window.addEventListener('stalker-dismiss', close);
-    return () => window.removeEventListener('stalker-dismiss', close);
+    window.addEventListener('media-hub-dismiss', close);
+    return () => window.removeEventListener('media-hub-dismiss', close);
   }, [active]);
 }

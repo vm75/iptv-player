@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace 'org.stalker.tv'
+    namespace 'top.aalay.mediahub'
     compileSdk 36
 
     defaultConfig {
-        applicationId 'org.stalker.tv'
+        applicationId 'top.aalay.mediahub'
         minSdk 26
         targetSdk 36
         versionCode 1

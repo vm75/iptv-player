@@ -9,8 +9,8 @@ Playback events drive resume and completion, with periodic checkpoints and final
 Security: store credentials in platform secret storage; redact device IDs, tokens, URLs and capture fixtures; do not execute portal-provided shell commands; enforce origin boundaries for API authentication.
 
 ## Shared core and storage
-- `iptv-core` owns the portal command/event worker, playback selection and URL resolution, and serialized database worker. GTK consumes those same interfaces. The worker currently targets Stalker; provider-neutral adapters are incremental future work.
-- `iptv-library` uses transactional SQLite user_version migrations (legacy unversioned schema to v1). Existing profile and watch rows remain intact.
+- `media-hub-core` owns the portal command/event worker, playback selection and URL resolution, and serialized database worker. GTK consumes those same interfaces. The worker currently targets Stalker; provider-neutral adapters are incremental future work.
+- `media-hub-library` uses transactional SQLite user_version migrations (legacy unversioned schema to v1). Existing profile and watch rows remain intact.
 - GTK/GStreamer renders video in the desktop prototype.
 
 ## Personalization and watch state
@@ -21,13 +21,13 @@ Security: store credentials in platform secret storage; redact device IDs, token
 
 ## Shared playback services and GTK reference
 
-- `iptv-core` defines playback controls, track selection, status and failures independently of GTK and GStreamer. The desktop implements the interface with GStreamer `playbin` and `gtk4paintablesink`.
+- `media-hub-core` defines playback controls, track selection, status and failures independently of GTK and GStreamer. The desktop implements the interface with GStreamer `playbin` and `gtk4paintablesink`.
 - The portal worker resolves stream links and releases links dropped before the desktop accepts them. The player checkpoints progress on teardown and requests a fresh link once after a recoverable stream failure. Window close gives queued portal cleanup up to five seconds to finish.
 - The shared library owns adjacent channel and episode lookup, profile playback preferences and the account-scoped short EPG cache.
 
 ## A2 server foundation
 
-The `iptv-server` crate composes the existing serialized Store and an independent portal worker for each configured account. An administrator provisions a client token bound to one account/profile; no globally selected portal or profile is shared between clients. REST handlers expose sanitized cached data and commit-scoped WebSocket invalidations. Playback is resolved by the originating provider worker; client-owned leases hold the original provider session, checkpoint the existing library watch state, and release on stop, idle timeout or graceful shutdown. See [A2 verification](A2-VERIFICATION.md) for the configuration, implemented routes and accepted configuration and recorded exceptions. The reference clients are unchanged.
+The `media-hub-server` crate composes the existing serialized Store and an independent portal worker for each configured account. An administrator provisions a client token bound to one account/profile; no globally selected portal or profile is shared between clients. REST handlers expose sanitized cached data and commit-scoped WebSocket invalidations. Playback is resolved by the originating provider worker; client-owned leases hold the original provider session, checkpoint the existing library watch state, and release on stop, idle timeout or graceful shutdown. See [A2 verification](A2-VERIFICATION.md) for the configuration, implemented routes and accepted configuration and recorded exceptions. The reference clients are unchanged.
 
 ## A3 Android TV integration
 

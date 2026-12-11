@@ -60,7 +60,7 @@ const seed: State = {
   portal: 0, google: true, paired: false, code: '123 456 789 012',
   includeContinue: true, includeNext: true, settings: {}, synced: 'just now',
 };
-export const storageKey = 'iptv-desktop-prototype-v1';
+export const storageKey = 'media-hub-prototype-v1';
 export function useStore() {
   const [state, setState] = useState<State>(() => {
     try {

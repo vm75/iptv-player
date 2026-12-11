@@ -13,9 +13,9 @@ mod transfers;
 
 use catalog::Catalog;
 use gtk::{glib, prelude::*};
-use iptv_library::Library;
-use iptv_providers::stalker::video_id;
-use iptv_core::{Command, Event, PortalSender, kind_name, worker_with_store};
+use media_hub_library::Library;
+use media_hub_providers::stalker::video_id;
+use media_hub_core::{Command, Event, PortalSender, kind_name, worker_with_store};
 use player::{Player, Selection};
 use portal_settings::PortalSettings;
 use serde_json::Value;
@@ -51,7 +51,7 @@ fn build(app: &gtk::Application) {
         return;
     }
 
-    let path = glib::user_data_dir().join("iptv-player");
+    let path = glib::user_data_dir().join("media-hub");
     if let Err(error) = prepare_data_dir(&path) {
         eprintln!("Cannot create application data directory: {error}");
         return;
@@ -70,7 +70,7 @@ fn build(app: &gtk::Application) {
     }
     let (portal, commands) = mpsc::unbounded_channel();
     let (event_sender, mut events) = mpsc::unbounded_channel();
-    let transfers = iptv_core::transfers::Transfers::open(path.join("downloads"), store.clone(), portal.clone());
+    let transfers = media_hub_core::transfers::Transfers::open(path.join("downloads"), store.clone(), portal.clone());
     let worker_store=store.clone();
     std::thread::spawn(move || worker_with_store(Some(worker_store), commands, event_sender));
 
@@ -260,7 +260,7 @@ fn build(app: &gtk::Application) {
                 Ok(endpoint) => endpoint,
                 Err(error) => return status.set_text(&error.to_string()),
             };
-            let account = iptv_library::portal_account_key(endpoint.as_str(), &config.mac);
+            let account = media_hub_library::portal_account_key(endpoint.as_str(), &config.mac);
             catalog.cancel_loads();
             series.close();
             if let Some(player) = &player {
@@ -331,7 +331,7 @@ fn build(app: &gtk::Application) {
         });
     }
     {
-        let cache=iptv_core::artwork::ArtworkCache::new(path.join("artwork"),256*1024*1024);
+        let cache=media_hub_core::artwork::ArtworkCache::new(path.join("artwork"),256*1024*1024);
         let runtime=std::rc::Rc::new(tokio::runtime::Runtime::new().expect("artwork runtime"));
         let preview=gtk::Picture::new();
         preview.set_size_request(160,100);
@@ -358,9 +358,9 @@ fn build(app: &gtk::Application) {
                 let (a,k,id)=(account.clone(),entry.item.kind.clone(),entry.item.id.clone());
                 let cached=store.run(move |db|db.cached_metadata(&a,&k,&id)).await.ok().flatten()
                     .and_then(|s|serde_json::from_str::<Value>(&s).ok());
-                let url=cached.as_ref().and_then(iptv_core::artwork::artwork_url)
-                    .or_else(||iptv_core::artwork::artwork_url(&raw))
-                    .and_then(|url|iptv_core::artwork::resolve_artwork_url(&base,&url));
+                let url=cached.as_ref().and_then(media_hub_core::artwork::artwork_url)
+                    .or_else(||media_hub_core::artwork::artwork_url(&raw))
+                    .and_then(|url|media_hub_core::artwork::resolve_artwork_url(&base,&url));
                 let Some(url)=url else{return;};
                 let request=runtime.spawn(async move {cache.get(&url).await});
                 fetch_pending.replace(Some(request.abort_handle()));
@@ -445,7 +445,7 @@ fn build(app: &gtk::Application) {
                 return;
             };
             let raw: Value = serde_json::from_str(&entry.item.raw).unwrap_or_default();
-            if entry.item.kind == "series" || iptv_core::transfers::is_series(&entry.item.raw) {
+            if entry.item.kind == "series" || media_hub_core::transfers::is_series(&entry.item.raw) {
                 let movie = video_id(&raw)
                     .unwrap_or(entry.item.id);
                 series.open(profile, movie, entry.item.title);

@@ -1,7 +1,7 @@
 use crate::{Catalog, Command, Player, PortalSender, Store};
 use gtk::{gdk, glib, prelude::*};
-use iptv_core::playback::{skip_target, Aspect, PlaybackEngine, PlaybackPhase, TrackKind};
-use iptv_library::Guide;
+use media_hub_core::playback::{skip_target, Aspect, PlaybackEngine, PlaybackPhase, TrackKind};
+use media_hub_library::Guide;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -221,7 +221,7 @@ pub fn install(
             let (p, catalog, store, loading) =
                 (p.clone(), catalog.clone(), store.clone(), loading.clone());
             glib::MainContext::default().spawn_local(async move {
-                if let Ok(pref) = iptv_core::playback::preferences(&store, id).await {
+                if let Ok(pref) = media_hub_core::playback::preferences(&store, id).await {
                     if catalog.profile() == Some(id) && !p.has_preferences(id) {
                         p.apply_preferences(id, pref);
                     }
@@ -500,7 +500,7 @@ fn show_guide(
 }
 
 fn format_guide(guide: Guide) -> String {
-    let (now, next) = guide.now_next(iptv_core::epg::unix_now());
+    let (now, next) = guide.now_next(media_hub_core::epg::unix_now());
     let mut lines = vec![
         format!("Now  {}", now.map_or("Unavailable", |p| p.title.as_str())),
         format!("Next  {}", next.map_or("Unavailable", |p| p.title.as_str())),

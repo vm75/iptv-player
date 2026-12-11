@@ -77,7 +77,7 @@ class BrowserPortal(Portal):
 def main():
     with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), BrowserPortal) as portal:
         root = Path(directory)
-        webm = os.environ.get("IPTV_BROWSER_TEST_FORMAT") == "webm"
+        webm = os.environ.get("MEDIA_HUB_BROWSER_TEST_FORMAT") == "webm"
         video = root / ("video.webm" if webm else "video.mp4")
         encoding = ["-c:v", "libvpx", "-deadline", "realtime"] if webm else [
             "-c:v", "libx264", "-preset", "ultrafast", "-movflags", "+faststart",
@@ -97,7 +97,7 @@ def main():
         thread = threading.Thread(target=portal.serve_forever, daemon=True)
         thread.start()
         config = {
-            "listen": os.environ["IPTV_BROWSER_TEST_LISTEN"], "database": "library.sqlite",
+            "listen": os.environ["MEDIA_HUB_BROWSER_TEST_LISTEN"], "database": "library.sqlite",
             "web_ui": str(ROOT / "apps/web-ui/dist-browser"),
             "accounts": [{"id": "home", "label": "Fixture portal", "settings": "portal.json"}],
             "clients": [
@@ -129,9 +129,9 @@ def main():
         (art_cache / hashlib.sha256(logo_url.encode()).hexdigest()).write_bytes(POSTER)
         # Never inherit production OAuth credentials, password files or media directories.
         env = {key: value for key, value in os.environ.items()
-               if not key.startswith("IPTV_YOUTUBE_") and key not in
-               {"IPTV_SERVER_PASSWORD_FILE", "IPTV_SERVER_DOWNLOAD_DIR"}}
-        with subprocess.Popen([ROOT / "target/debug/iptv-server", root / "server.json"], env=env) as process:
+               if not key.startswith("MEDIA_HUB_YOUTUBE_") and key not in
+               {"MEDIA_HUB_SERVER_PASSWORD_FILE", "MEDIA_HUB_DOWNLOAD_DIR"}}
+        with subprocess.Popen([ROOT / "target/debug/media-hub-server", root / "server.json"], env=env) as process:
             signal.signal(signal.SIGTERM, lambda *_: process.terminate())
             try:
                 return process.wait()

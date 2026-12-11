@@ -5,8 +5,8 @@ use crate::{
     Command, PortalSender,
 };
 use gtk::{glib, prelude::*};
-use iptv_library::{Category, Entry, Sort};
-use iptv_providers::stalker::Kind;
+use media_hub_library::{Category, Entry, Sort};
+use media_hub_providers::stalker::Kind;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -492,7 +492,7 @@ impl Catalog {
         let catalog=self.clone();
         let kind=self.kind();
         let task=glib::MainContext::default().spawn_local(async move {
-            let result=iptv_core::sync_catalog(&catalog.store,&catalog.portal,&scope.account,scope.profile,kind,force,|progress| {
+            let result=media_hub_core::sync_catalog(&catalog.store,&catalog.portal,&scope.account,scope.profile,kind,force,|progress| {
                 catalog.activity.set_text(&format!("Catalog: {}/{} categories processed; {} failures",progress.processed,progress.total,progress.failed));
                 catalog.refresh_rows();
             }).await;

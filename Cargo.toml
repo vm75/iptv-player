@@ -1,4 +1,4 @@
 [workspace]
-members = ["crates/iptv-providers", "crates/iptv-library", "crates/iptv-core", "crates/iptv-server", "apps/desktop"]
-default-members = ["crates/iptv-providers", "crates/iptv-library", "crates/iptv-core", "crates/iptv-server"]
+members = ["crates/media-hub-providers", "crates/media-hub-library", "crates/media-hub-core", "crates/media-hub-server", "apps/desktop"]
+default-members = ["crates/media-hub-providers", "crates/media-hub-library", "crates/media-hub-core", "crates/media-hub-server"]
 resolver = "2"

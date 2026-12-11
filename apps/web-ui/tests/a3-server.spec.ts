@@ -36,7 +36,7 @@ test.beforeEach(async ({ page }) => {
     const historyEpisode = { item: { ...series, kind: 'episode', title: 'Next test episode', id: 'episode-watch-id' },
       episode: ['show', 'season/1', 'episode/1', null], catalog_id: 's1' };
     w.a3Test = { requests, commands, failYouTube(value: boolean) { ytFail = value; }, connectYouTube() { ytConnected = true; }, useHttp() { mediaScheme = 'http'; }, emit(generation: number, patch: Partial<PlayerState>) {
-      w.stalkerTv.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ generation, state: {
+      w.mediaHubTv.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ generation, state: {
         status: 'playing', positionMs: 47000, durationMs: 100000, bufferedMs: 50000,
         playWhenReady: true, seekable: true, audio: [], subtitles: [], muted: false, rate: 1, aspect: 'fit', ...patch
       } }) }));
@@ -49,13 +49,13 @@ test.beforeEach(async ({ page }) => {
       heldWatched?.();
       heldWatched = undefined;
     }, event(topic: string) {
-      w.stalkerServer.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ event: { topic } }) }));
+      w.mediaHubServer.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ event: { topic } }) }));
     } };
-    w.stalkerTv = { postMessage(message: string) { commands.push(JSON.parse(message)); } };
-    w.stalkerServer = { postMessage(raw: string) {
+    w.mediaHubTv = { postMessage(message: string) { commands.push(JSON.parse(message)); } };
+    w.mediaHubServer = { postMessage(raw: string) {
       const request = JSON.parse(raw);
       requests.push(request);
-      const reply = (value: unknown) => queueMicrotask(() => w.stalkerServer.onmessage?.(new MessageEvent('message', {
+      const reply = (value: unknown) => queueMicrotask(() => w.mediaHubServer.onmessage?.(new MessageEvent('message', {
         data: JSON.stringify({ requestId: request.requestId, value })
       })));
       if (request.type === 'mediaPolicy') allowHttpMedia = request.allowHttpMedia;
@@ -63,7 +63,7 @@ test.beforeEach(async ({ page }) => {
         reply([{ id: 'grant', label: 'Test grant', url: 'https://example.test', allowHttpMedia }]); return;
       }
       if (request.type === 'openExternal' && ytFail) {
-        queueMicrotask(() => w.stalkerServer.onmessage?.(new MessageEvent('message', {
+        queueMicrotask(() => w.mediaHubServer.onmessage?.(new MessageEvent('message', {
           data: JSON.stringify({ requestId: request.requestId, error: 'No compatible YouTube app' })
         }))); return;
       }
@@ -262,7 +262,7 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'youtube/watched' && holdWatched) heldWatched = () => reply({ status, data });
       else reply({ status, data });
     } };
-    localStorage.setItem('stalker-active-grant', 'grant');
+    localStorage.setItem('media-hub-active-grant', 'grant');
   });
 });
 
@@ -289,7 +289,7 @@ test('native A3 uses server data, sends favorite, and resumes and closes a lease
   await expect(card).toBeFocused();
   await page.getByRole('button', { name: 'Authorized test movie', exact: true }).click();
   await expect(page.getByText('Real API description')).toBeVisible();
-  await page.getByRole('button', { name: 'Resume', exact: true }).click();
+  await page.getByRole('button', { name: 'Resume movie', exact: true }).click();
   const commands = () => page.evaluate(() => (window as any).a3Test.commands);
   await expect.poll(commands).toContainEqual(expect.objectContaining({ type: 'load', media: expect.objectContaining({
     url: 'https://media.example.test/movie.mp4', resumeMs: 43000, userAgent: 'Test media agent', serverLease: true, onDemand: true
@@ -321,6 +321,27 @@ test('native A3 uses server data, sends favorite, and resumes and closes a lease
   await expect.poll(requests).toContainEqual(expect.objectContaining({ method: 'DELETE', path: '/api/v1/playback/7' }));
 });
 
+test('TV remote reaches both connection options in form order', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.profile-control > button').click();
+  await page.getByRole('button', { name: 'Choose connection', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Saved connections' })).toBeVisible();
+
+  const legacyToken = page.getByRole('checkbox', { name: 'Use legacy client token' });
+  const httpMedia = page.getByRole('checkbox', { name: 'Allow unencrypted provider media and artwork' });
+  await page.getByLabel('Server HTTPS URL').focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(legacyToken).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(legacyToken).toBeChecked();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByLabel('Client token', { exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(httpMedia).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(httpMedia).toBeChecked();
+});
+
 test('server search, series and live guide are not fixture data', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('link', { name: 'Search', exact: true }).click();
@@ -343,17 +364,20 @@ test('server search, series and live guide are not fixture data', async ({ page 
   await expect(page.getByRole('heading', { name: 'All Channels (1)' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Test category', exact: true }).locator('small')).toHaveText('1');
   await expect(page.locator('.channel-number')).toHaveText('247');
-  const portalFavorite = page.getByRole('button', { name: 'Add Authorized test channel to favorites' });
+  const portalFavorite = page.locator('.channel-list').getByRole('button', { name: 'Add Authorized test channel to favorites' });
   await expect(portalFavorite.locator('svg')).toHaveAttribute('fill', 'none');
   await expect(portalFavorite).toHaveAttribute('aria-pressed', 'false');
   const channel = page.getByRole('button', { name: 'Authorized test channel', exact: true });
+  const playChannel = page.locator('.live-title').getByRole('button', { name: 'Play channel', exact: true });
   await expect(page.getByRole('button', { name: 'Playback settings' })).toHaveCount(0);
   await channel.click();
+  await expect(page.locator('.live-video')).not.toHaveClass(/tv-fullscreen/);
+  await playChannel.click();
   await expect(page.locator('.live-video')).toHaveClass(/tv-fullscreen/);
   await expect(page.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.locator('.live-video')).not.toHaveClass(/tv-fullscreen/);
-  await expect(channel).toBeFocused();
+  await expect(playChannel).toBeFocused();
   expect(await loads()).toHaveLength(2);
   await page.evaluate(() => (window as any).a3Test.event('offline'));
   await expect(page.getByText('Server offline')).toBeVisible();
@@ -420,7 +444,7 @@ for (const entry of ['movie', 'series', 'live'] as const) {
       await page.getByRole('button', { name: 'Real episode', exact: true }).click();
     } else {
       await page.getByRole('link', { name: 'Live TV', exact: true }).click();
-      await page.getByRole('button', { name: 'Authorized test channel', exact: true }).click();
+      await page.getByRole('button', { name: 'Play channel', exact: true }).click();
     }
     await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests)).toContainEqual(
       expect.objectContaining({ path: '/api/v1/playback', method: 'POST', body: expect.objectContaining({ kind: entry }) }),
@@ -623,35 +647,36 @@ test('series navigation separates actions from seasons and episodes', async ({ p
   await page.keyboard.press('ArrowDown');
   await expect(firstCategory).toBeFocused();
   await page.getByRole('button', { name: 'Authorized test series', exact: true }).click();
-  const play = page.getByRole('button', { name: 'Play next episode' });
-  const refresh = page.getByRole('button', { name: 'Refresh episodes' });
+  const play = page.getByRole('button', { name: 'Resume Real episode', exact: true });
+  const refresh = page.getByRole('button', { name: 'Refresh episodes', exact: true });
+  const seriesWatched = page.getByRole('button', { name: 'Mark series watched', exact: true });
   const season = page.getByRole('button', { name: 'Season 1 1 episode', exact: true });
   const episode = page.getByRole('button', { name: 'Real episode', exact: true });
   await expect(page.getByRole('button', { name: 'Download series', exact: true })).toBeEnabled();
-  await expect(page.getByRole('button', { name: 'Series watched', exact: true })).toBeEnabled();
-  await page.getByRole('button', { name: 'Remove from Watch Next', exact: true }).click();
-  await page.getByRole('button', { name: 'Add to Watch Next', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Remove from Watch Next', exact: true })).toBeVisible();
+  await expect(seriesWatched).toBeEnabled();
   const order = page.getByRole('button', { name: 'Newest first', exact: true });
   await order.click();
   await expect(page.getByRole('button', { name: 'Oldest first', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Oldest first', exact: true }).click();
   await play.focus();
-  for (const name of ['Favorite', 'Download series', 'Series watched', 'Remove from Watch Next', 'Mark latest as watched', 'Refresh episodes']) {
+  for (const name of ['Add Authorized test series to favorites', 'Download series', 'Mark series watched']) {
     await page.keyboard.press('ArrowRight');
     await expect(page.getByRole('button', { name, exact: true })).toBeFocused();
   }
   await page.keyboard.press('ArrowRight');
+  await expect(seriesWatched).toBeFocused();
+  await season.focus();
+  await page.keyboard.press('ArrowUp');
   await expect(refresh).toBeFocused();
   await season.focus();
   await page.keyboard.press('ArrowRight');
   await expect(episode).toBeFocused();
   await page.keyboard.press('ArrowRight');
-  await expect(page.getByRole('button', { name: 'Episode Real episode watched', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Mark Real episode watched', exact: true })).toBeFocused();
   await page.keyboard.press('ArrowRight');
-  await expect(page.getByRole('button', { name: 'Download', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Download Real episode', exact: true })).toBeFocused();
   await page.keyboard.press('ArrowLeft');
-  await expect(page.getByRole('button', { name: 'Episode Real episode watched', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Mark Real episode watched', exact: true })).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(episode).toBeFocused();
   await page.keyboard.press('ArrowLeft');
@@ -1358,12 +1383,12 @@ test('profile menu traps Tab and playback settings closes before player Back', a
   await expect(settings).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
-  expect(await page.evaluate(() => window.stalkerBack?.())).toBe(false);
+  expect(await page.evaluate(() => window.mediaHubBack?.())).toBe(false);
   await page.getByRole('link', { name: 'Movies', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Movies', exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Home', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
-  expect(await page.evaluate(() => window.stalkerBack?.())).toBe(false);
+  expect(await page.evaluate(() => window.mediaHubBack?.())).toBe(false);
 });
 
 

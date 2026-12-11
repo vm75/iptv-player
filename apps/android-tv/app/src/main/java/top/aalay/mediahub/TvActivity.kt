@@ -1,0 +1,273 @@
+package top.aalay.mediahub
+
+import android.annotation.SuppressLint
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.util.Log
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.PlayerView
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import androidx.webkit.WebMessageCompat
+import java.io.ByteArrayInputStream
+import org.json.JSONException
+import org.json.JSONObject
+
+private const val TAG = "MediaHubTv"
+private const val DOMAIN = WebViewAssetLoader.DEFAULT_DOMAIN
+private const val ORIGIN = "https://$DOMAIN"
+private const val PAGE = "$ORIGIN/assets/ui/index.html"
+
+@UnstableApi
+class TvActivity : ComponentActivity() {
+    private var web: WebView? = null
+    private lateinit var player: TvPlayer
+    private lateinit var server: TvServer
+    private var handlingBack = false
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(10, 13, 20)) }
+        setContentView(root)
+        hideBars()
+
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            setContentView(TextView(this).apply {
+                setText(R.string.webview_update_required)
+                textSize = 24f
+            })
+            return
+        }
+
+        val webViewPackage = WebViewCompat.getCurrentWebViewPackage(this)
+        Log.i(TAG, "WebView provider: ${webViewPackage?.packageName} ${webViewPackage?.versionName}")
+
+        val video = layoutInflater.inflate(R.layout.video, root, false) as PlayerView
+        video.visibility = View.INVISIBLE
+        root.addView(video, FrameLayout.LayoutParams(1, 1))
+        server = TvServer(this)
+        player = TvPlayer(this, video, root, server::mediaPolicy)
+        val bundled = WebViewAssetLoader.AssetsPathHandler(this)
+        val assetName = Regex("assets/[a-zA-Z0-9_.-]+\\.(js|css|ttf|png)")
+        val assets = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/ui/", WebViewAssetLoader.PathHandler { path ->
+                if (path == "index.html" || assetName.matches(path)) bundled.handle("ui/$path") else null
+            })
+            .build()
+
+        val view = RemoteWebView(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.setSupportMultipleWindows(false)
+            isFocusableInTouchMode = true
+            // Size the reference 1440px canvas against the actual TV viewport.
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                    !request.isForMainFrame || request.url.buildUpon().fragment(null).build().toString() != PAGE
+
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
+                    assets.shouldInterceptRequest(request.url)
+                        ?: request.url.takeIf { request.method == "GET" && !request.isForMainFrame &&
+                            it.scheme == "https" && it.host == DOMAIN && it.path == "/artwork" }?.let(server::artwork)
+                        ?: WebResourceResponse(
+                        "text/plain", "UTF-8", 403, "Forbidden", emptyMap(),
+                        ByteArrayInputStream(ByteArray(0))
+                    )
+
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    player.resetPage()
+                    server.disconnect()
+                    server.releaseAll()
+                }
+
+                override fun onPageFinished(view: WebView, url: String) {
+                    if (url == PAGE) Log.i(TAG, "Bundled UI page finished loading")
+                }
+
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    Log.w(TAG, "WebView renderer exited: crashed=${detail.didCrash()}, priority=${detail.rendererPriorityAtExit()}")
+                    if (web === view) {
+                        player.resetPage()
+                        server.disconnect()
+                    server.releaseAll()
+                        destroyWebView()
+                        showRendererError(root)
+                    }
+                    return true
+                }
+            }
+        }
+        web = view
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(view, "mediaHubServer", setOf(ORIGIN)) { sender, message, source, mainFrame, reply ->
+                if (sender === web && mainFrame && source.host == DOMAIN && source.scheme == "https" &&
+                    message.type == WebMessageCompat.TYPE_STRING) {
+                    val raw = message.data
+                    if (raw != null && raw.length <= 8192) {
+                        try { server.receive(JSONObject(raw), reply) } catch (_: JSONException) { }
+                    }
+                }
+            }
+            WebViewCompat.addWebMessageListener(view, "mediaHubTv", setOf(ORIGIN)) { sender, message, source, mainFrame, reply ->
+                if (sender === web && mainFrame && source.host == DOMAIN && source.scheme == "https" &&
+                    message.type == WebMessageCompat.TYPE_STRING
+                ) {
+                    receiveWebMessage(sender, message.data, reply)
+                }
+            }
+        }
+        root.addView(view, FrameLayout.LayoutParams(-1, -1))
+        view.requestFocus()
+        view.loadUrl(PAGE)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = goBack()
+        })
+    }
+
+    private fun receiveWebMessage(view: WebView, raw: String?, reply: JavaScriptReplyProxy) {
+        if (raw == null || raw.length > 8192) return
+        val command = try {
+            JSONObject(raw)
+        } catch (_: JSONException) {
+            return
+        }
+        if (command.optString("type") == "showKeyboard") {
+            // Let WebView finish processing the DOM key event and its input connection.
+            view.post {
+                if (web === view && view.hasFocus()) {
+                    WindowCompat.getInsetsController(window, view).show(WindowInsetsCompat.Type.ime())
+                }
+            }
+        } else {
+            player.receive(command, reply)
+        }
+    }
+
+    private fun showRendererError(root: FrameLayout) {
+        val retry = Button(this).apply {
+            setText(R.string.retry)
+            setOnClickListener { recreate() }
+        }
+        val message = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            addView(TextView(this@TvActivity).apply {
+                setText(R.string.webview_stopped)
+                textSize = 22f
+            })
+            addView(retry)
+        }
+        root.addView(message, FrameLayout.LayoutParams(-1, -1))
+        retry.requestFocus()
+    }
+
+    private fun destroyWebView() {
+        val view = web ?: return
+        web = null
+        handlingBack = false
+        (view.parent as? FrameLayout)?.removeView(view)
+        view.destroy()
+    }
+
+    private fun exitApp() {
+        if (::player.isInitialized) player.close()
+        if (::server.isInitialized) server.close()
+        destroyWebView()
+        finishAndRemoveTask()
+    }
+
+    private fun goBack() {
+        val view = web
+        if (view == null) {
+            exitApp()
+            return
+        }
+        if (handlingBack) return
+        handlingBack = true
+        view.evaluateJavascript("window.mediaHubBack ? window.mediaHubBack() : false") { handled ->
+            if (web === view) {
+                handlingBack = false
+                if (handled != "true") exitApp()
+            }
+        }
+    }
+
+    private fun hideBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.apply {
+                hide(WindowInsets.Type.systemBars())
+                systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideBars()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        web?.onResume()
+        if (::player.isInitialized) player.foreground()
+    }
+
+    override fun onPause() {
+        if (::player.isInitialized) player.background()
+        web?.onPause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        if (::player.isInitialized) player.close()
+        if (::server.isInitialized) server.close()
+        destroyWebView()
+        super.onDestroy()
+    }
+}
+
+private class RemoteWebView(context: android.content.Context) : WebView(context) {
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // The focused WebView is the only owner of directional input and activation.
+        val center = event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+        val enter = event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+        if ((center || enter) && event.repeatCount > 0) return true
+        if (!center) return super.dispatchKeyEvent(event)
+        return super.dispatchKeyEvent(KeyEvent(
+            event.downTime, event.eventTime, event.action, KeyEvent.KEYCODE_ENTER,
+            event.repeatCount, event.metaState, event.deviceId, event.scanCode, event.flags, event.source
+        ))
+    }
+}

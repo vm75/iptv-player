@@ -1,8 +1,8 @@
 //! Minimal GTK controls for exercising shared personalization services.
 use crate::{Catalog,Command,PortalSender,Store,Player,SeriesBrowser,PortalSettings};
 use gtk::{glib,prelude::*};
-use iptv_library::{Named,PersonalItem,PersonalView};
-use iptv_providers::stalker::{video_id, Kind};
+use media_hub_library::{Named,PersonalItem,PersonalView};
+use media_hub_providers::stalker::{video_id, Kind};
 use std::{cell::{Cell,RefCell},rc::Rc,path::PathBuf};
 use tokio::sync::oneshot;
 

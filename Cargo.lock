@@ -1024,86 +1024,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
-name = "iptv-core"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.4.3",
- "iptv-library",
- "iptv-providers",
- "libc",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "iptv-desktop"
-version = "0.1.0"
-dependencies = [
- "gstreamer",
- "gtk4",
- "iptv-core",
- "iptv-library",
- "iptv-providers",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "iptv-library"
-version = "0.1.0"
-dependencies = [
- "rusqlite",
- "serde_json",
- "sha2",
-]
-
-[[package]]
-name = "iptv-providers"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.4.3",
- "md5",
- "percent-encoding",
- "regex",
- "reqwest",
- "serde_json",
- "sha1",
- "sha2",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "iptv-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "futures-util",
- "getrandom 0.4.3",
- "hashlink",
- "iptv-core",
- "iptv-library",
- "iptv-providers",
- "reqwest",
- "ring",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tokio",
- "tower",
-]
-
-[[package]]
 name = "itertools"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1175,6 +1095,86 @@ name = "md5"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae960838283323069879657ca3de837e9f7bbb4c7bf6ea7f1b290d5e9476d2e0"
+
+[[package]]
+name = "media-hub-core"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
+ "media-hub-library",
+ "media-hub-providers",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "media-hub-desktop"
+version = "0.1.0"
+dependencies = [
+ "gstreamer",
+ "gtk4",
+ "media-hub-core",
+ "media-hub-library",
+ "media-hub-providers",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "media-hub-library"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "media-hub-providers"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "md5",
+ "percent-encoding",
+ "regex",
+ "reqwest",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "media-hub-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hashlink",
+ "media-hub-core",
+ "media-hub-library",
+ "media-hub-providers",
+ "reqwest",
+ "ring",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tokio",
+ "tower",
+]
 
 [[package]]
 name = "memchr"

@@ -166,7 +166,7 @@ test('live preview expands and returns to the focused row with the same lease', 
   await expect(channel.locator('img')).toHaveClass(/is-loaded/);
   const video = page.locator('video');
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0);
-  if (process.env.IPTV_BROWSER_TEST_FORMAT !== 'webm') expect(segment).toBeTruthy();
+  if (process.env.MEDIA_HUB_BROWSER_TEST_FORMAT !== 'webm') expect(segment).toBeTruthy();
   const conflict = await request.post('/api/v1/browser/playback', {
     headers: { Authorization: 'Bearer ' + token }, data: { kind: 'movie', id: '7' },
   });
@@ -326,7 +326,7 @@ test('sets password from token-connected settings and signs in with the new pass
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await expect(page.getByText('Server connected')).toBeVisible();
   const session = await page.evaluate(() => {
-    const grants = JSON.parse(sessionStorage.getItem('stalker-browser-grants') || '[]');
+    const grants = JSON.parse(sessionStorage.getItem('media-hub-browser-grants') || '[]');
     return grants.find((grant: { label: string }) => grant.label === 'Password grant')?.token as string;
   });
   expect(session).toMatch(/^[0-9a-f]{64}$/);

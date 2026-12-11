@@ -10,13 +10,13 @@ import requests
 from textual.app import App
 from textual.widgets import Input, Select, TabbedContent
 
-from stalker_tui.config import make_portal
-from stalker_tui.download_manager import episode_download_job
-from stalker_tui.lib.stalker import StalkerPortal, StalkerPortalError
-from stalker_tui.lib.stbemu import API_USER_AGENT, MEDIA_USER_AGENT, MODE, PlaybackLink, StbEmuMag520Portal
-from stalker_tui.screens.browser_screen import BrowserScreen
-from stalker_tui.screens.detail_screen import DetailScreen
-from stalker_tui.screens.setup_screen import SetupScreen
+from media_hub_tui.config import make_portal
+from media_hub_tui.download_manager import episode_download_job
+from media_hub_tui.lib.stalker import StalkerPortal, StalkerPortalError
+from media_hub_tui.lib.stbemu import API_USER_AGENT, MEDIA_USER_AGENT, MODE, PlaybackLink, StbEmuMag520Portal
+from media_hub_tui.screens.browser_screen import BrowserScreen
+from media_hub_tui.screens.detail_screen import DetailScreen
+from media_hub_tui.screens.setup_screen import SetupScreen
 
 
 MAC = "02:00:00:00:00:01"
@@ -263,8 +263,8 @@ class StbEmuModeTests(TestCase):
         screen._stream_url = media_url
         screen._playback_link = PlaybackLink(media_url, media_url)
         screen._set_status = Mock()
-        with patch("stalker_tui.screens.detail_screen.load_config", return_value={"media_player": "mpv"}), patch(
-            "stalker_tui.screens.detail_screen.subprocess.Popen",
+        with patch("media_hub_tui.screens.detail_screen.load_config", return_value={"media_player": "mpv"}), patch(
+            "media_hub_tui.screens.detail_screen.subprocess.Popen",
         ) as run:
             screen._launch_player()
         run.assert_called_once_with(["mpv", "--user-agent=configured playback agent", media_url], env=None)
@@ -299,9 +299,9 @@ class StbEmuSetupTests(IsolatedAsyncioTestCase):
 
     async def test_fields_visible_in_mode_and_saved_as_overrides(self):
         supplied = {**PROFILE, "portal_url": ORIGIN, "mac": MAC}
-        with patch("stalker_tui.screens.setup_screen.load_config", return_value=supplied), patch(
-            "stalker_tui.screens.setup_screen.save_config",
-        ) as save, patch("stalker_tui.screens.browser_screen.BrowserScreen._queue_categories"):
+        with patch("media_hub_tui.screens.setup_screen.load_config", return_value=supplied), patch(
+            "media_hub_tui.screens.setup_screen.save_config",
+        ) as save, patch("media_hub_tui.screens.browser_screen.BrowserScreen._queue_categories"):
             app = App()
             async with app.run_test(size=(100, 55)) as pilot:
                 screen = SetupScreen()

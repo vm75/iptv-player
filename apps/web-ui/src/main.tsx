@@ -143,7 +143,7 @@ function App() {
         dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
         return true;
       }
-      if (!window.dispatchEvent(new Event('stalker-dismiss', { cancelable: true }))) return true;
+      if (!window.dispatchEvent(new Event('media-hub-dismiss', { cancelable: true }))) return true;
       if (back()) return true;
       if (page !== 'home') {
         const replaceRoute = (path: string) => go(path, true);
@@ -167,11 +167,11 @@ function App() {
         go('search');
       }
     }
-    if (isTv) window.stalkerBack = handleBack;
+    if (isTv) window.mediaHubBack = handleBack;
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
-      if (isTv) delete window.stalkerBack;
+      if (isTv) delete window.mediaHubBack;
     };
   }, [back, go, page, route]);
   useEffect(() => {

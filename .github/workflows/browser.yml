@@ -29,11 +29,11 @@ jobs:
         with:
           node-version: '22'
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      - run: cargo build --locked -p iptv-server
+      - run: cargo build --locked -p media-hub-server
       - run: npm --prefix apps/web-ui ci
       - run: npm --prefix apps/web-ui run build:browser
       - run: npm --prefix apps/web-ui exec playwright -- install --with-deps chromium firefox
       - run: npm --prefix apps/web-ui run test:browser
       - run: npm --prefix apps/web-ui run test:browser -- --browser=firefox
         env:
-          IPTV_BROWSER_TEST_FORMAT: webm
+          MEDIA_HUB_BROWSER_TEST_FORMAT: webm

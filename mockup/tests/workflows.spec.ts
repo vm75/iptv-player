@@ -90,7 +90,7 @@ test('live guide, replay and media watch progress survive reload', async ({ page
     const duration = Number(await slider.getAttribute('max'));
     await slider.fill(String(position));
     await expect.poll(() => page.evaluate(({ key, duration }) => {
-      const state = JSON.parse(localStorage.getItem('iptv-desktop-prototype-v1')!);
+      const state = JSON.parse(localStorage.getItem('media-hub-mockup-v1')!);
       return Math.round(state.profiles[state.active].progress[key] * duration);
     }, { key, duration })).toBe(position);
   }

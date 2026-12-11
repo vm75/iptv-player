@@ -2,8 +2,8 @@ use crate::{
     catalog::Catalog, picker::string_rows, player::Player, portal_settings::PortalSettings, Store,
 };
 use gtk::{glib, prelude::*};
-use iptv_core::{transfers::Transfers, Selection};
-use iptv_library::{Transfer, TransferState};
+use media_hub_core::{transfers::Transfers, Selection};
+use media_hub_library::{Transfer, TransferState};
 use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 
 pub fn enqueue(transfers: &Result<Transfers, String>, catalog: &Rc<Catalog>, selection: Selection) {
@@ -196,7 +196,7 @@ fn offline_scope(path: &Path) -> Result<(String, String), String> {
     let endpoint = config
         .portal_endpoint()
         .map_err(|error| error.to_string())?;
-    Ok((iptv_library::portal_account_key(endpoint.as_str(), &config.mac), settings.profile))
+    Ok((media_hub_library::portal_account_key(endpoint.as_str(), &config.mac), settings.profile))
 }
 
 struct Panel {
@@ -340,8 +340,8 @@ fn label(job: &Transfer) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iptv_core::playback::{PlaybackEngine, PlaybackPhase};
-    use iptv_library::{Library, TransferTarget};
+    use media_hub_core::playback::{PlaybackEngine, PlaybackPhase};
+    use media_hub_library::{Library, TransferTarget};
     use std::{fs, process::Command, time::Instant};
 
     #[test]
@@ -349,7 +349,7 @@ mod tests {
     fn plays_saved_episode_from_downloads_with_portal_disconnected() {
         gtk::init().unwrap();
         gst::init().unwrap();
-        let root = std::env::temp_dir().join(format!("iptv-desktop-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("media-hub-desktop-test-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let settings = root.join("portal.json");
         fs::write(

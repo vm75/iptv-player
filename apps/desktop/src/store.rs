@@ -1,1 +1,1 @@
-pub use iptv_core::Store;
+pub use media_hub_core::Store;

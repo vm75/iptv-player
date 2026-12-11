@@ -1,13 +1,20 @@
-.PHONY: run-tui run-gtk test regression apk-dev apk-install
+.PHONY: run-tui run-gtk run-mock run-server test regression apk-dev apk-install
 
 DEV_APK := apps/android-tv/app/build/outputs/apk/debug/app-debug.apk
 ADB := adb $(if $(strip $(DEVICE_SERIAL)),-s "$(DEVICE_SERIAL)")
 
 run-tui:
-	uv run stalker-tui
+	uv run media-hub-tui
 
 run-gtk:
-	cargo run --locked -p iptv-desktop
+	cargo run --locked -p media-hub-desktop
+
+run-mock:
+	cd mockup && npm run build && npm run dev
+
+run-server:
+	npm --prefix apps/web-ui run build:browser
+	cargo run --locked -p media-hub-server -- ~/.config/media-hub/server.json
 
 test:
 	cargo test --locked --workspace

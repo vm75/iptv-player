@@ -1,6 +1,6 @@
 use crate::PortalSettings;
-use iptv_core::epg;
-use iptv_providers::stalker::{catalog_id, video_id, Error, Kind, Playback, Stalker};
+use media_hub_core::epg;
+use media_hub_providers::stalker::{catalog_id, video_id, Error, Kind, Playback, Stalker};
 use serde_json::Value;
 use std::{env, path::PathBuf, time::Duration};
 
@@ -12,8 +12,8 @@ fn required(name: &str) -> String {
 }
 
 async fn sample(portal: &mut Stalker, kind: Kind, section: &str) -> Value {
-    let category = required(&format!("IPTV_M6_{section}_CATEGORY"));
-    let id = required(&format!("IPTV_M6_{section}_ID"));
+    let category = required(&format!("MEDIA_HUB_M6_{section}_CATEGORY"));
+    let id = required(&format!("MEDIA_HUB_M6_{section}_ID"));
     assert!(
         portal
             .categories(kind)
@@ -21,7 +21,7 @@ async fn sample(portal: &mut Stalker, kind: Kind, section: &str) -> Value {
             .unwrap()
             .iter()
             .any(
-                |row| iptv_providers::stalker::field(row, &["id", "category_id"]).as_deref()
+                |row| media_hub_providers::stalker::field(row, &["id", "category_id"]).as_deref()
                     == Some(&category)
             ),
         "{section} category missing"
@@ -64,7 +64,7 @@ async fn read_media(client: &reqwest::Client, link: &Playback) -> Result<(), &'s
 #[tokio::test]
 #[ignore = "requires explicitly selected media on an authorized private portal"]
 async fn authorized_portal() {
-    let path = PathBuf::from(required("IPTV_M6_PORTAL_SETTINGS"));
+    let path = PathBuf::from(required("MEDIA_HUB_M6_PORTAL_SETTINGS"));
     let settings = PortalSettings::load(&path)
         .expect("load settings")
         .expect("portal settings file");
@@ -100,7 +100,7 @@ async fn authorized_portal() {
     let channel_id = catalog_id(&channel, Kind::Live).unwrap();
     let epg = portal.short_epg(&channel_id).await.unwrap();
     let guide = epg::normalize(&epg).expect("valid EPG reply");
-    if env::var_os("IPTV_M6_SKIP_LIVE_MEDIA").is_none() {
+    if env::var_os("MEDIA_HUB_M6_SKIP_LIVE_MEDIA").is_none() {
         // Creating a temporary live link avoids changing the provider's last tuned channel.
         let link = portal
             .create_link(
@@ -119,7 +119,7 @@ async fn authorized_portal() {
     match portal.movie_details(&movie_id).await {
         Ok(metadata) => assert!(metadata.is_object(), "expected movie metadata"),
         Err(Error::Response("movie details unavailable")) => {
-            assert!(iptv_providers::stalker::field(&movie, &["name", "title"]).is_some());
+            assert!(media_hub_providers::stalker::field(&movie, &["name", "title"]).is_some());
             println!(
                 "Portal declined the dedicated movie details request; catalog metadata available"
             );
@@ -151,13 +151,13 @@ async fn authorized_portal() {
             first_episode = episodes.into_iter().next().map(|episode| (season, episode));
         }
     }
-    if let Ok(expected) = env::var("IPTV_M6_EXPECT_SEASONS") {
+    if let Ok(expected) = env::var("MEDIA_HUB_M6_EXPECT_SEASONS") {
         assert_eq!(
             seasons.len(),
             expected.parse::<usize>().expect("numeric season count")
         );
     }
-    if let Ok(expected) = env::var("IPTV_M6_EXPECT_EPISODES") {
+    if let Ok(expected) = env::var("MEDIA_HUB_M6_EXPECT_EPISODES") {
         assert_eq!(
             episode_count,
             expected.parse::<usize>().expect("numeric episode count")

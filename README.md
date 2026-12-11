@@ -3,10 +3,10 @@
 Media Hub is a media player with Stalker IPTV support, a Rust server and one shared React interface for Android TV and browsers. The browser is the desktop client; GTK/GStreamer and Python/Textual are retained only as runnable references. A0–A4, A5.1 and A5.2 are accepted. A5.2a adds parental controls, Watch Next controls and unified favorites; see its [verification record](docs/A5.2a-VERIFICATION.md). The [Android TV-first plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) uses the [interactive mockup](mockup/README.md) as its UI baseline.
 
 - Build and install the Android TV APK using the [Android TV guide](docs/ANDROID-TV.md).
-- Run the Python reference with `uv run stalker-tui`.
-- Run GTK with `cargo run --locked -p iptv-desktop` after installing the [desktop prerequisites](docs/DESKTOP.md).
+- Run the Python reference with `uv run media-hub-tui`.
+- Run GTK with `cargo run --locked -p media-hub-desktop` after installing the [desktop prerequisites](docs/DESKTOP.md).
 - Run all supported-client automated regression suites with `make regression` (Rust, FFmpeg, shared UI, Chromium, Firefox, Android APK/lint). See [regression prerequisites and details](docs/A5.2-VERIFICATION.md#verification-commands).
-- Run the Rust backend tests with `cargo test --locked -p iptv-core -p iptv-library -p iptv-providers`. With the desktop build dependencies installed, use `cargo test --locked --workspace` for the full Rust suite.
+- Run the Rust backend tests with `cargo test --locked -p media-hub-core -p media-hub-library -p media-hub-providers`. With the desktop build dependencies installed, use `cargo test --locked --workspace` for the full Rust suite.
 
 See the [requirements](docs/REQUIREMENTS.md), [current architecture](docs/ARCHITECTURE.md), [database](docs/DATABASE.md), [roadmap](docs/ROADMAP.md), and [protocol migration status](docs/PROTOCOL.md).
 

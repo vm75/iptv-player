@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight, Clapperboard, Clock, Edit3, Eye, EyeOff, Film, Grid2X2, Heart, History, House, List, ListVideo, Maximize, Menu, Minimize, MoreHorizontal, Pause, Play, RefreshCw, RotateCcw, RotateCw, Search, Settings, Trash2, Tv, User, Users, Volume2, VolumeX, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Clapperboard, Clock, Edit3, Eye, EyeOff, Film, Grid2X2, Heart, History, House, List, ListVideo, Maximize, Menu, Minimize, MoreHorizontal, Pause, Play, RefreshCw, RotateCcw, RotateCw, Search, Server, Settings, Trash2, Tv, User, Users, Volume2, VolumeX, X } from 'lucide-react';
 import type { ServerBridge, SavedGrant } from './server-bridge';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 import { ServerApi, itemKey, type BrowseSort, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
@@ -23,7 +23,7 @@ function writeBrowserEntry(trail: BrowserTrail, replace: boolean) {
   const current = trail.entries[trail.index];
   // Keep titles, selections, profile IDs and credentials out of browser history.
   // A history entry is only an opaque pointer into this mounted profile's memory.
-  const state = { iptvNavigation: { scope: trail.scope, index: trail.index, entry: current.entry } };
+  const state = { mediaHubNavigation: { scope: trail.scope, index: trail.index, entry: current.entry } };
   if (replace) window.history.replaceState(state, '', routeHash(current.route));
   else window.history.pushState(state, '', routeHash(current.route));
 }
@@ -160,7 +160,7 @@ function applyEventTopics(current: Revisions, topics: Set<string>): Revisions {
 
 export function ServerApp({ bridge }: { bridge: ServerBridge }) {
   const [grants, setGrants] = useState<SavedGrant[]>([]);
-  const [active, setActive] = useState(() => localStorage.getItem('stalker-active-grant') ?? '');
+  const [active, setActive] = useState(() => localStorage.getItem('media-hub-active-grant') ?? '');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [label, setLabel] = useState('');
@@ -183,8 +183,8 @@ export function ServerApp({ bridge }: { bridge: ServerBridge }) {
   const selected = grants.find(grant => grant.id === active);
   function choose(id: string) {
     setActive(id);
-    if (id) localStorage.setItem('stalker-active-grant', id);
-    else localStorage.removeItem('stalker-active-grant');
+    if (id) localStorage.setItem('media-hub-active-grant', id);
+    else localStorage.removeItem('media-hub-active-grant');
   }
   async function add() {
     setError('');
@@ -209,26 +209,46 @@ export function ServerApp({ bridge }: { bridge: ServerBridge }) {
   useEffect(() => { if (!selected && !loading) restoreFocus(); }, [selected, loading]);
   if (selected) return <ProfileConnection key={selected.id} bridge={bridge} grant={selected} chooseGrant={() => choose('')}
     setMediaPolicy={async value => setGrants(await bridge.setMediaPolicy(selected.id, value))} />;
-  return <div className="list-page" style={{ padding: '40px', maxWidth: '960px', margin: 'auto' }}>
-    <Heading title="Connect to Media Hub server" subtitle="Select an administrator-provisioned portal connection." />
-    {loading && <p role="status">Loading…</p>}{error && <p role="alert">{error}</p>}
-    {grants.map(grant => <Row key={grant.id} title={grant.label} detail={grant.url} open={() => choose(grant.id)}
-      trailing={<Button disabled={loading} onClick={() => {
-        setLoading(true);
-        void bridge.remove(grant.id).then(setGrants, e => setError(errorText(e))).finally(() => setLoading(false));
-      }}>Remove</Button>} />)}
-    <form className="editor panel" onSubmit={event => { event.preventDefault(); void add(); }}>
-      <h2>Add connection</h2>
-      <label>Connection label<input value={label} required onChange={event => setLabel(event.target.value)} /></label>
-      {!browser && <label>Server HTTPS URL<input type="url" value={url} required placeholder="https://iptv.example.net" onChange={event => setUrl(event.target.value)} /></label>}
-      {bridge.login && <label><input type="checkbox" checked={legacyToken} onChange={event => setLegacyToken(event.target.checked)} />Use legacy client token</label>}
-      {legacyToken || !bridge.login ? <label>Client token<input type="password" autoComplete="off" value={token} required onChange={event => setToken(event.target.value)} /></label> :
-        <><label>Client ID<input autoComplete="username" required value={client} maxLength={64} onChange={event => setClient(event.target.value)} /></label>
-        <label>Password<input type="password" autoComplete="current-password" required value={password} maxLength={256} onChange={event => setPassword(event.target.value)} /></label></>}
-      {!browser && <label><input type="checkbox" checked={allowHttpMedia} onChange={event => setAllowHttpMedia(event.target.checked)} />Allow unencrypted provider media and artwork</label>}
-      <Button primary type="submit" disabled={loading || !label.trim() || (!browser && !url.trim()) || (legacyToken || !bridge.login ? !token.trim() : !client.trim() || !password)}>Connect</Button>
-    </form>
-  </div>;
+  return <main className="connection-page">
+    <section className="connection-card panel" aria-labelledby="connection-title">
+      <header className="connection-header">
+        <img src={logoUrl} alt="" width={48} height={48} />
+        <h1 id="connection-title">Connect to Media Hub server</h1>
+        <p className="muted">Use the credentials provided by your server administrator.</p>
+      </header>
+      {grants.length > 0 && <section className="saved-connections" aria-labelledby="saved-connections-title">
+        <h2 id="saved-connections-title">Saved connections</h2>
+        {grants.map(grant => <Row key={grant.id} title={grant.label} detail={grant.url} leading={<Server aria-hidden="true" />} open={() => choose(grant.id)}
+          trailing={<Button disabled={loading} onClick={() => {
+            setLoading(true);
+            void bridge.remove(grant.id).then(setGrants, e => setError(errorText(e))).finally(() => setLoading(false));
+          }}>Remove</Button>} />)}
+      </section>}
+      {loading && <p className="connection-status" role="status">Loading…</p>}
+      {error && <p className="connection-error" role="alert"><CircleAlert aria-hidden="true" />{error}</p>}
+      <form className="connection-form editor" onSubmit={event => { event.preventDefault(); void add(); }}>
+        {grants.length > 0 && <h2>Add connection</h2>}
+        <label>Connection label<input value={label} required onChange={event => setLabel(event.target.value)} /></label>
+        {!browser && <label>Server HTTPS URL<input type="url" value={url} required placeholder="https://mediahub.example.net" onChange={event => setUrl(event.target.value)} /></label>}
+        {bridge.login && <ConnectionOption checked={legacyToken} onChange={setLegacyToken}>Use legacy client token</ConnectionOption>}
+        {legacyToken || !bridge.login ? <label>Client token<input type="password" autoComplete="off" value={token} required onChange={event => setToken(event.target.value)} /></label> :
+          <><label>Client ID<input autoComplete="username" required value={client} maxLength={64} onChange={event => setClient(event.target.value)} /></label>
+          <label>Password<input type="password" autoComplete="current-password" required value={password} maxLength={256} onChange={event => setPassword(event.target.value)} /></label></>}
+        {!browser && <ConnectionOption checked={allowHttpMedia} onChange={setAllowHttpMedia}>Allow unencrypted provider media and artwork</ConnectionOption>}
+        <Button primary className="connection-submit" type="submit" disabled={loading || !label.trim() || (!browser && !url.trim()) || (legacyToken || !bridge.login ? !token.trim() : !client.trim() || !password)}>
+          Connect <ArrowRight aria-hidden="true" />
+        </Button>
+      </form>
+    </section>
+  </main>;
+}
+
+function ConnectionOption({ checked, onChange, children }: { checked: boolean; onChange: (checked: boolean) => void; children: string }) {
+  return <label className="connection-option">
+    <input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} />
+    <span className="connection-check" aria-hidden="true"><Check /></span>
+    {children}
+  </label>;
 }
 
 type ConnectionProps = {
@@ -236,7 +256,7 @@ type ConnectionProps = {
 };
 
 function ProfileConnection(props: ConnectionProps) {
-  const storageKey = 'stalker-profile:' + props.grant.id;
+  const storageKey = 'media-hub-profile:' + props.grant.id;
   const [profileId, setProfileId] = useState<number | undefined>(() => {
     const id = Number(localStorage.getItem(storageKey));
     return Number.isSafeInteger(id) && id > 0 ? id : undefined;
@@ -477,10 +497,10 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
       siblingRun.current = false;
       const trail = browserTrail.current;
       if (!trail) return;
-      window.dispatchEvent(new Event('stalker-dismiss', { cancelable: true }));
+      window.dispatchEvent(new Event('media-hub-dismiss', { cancelable: true }));
       setProfileOpen(false);
       setMobileOpen(false);
-      const target = event.state?.iptvNavigation;
+      const target = event.state?.mediaHubNavigation;
       const record = target?.scope === trail.scope && Number.isSafeInteger(target.index)
         ? trail.entries[target.index] : undefined;
       if (!record || record.entry !== target.entry) {
@@ -506,7 +526,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     return () => window.removeEventListener('popstate', pop);
   }, [browserPlayback, resetBrowserHistory]);
   const back = useCallback(() => {
-    if (!window.dispatchEvent(new Event('stalker-dismiss', { cancelable: true }))) return true;
+    if (!window.dispatchEvent(new Event('media-hub-dismiss', { cancelable: true }))) return true;
     directionalRoute.current = false;
     siblingRun.current = false;
     enteringSection.current = false;
@@ -552,7 +572,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
     return () => { finish(); window.clearTimeout(timer); };
   }, [route, !!info.value]);
   useEffect(() => {
-    window.stalkerBack = back;
+    window.mediaHubBack = back;
     const handle = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && !document.fullscreenElement && back()) {
         event.preventDefault();
@@ -565,7 +585,7 @@ function Connected({ bridge, grant, chooseGrant, setMediaPolicy, profileId, choo
       }
     };
     window.addEventListener('keydown', handle);
-    return () => { delete window.stalkerBack; window.removeEventListener('keydown', handle); };
+    return () => { delete window.mediaHubBack; window.removeEventListener('keydown', handle); };
   }, [back, go, route.page]);
   useBackLayer(mobileOpen && !profileOpen, () => { setMobileOpen(false); menuButton.current?.focus(); });
   useBackLayer(profileOpen, () => setProfileOpen(false));

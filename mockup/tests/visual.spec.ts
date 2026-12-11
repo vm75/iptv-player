@@ -25,7 +25,7 @@ const modals = [
   ['Category settings/Live TV.png', 'live/sky', 'Manage Live TV categories'],
   ['Category settings/Movies.png', 'movies', 'Manage Movies categories'],
   ['Category settings/TV Series.png', 'series', 'Manage TV Series categories'],
-  ['Download confirmation/Season.png', 'series/stranger', 'Download season'],
+  ['Download confirmation/Season.png', 'series/stranger', 'Download season 3'],
   ['YouTube/Connect Google account.png', 'settings/YouTube', 'Connect Google'],
 ];
 
@@ -43,7 +43,7 @@ test('capture and compare every export', async ({ page }, info) => {
     await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
     if ([6, 15, 21].includes(index)) {
       await page.evaluate(index => {
-        const key = 'iptv-desktop-prototype-v1';
+        const key = 'media-hub-mockup-v1';
         const data = JSON.parse(localStorage.getItem(key)!);
         data.paired = index === 21;
         data.profiles[0].progress.stranger = 1595 / 3007;
@@ -61,14 +61,16 @@ test('capture and compare every export', async ({ page }, info) => {
       await expect(page.getByRole('dialog')).toBeVisible();
       await page.mouse.move(0, 0);
     }
+    await page.addStyleTag({ content: browseReferenceFont });
+    await page.evaluate(() => document.fonts.ready);
     const browse = currentBrowseViews.get(route);
     const current = !modal ? browse : browse && modal.startsWith('Manage ') ? 'category-' + browse : undefined;
-    if (current) {
-      await page.addStyleTag({ content: browseReferenceFont });
-      await page.evaluate(() => document.fonts.ready);
-    }
     const screenshot = modal ? await page.getByRole('dialog').screenshot() : await page.screenshot();
     const reference = current ? join('current', current + '.png') : file;
+    if (['all', 'changed'].includes(info.config.updateSnapshots)) {
+      await writeFile(join(references, file), screenshot);
+      if (current) await writeFile(join(references, reference), screenshot);
+    }
     const expected = await readFile(join(references, reference));
     const label = String(index + 1).padStart(2, '0');
     await writeFile(join(output, label + '.png'), screenshot);
@@ -121,10 +123,6 @@ test('capture and compare every export', async ({ page }, info) => {
   await info.attach('visual report', { path: join(output, 'report.json'), contentType: 'application/json' });
   for (const result of results) {
     expect(result.render, result.file).toEqual(result.reference);
-    // Management screens intentionally differ from the original Figma exports.
-    // Keep reporting their metrics; enforce the original threshold on unchanged screens.
-    if (!/^(12|13|14|20) /.test(result.file)) {
-      expect(result.changedPercent, result.file).toBeLessThan(result.current ? 1 : 15);
-    }
+    expect(result.changedPercent, result.file).toBeLessThan(1);
   }
 });

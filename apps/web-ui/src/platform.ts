@@ -6,15 +6,15 @@ import type { MediaDescriptor } from './contracts';
 
 declare global {
   interface Window {
-    stalkerTv?: {
+    mediaHubTv?: {
       postMessage(message: string): void;
       onmessage?: (event: MessageEvent<string>) => void;
     };
-    stalkerBack?: () => boolean;
+    mediaHubBack?: () => boolean;
   }
 }
 
-const bridge = window.stalkerTv;
+const bridge = window.mediaHubTv;
 export const isTv = !!bridge;
 if (isTv) document.querySelector('meta[name="viewport"]')?.setAttribute('content', 'width=1440');
 

@@ -489,6 +489,108 @@ dialog::backdrop { background: #080a10a8; }
 .editor .editor-checkbox { display: flex; align-items: center; gap: 8px; }
 .editor-checkbox input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 .editor input { width: 100%; padding: 8px; border: 1px solid var(--line); background: var(--bg); border-radius: var(--radius); }
+
+.connection-page {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: clamp(14px, 3vmin, 40px);
+  background: radial-gradient(ellipse at 50% 0%, #1b2e50, var(--bg) 70%);
+}
+.connection-card {
+  display: grid;
+  gap: 20px;
+  width: min(100%, 520px);
+  min-width: 0;
+  padding: clamp(18px, 5vw, 32px);
+  background: linear-gradient(155deg, #1b2438, var(--panel) 45%);
+  border-radius: 20px;
+  box-shadow: 0 20px 64px #0006;
+}
+.connection-header { display: grid; justify-items: center; gap: 8px; text-align: center; }
+.connection-header img { margin-bottom: 4px; border-radius: 12px; }
+.connection-header h1 { font-size: clamp(24px, 5vw, 30px); letter-spacing: -.025em; }
+.connection-header p, .connection-status, .connection-error { font-size: 15px; line-height: 1.4; }
+.connection-status { color: var(--muted); }
+.connection-error {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #774551;
+  border-radius: var(--radius);
+  background: #38232d;
+  color: #ffd5dc;
+  overflow-wrap: anywhere;
+}
+.saved-connections { display: grid; gap: 8px; }
+.connection-card h2 { font-size: 17px; }
+.saved-connections .row {
+  gap: 6px;
+  min-height: 64px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+.saved-connections .row-main { gap: 8px; padding: 8px; border-radius: var(--radius); overflow-wrap: anywhere; }
+.saved-connections .row-leading { color: #90baff; }
+.saved-connections .button { font-size: 14px; }
+.connection-form { gap: 12px; }
+.connection-form label { color: var(--text); font-size: 14px; font-weight: 650; }
+.connection-form input:not([type="checkbox"]) { min-width: 0; min-height: 44px; padding: 8px 12px; font-size: 16px; font-weight: 400; }
+.connection-form input::placeholder { color: var(--muted); }
+.connection-form .connection-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: #101521;
+  color: var(--muted);
+  font-weight: 400;
+}
+/* The full option is the checkbox hit area and directional focus target. */
+.connection-option input[type="checkbox"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.connection-option:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+.connection-check {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--muted);
+  border-radius: 5px;
+  color: var(--text);
+}
+.connection-check svg { width: 15px; height: 15px; visibility: hidden; }
+.connection-option input:checked + .connection-check { border-color: var(--accent); background: var(--selected); }
+.connection-option input:checked + .connection-check svg { visibility: visible; }
+.connection-form .connection-submit {
+  justify-content: center;
+  min-height: 48px;
+  margin-top: 4px;
+  background: #8db9ff;
+  color: #101a2e;
+  font-weight: 650;
+}
+.connection-form button.connection-submit:disabled {
+  border-color: var(--line);
+  background: var(--selected);
+  color: #a9b9d4;
+  opacity: 1;
+}
+
 .toast { position: fixed; z-index: 9; bottom: 20px; right: 20px; padding: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
 .toast .button { margin-left: 10px; }
 

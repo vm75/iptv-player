@@ -12,7 +12,7 @@ export default defineConfig({
   webServer: {
     command: 'python3 ../../tests/a4_browser_fixture.py',
     url: baseURL + '/api/v1/health',
-    env: { IPTV_BROWSER_TEST_LISTEN: new URL(baseURL).host },
+    env: { MEDIA_HUB_BROWSER_TEST_LISTEN: new URL(baseURL).host },
     gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
   },
 });

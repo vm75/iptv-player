@@ -22,10 +22,12 @@ adb pair TV_IP:PAIRING_PORT
 adb connect TV_IP:DEBUG_PORT
 adb devices -l
 adb -s TV_IP:DEBUG_PORT install -r apps/android-tv/app/build/outputs/apk/debug/app-debug.apk
-adb -s TV_IP:DEBUG_PORT shell am start -n org.stalker.tv/.TvActivity
+adb -s TV_IP:DEBUG_PORT shell am start -n top.aalay.mediahub/.TvActivity
 ```
 
-Omit `adb pair` when using the device's direct network debugging mode, and use the serial reported by `adb devices -l` for `-s`. The app also appears as **Media Hub** in the TV launcher. The application ID remains `org.stalker.tv` so upgrades signed with the same key retain existing connections and credentials.
+Omit `adb pair` when using the device's direct network debugging mode, and use the serial reported by `adb devices -l` for `-s`. The app appears as **Media Hub** in the TV launcher under application ID `top.aalay.mediahub`.
+
+The square launcher icon uses the density-specific `tv_icon.png` artwork with padding set in [`tv_launcher_icon.xml`](../apps/android-tv/app/src/main/res/drawable/tv_launcher_icon.xml). When updating the artwork, check the square icon in Google TV's **Your apps** row and the separate 320 × 180 banner on launchers that use a wide tile.
 
 ## Server-backed browsing and playback
 
@@ -70,12 +72,12 @@ If the portal provides HTTP streams or artwork, enable **Allow unencrypted provi
 For performance measurements, run the Rust server in release mode. Slow API requests (500 ms or longer) are logged by default. To diagnose stalls, stop the running server and use:
 
 ```bash
-IPTV_TRACE=1 cargo run --release --locked -p iptv-server -- ~/.config/iptv-server/server.json 2>&1 | tee iptv-server-trace.log
+MEDIA_HUB_TRACE=1 cargo run --release --locked -p media-hub-server -- ~/.config/media-hub/server.json 2>&1 | tee media-hub-server-trace.log
 ```
 
-Wait until readiness, open the affected TV page, reproduce the stall, and record the time. Capture the log from server startup through the stall, including unfinished `start` and `queued` lines. If CPU is high, run `top -H -p "$(pgrep -n -x iptv-server)"` in a separate terminal (or `pidstat -t -p "$(pgrep -n -x iptv-server)" 1` if installed). Named threads identify browse/history/writer and portal work.
+Wait until readiness, open the affected TV page, reproduce the stall, and record the time. Capture the log from server startup through the stall, including unfinished `start` and `queued` lines. If CPU is high, run `top -H -p "$(pgrep -n -x media-hub-server)"` in a separate terminal (or `pidstat -t -p "$(pgrep -n -x media-hub-server)" 1` if installed). Named threads identify browse/history/writer and portal work.
 
-Trace lines include epoch milliseconds, operation IDs, request method and route template, SQLite source locations, queue and execution times, catalog kind/page sizes/result counts, provider operation/page timings, portal lock waits, playback resolution, startup and invalidation events. IDs pair start/end within each subsystem; provider IDs are separate. Pending API requests log every five seconds. No raw URLs, tokens, query strings, titles, credentials or request bodies are included in these trace messages. Review any other output before sharing. Disable `IPTV_TRACE` after collecting diagnostics to avoid verbose logging. Server diagnostics do not measure Media3 buffering or the TV rendering time after the API responds.
+Trace lines include epoch milliseconds, operation IDs, request method and route template, SQLite source locations, queue and execution times, catalog kind/page sizes/result counts, provider operation/page timings, portal lock waits, playback resolution, startup and invalidation events. IDs pair start/end within each subsystem; provider IDs are separate. Pending API requests log every five seconds. No raw URLs, tokens, query strings, titles, credentials or request bodies are included in these trace messages. Review any other output before sharing. Disable `MEDIA_HUB_TRACE` after collecting diagnostics to avoid verbose logging. Server diagnostics do not measure Media3 buffering or the TV rendering time after the API responds.
 
 ## Historical A1 playback fixtures
 
