@@ -32,6 +32,7 @@ test.beforeEach(async ({ page }) => {
       artwork: 'https://media.example.test/movie.png' });
     const series = { kind: 'series', id: 's1', title: 'Authorized test series', parent: null, position: 0, watched: false, favorite: false };
     const channel = { kind: 'live', id: 'l1', title: 'Authorized test channel', parent: null, position: 0, watched: false, favorite: false, portal_favorite: true, channel_number: 247, logo_available: true, catchup: true };
+    const archiveDates = new Set<string>();
     const historyEpisode = { item: { ...series, kind: 'episode', title: 'Next test episode', id: 'episode-watch-id' },
       episode: ['show', 'season/1', 'episode/1', null], catalog_id: 's1' };
     w.a3Test = { requests, commands, failYouTube(value: boolean) { ytFail = value; }, connectYouTube() { ytConnected = true; },
@@ -231,7 +232,7 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'catalog') {
         const items = [kind === 'movie' ? movie() : kind === 'series' ? series : channel];
         if (kind === 'live' && localStorage.getItem('test-second-catchup-channel')) {
-          items.push({ ...channel, id: 'l2', title: 'Second archived channel', channel_number: 248 });
+          items.push({ ...channel, id: 'l2', title: 'Second archived channel', channel_number: 248, catchup: true });
         }
         if (kind === 'movie' && localStorage.getItem('test-large-catalog')) {
           const offset = Number(url.searchParams.get('offset') || 0);
@@ -276,6 +277,14 @@ test.beforeEach(async ({ page }) => {
         }] : [] };
       }
       else if (path === 'catchup') {
+        if (localStorage.getItem('test-empty-catchup') && url.searchParams.get('id') === 'l1') {
+          archiveDates.add(url.searchParams.get('date') ?? '');
+          if (localStorage.getItem('test-failed-catchup') && archiveDates.size > 1) {
+            reply({status: 502, data: {error: {code: 'portal_error', message: 'Portal operation failed'}}}); return;
+          }
+          channel.catchup = archiveDates.size < 7;
+          reply({status, data: {items: [], catchup: channel.catchup, verified: !channel.catchup}}); return;
+        }
         const now = Math.floor(Date.now() / 1000);
         const items = [{ id: 'p1', title: 'Archived match', start: now - 7200, end: now - 3600 }];
         if (localStorage.getItem('test-second-catchup-channel')) {
@@ -1876,4 +1885,42 @@ test('category keyboard focus stays inside the scrollport', async ({ page }) => 
       getComputedStyle(element).outlineStyle === 'none' &&
       rect.left >= bounds.left && rect.right <= bounds.right;
   })).toBe(true);
+});
+
+
+test('empty advertised catch-up is checked across seven dates and hidden without hiding live TV', async ({page}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('test-empty-catchup', '1');
+    localStorage.setItem('test-second-catchup-channel', '1');
+  });
+  await page.goto('/');
+  await page.getByRole('link', {name:'Live TV', exact:true}).click();
+  await page.getByRole('button', {name:'Catch-up', exact:true}).click();
+  const channels = page.locator('.catch-channels');
+  await expect(channels.getByText('Authorized test channel', {exact:true})).toHaveCount(0);
+  await expect(channels.getByText('Second archived channel', {exact:true})).toBeVisible();
+  await expect(page.getByRole('button', {name:'Watch Archived match', exact:true})).toBeVisible();
+  const dates = await page.evaluate(() => (window as any).a3Test.requests
+    .filter((r:any) => r.path?.startsWith('/api/v1/catchup?') && new URL(r.path,'https://example.test').searchParams.get('id') === 'l1')
+    .map((r:any) => new URL(r.path,'https://example.test').searchParams.get('date')));
+  expect(new Set(dates).size).toBe(7);
+  await page.keyboard.press('Escape');
+  await page.getByRole('link', {name:'Live TV', exact:true}).click();
+  const row = page.locator('.channel-row').filter({has:page.getByRole('button',{name:'Authorized test channel',exact:true})});
+  await expect(row).toBeVisible();
+  await expect(row.getByText('⌁ Catch-up')).toHaveCount(0);
+  await row.getByRole('button',{name:'Authorized test channel',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Catch-up',exact:true})).toHaveCount(0);
+});
+test('catch-up verification errors do not hide advertised channels', async ({page}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('test-empty-catchup','1');
+    localStorage.setItem('test-failed-catchup','1');
+  });
+  await page.goto('/');
+  await page.getByRole('link',{name:'Live TV',exact:true}).click();
+  await page.getByRole('button',{name:'Catch-up',exact:true}).click();
+  await expect(page.getByText('No archived programmes for this date.')).toBeVisible();
+  await expect(page.locator('.catch-channels').getByText('Authorized test channel',{exact:true})).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.filter((r:any) => r.path?.startsWith('/api/v1/catchup?')).length)).toBe(2);
 });

@@ -103,6 +103,7 @@ struct PortalRuntime {
 
 pub struct Portal {
     pub key: String,
+    pub(crate) archive_cache: crate::media::ArchiveCache,
     runtime: RwLock<PortalRuntime>,
     pub commands: PortalSender,
     pub stream_limit: Arc<StreamLimit>,
@@ -375,6 +376,7 @@ impl Portal {
         let allow_multiple = Self::active_entry(&runtime).settings.allow_multiple_streams.unwrap_or(true);
         Self {
             key,
+            archive_cache: Default::default(),
             runtime: RwLock::new(runtime),
             commands,
             stream_limit: Arc::new(StreamLimit::new(allow_multiple)),
@@ -403,6 +405,10 @@ impl Portal {
             .iter()
             .find(|entry| entry.id == runtime.active_id)
             .unwrap_or(&runtime.entries[0])
+    }
+
+    pub(crate) fn archive_scope(&self) -> String {
+        Self::active_entry(&self.read_runtime()).identity.clone()
     }
 
     pub fn artwork_base(&self) -> String {

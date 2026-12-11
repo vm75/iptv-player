@@ -154,3 +154,7 @@ Live TV uses a red record circle for Start recording. In Downloads, a running li
 ### YouTube browsing
 
 All subscriptions and Favorites show the latest available upload from each applicable channel, newest first. Unwatched only hides watched latest uploads without substituting older videos. Individual channels retain full paged uploads; aggregate search filters latest uploads locally, while global Search can still search YouTube. Favorites are channel-level only; legacy video favorites are ignored and removed on the next channel favorite update. Watch history and Watch Next behavior are independent.
+
+### Catch-up verification
+
+The portal's advertised catch-up flag is provisional. If the selected day's archive is empty, the client checks the remaining days of its seven-day catch-up window, one at a time, until a recording is found. Seven successful empty results hide the channel from Catch-up and remove its Live TV badge and action. An API error never counts as an empty day. Results are shared per portal/channel in the server's in-memory cache for up to 24 hours; after expiry or server restart the provider flag is used again until rechecked. No bulk probe of all channels is performed.

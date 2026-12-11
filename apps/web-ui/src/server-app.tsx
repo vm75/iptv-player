@@ -1002,7 +1002,8 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   }, [result.value, text]);
   const remembered = lastLiveChannels.get(memoryKey(category));
   const fallbackChannel = items.find(item => item.id === remembered?.id) ?? items[0];
-  const channel = full ? preview ?? fallbackChannel : preview && items.some(item => item.id === preview.id) ? preview : fallbackChannel;
+  const currentPreview = preview && items.find(item => item.id === preview.id);
+  const channel = full ? currentPreview ?? preview ?? fallbackChannel : currentPreview ?? fallbackChannel;
   const selectedChannelId = focused && items.some(item => item.id === focused.id) ? focused.id : channel?.id;
   function selectChannel(item: ServerItem) {
     // Highlight now; debounce only the actual stream/EPG switch.
@@ -1187,6 +1188,8 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
   const [dayIndex, setDayIndex] = useViewState('catchup-day', 6);
   const [selectedId, setSelectedId] = useViewState('catchup-channel', initialChannel?.id ?? '');
   const [archiveRevision, setArchiveRevision] = useState(0);
+  const [unavailable, setUnavailable] = useState<string[]>([]);
+  const [checking, setChecking] = useState<string>();
   const [heldChannel, setHeldChannel] = useState<ServerItem>();
   useBackLayer(!!heldChannel, () => setHeldChannel(undefined));
   const channelList = useRef<HTMLElement>(null);
@@ -1197,14 +1200,48 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
     return page.items.filter(item => item.catchup);
   });
   const available = useMemo(() => {
-    const list = channelsResult.value ?? [];
-    if (initialChannel && !list.some(item => item.id === initialChannel.id)) return [initialChannel, ...list];
+    const list = (channelsResult.value ?? []).filter(item => !unavailable.includes(item.id));
+    if (initialChannel?.catchup && !unavailable.includes(initialChannel.id) && !list.some(item => item.id === initialChannel.id)) return [initialChannel, ...list];
     return list;
-  }, [channelsResult.value, initialChannel]);
-  const channel = available.find(item => item.id === selectedId) ?? initialChannel ?? available[0];
+  }, [channelsResult.value, initialChannel, unavailable]);
+  const channel = available.find(item => item.id === selectedId) ?? available[0];
   const selectedDay = days[dayIndex] ?? days[6];
   const archive = useLoad('archive:' + (channel?.id ?? '') + ':' + selectedDay.date, revisions.epg + archiveRevision,
-    () => api.archive(channel!.id, selectedDay.date), !!channel, browseSelectionDelay);
+    () => api.archive(channel!.id, selectedDay.date, days[6].date), !!channel, browseSelectionDelay);
+  const channelId = channel?.id;
+  // Check only the selected channel, one day at a time. Cancel further
+  // requests when navigating away; a failed request is never an empty day.
+  useEffect(() => {
+    if (!channelId || archive.loading || archive.error || !archive.value) return;
+    let active = true;
+    const id = channelId;
+    const hide = () => {
+      if (!active) return;
+      setUnavailable(old => old.includes(id) ? old : [...old, id]);
+      retry();
+    };
+    if (archive.value.catchup === false) { hide(); return; }
+    if (archive.value.verified !== false || archive.value.items.length) return;
+    setChecking(id);
+    void (async () => {
+      try {
+        for (const day of [...days].reverse()) {
+          if (!active) return;
+          if (day.date === selectedDay.date) continue;
+          const result = await api.archive(id, day.date, days[6].date);
+          if (!active) return;
+          if (result.catchup === false) { hide(); return; }
+          if (result.verified || result.items.length) return;
+        }
+      } catch {
+        // Keep advertised catch-up available on a transient error; the
+        // regular date controls and Retry can initiate another check.
+      } finally {
+        if (active) setChecking(undefined);
+      }
+    })();
+    return () => { active = false; setChecking(old => old === id ? undefined : old); };
+  }, [api, channelId, selectedDay.date, days, archive.value, archive.loading, archive.error, retry]);
 
   useEffect(() => {
     if (focusedOnOpen.current || !channel || !initialChannel) return;
@@ -1223,6 +1260,7 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
         <h3>Catch-up channels</h3>
         <small>Only channels with recordings</small>
         <Status result={channelsResult} retry={retry} />
+        {unavailable.length > 0 && <small role="status">{unavailable.length} channel{unavailable.length === 1 ? '' : 's'} hidden because no archived programmes were found in the last seven days.</small>}
         {available.length ? available.map(item => <div className={channel?.id === item.id ? 'selected' : ''} key={item.id}>
           <Row selectOnFocus selected={channel?.id === item.id} focusId={'catchup:' + item.id} title={item.title} detail="Catch-up available" open={() => { if (channel?.id !== item.id) setSelectedId(item.id); }} onHold={() => setHeldChannel(item)}
             trailing={<Favorite title={item.title} active={item.favorite} action={() => favorite(item)} />} />
@@ -1253,7 +1291,9 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
                 label={`Download ${program.title}`} notice={notice} after={openDownloads} />}
             </div>;
           })}
-          {!archive.loading && !archive.error && !archive.value?.items.length && <Empty>No archived programmes for this date.</Empty>}
+          {!archive.loading && !archive.error && !archive.value?.items.length && (checking === channel.id
+            ? <p role="status">Checking recording availability for the last seven days…</p>
+            : <Empty>No archived programmes for this date.</Empty>)}
           <small>Recording availability and retention are provided by your portal.</small>
         </> : <Empty>Select a catch-up channel.</Empty>}
       </section>

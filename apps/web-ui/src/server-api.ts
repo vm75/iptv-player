@@ -257,7 +257,7 @@ export class ServerApi {
   markSeries(id: string, watched: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'series', id, watched });
   }
-  archive(id: string, date: string) { return this.call<{items: ArchiveProgram[]}>('GET', endpoint('catchup', { id, date })); }
+  archive(id: string, date: string, today?: string) { return this.call<{items: ArchiveProgram[]; catchup?: boolean; verified?: boolean}>('GET', endpoint('catchup', { id, date, ...(today ? { today } : {}) })); }
   transfers() { return this.call<{items: Transfer[]}>('GET', endpoint('transfers')); }
   enqueueTransfer(selection: TransferSelection) { return this.call<{id?: number; added?: number}>('POST', endpoint('transfers'), selection); }
   changeTransfer(id: number, action: 'stop' | 'retry') { return this.call<{updated: boolean}>('PUT', endpoint('transfers/' + id), { action }); }
