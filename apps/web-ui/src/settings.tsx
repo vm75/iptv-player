@@ -43,7 +43,7 @@ export function SettingsPage() {
   const tab = settingsTabs.find(name => name === requested) ?? settingsTabs[0];
   const flip = (label: string, value: boolean, change: () => void) => <div className="setting-row compact"><span>{label}</span><Button className={value ? 'accent' : ''} role="switch" aria-checked={value} aria-label={label} onClick={change}><MaterialIcon name={value ? 'radio_button_checked' : 'radio_button_unchecked'} />{value ? 'On' : 'Off'}</Button></div>;
   return <><Heading title="Settings" /><div className="settings-layout">
-    <aside className="panel settings-nav" aria-label="Settings sections">{settingsTabs.map(name => <Button primary={tab === name} aria-pressed={tab === name} key={name} onClick={() => go(`settings/${name}`)}>{name}</Button>)}</aside>
+    <aside className="panel settings-nav" aria-label="Settings sections">{settingsTabs.map(name => <Button selectOnFocus primary={tab === name} aria-pressed={tab === name} key={name} onClick={() => go(`settings/${name}`)}>{name}</Button>)}</aside>
     <section className="panel settings-main">
       {tab === 'Portal Management' && <Portals />}
       {tab === 'Profile Management' && <Profiles />}

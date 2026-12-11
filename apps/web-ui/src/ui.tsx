@@ -2,8 +2,8 @@ import { createContext, useCallback, useContext, useState, useEffect, useLayoutE
 import { ChevronLeft, ChevronRight, Clapperboard, Film, Heart, Play, Search, Tv, X } from 'lucide-react';
 import { clock, type Media } from './catalog';
 
-export function Button({ primary, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; ref?: Ref<HTMLButtonElement> }) {
-  return <button type="button" onMouseDown={props.tabIndex === -1 ? event => event.preventDefault() : undefined} {...props} className={`button ${primary ? 'selected' : ''} ${props.className ?? ''}`} />;
+export function Button({ primary, selectOnFocus, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; selectOnFocus?: boolean; ref?: Ref<HTMLButtonElement> }) {
+  return <button type="button" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} onMouseDown={props.tabIndex === -1 ? event => event.preventDefault() : undefined} {...props} className={`button ${primary ? 'selected' : ''} ${props.className ?? ''}`} />;
 }
 
 export function IconButton({ label, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; ref?: Ref<HTMLButtonElement> }) {
@@ -52,7 +52,7 @@ export function Heading({ title, children, back, subtitle, browseToolbar }: { ti
 export function Tabs({ options, value, change }: { options: readonly (string | [string, string])[]; value: string; change: (value: string) => void }) {
   return <div className="tabs">{options.map(option => {
     const [key, label] = typeof option === 'string' ? [option, option] : option;
-    return <Button key={key} primary={value === key} aria-pressed={value === key} onClick={() => change(key)}>{label}</Button>;
+    return <Button selectOnFocus key={key} primary={value === key} aria-pressed={value === key} onClick={() => { if (value !== key) change(key); }}>{label}</Button>;
   })}</div>;
 }
 
@@ -197,7 +197,7 @@ export function RowArtwork({ src, fallback, kind }: { src?: string; fallback?: s
   </span>;
 }
 
-export function Row({ title, detail, open, trailing, leading, onFocus, onHold }: { title: string; detail?: string; open?: (event: MouseEvent<HTMLButtonElement>) => void; trailing?: ReactNode; leading?: ReactNode; onFocus?: () => void; onHold?: () => void }) {
+export function Row({ title, detail, open, trailing, leading, onFocus, onHold, selectOnFocus, selected, focusId }: { selectOnFocus?: boolean; selected?: boolean; focusId?: string; title: string; detail?: string; open?: (event: MouseEvent<HTMLButtonElement>) => void; trailing?: ReactNode; leading?: ReactNode; onFocus?: () => void; onHold?: () => void }) {
   const timer = useRef<number | undefined>(undefined);
   const held = useRef(false);
   const clear = () => { window.clearTimeout(timer.current); timer.current = undefined; };
@@ -235,7 +235,7 @@ export function Row({ title, detail, open, trailing, leading, onFocus, onHold }:
     open?.(event);
   };
   const content = <>{leading && <span className="row-leading">{leading}</span>}<span><strong>{title}</strong>{detail && <small>{detail}</small>}</span></>;
-  return <div className="row">{open ? <button className="row-main" {...holdHandlers} onClick={activate} onFocus={onFocus}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
+  return <div className="row">{open ? <button className="row-main" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} aria-pressed={selectOnFocus ? selected : undefined} data-focus-id={focusId} {...holdHandlers} onClick={activate} onFocus={onFocus}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
 }
 
 export function Dialog({ title, children, close, className = '', initialFocus }: {

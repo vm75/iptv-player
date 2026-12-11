@@ -1241,11 +1241,12 @@ test('Catch-up follows the channel, recordings, dates and Back focus paths', asy
   const watch = page.getByRole('button', { name: 'Watch Archived match', exact: true });
   const dates = page.locator('.dates');
   const activeDate = dates.getByRole('button', { pressed: true });
+  const originalDate = await activeDate.innerText();
   const back = page.getByRole('button', { name: 'Back', exact: true });
   await expect(launchedChannel).toBeFocused();
   await expect(watch).toBeVisible();
   await page.keyboard.press('ArrowLeft');
-  await expect(live).toBeFocused();
+  await expect(page.getByRole('link', { name: 'Catch-up', exact: true })).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(launchedChannel).toBeFocused();
   await page.keyboard.press('ArrowRight');
@@ -1258,9 +1259,12 @@ test('Catch-up follows the channel, recordings, dates and Back focus paths', asy
   await expect(activeDate).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(dates.locator('button:focus')).toHaveCount(1);
-  await expect(activeDate).not.toBeFocused();
+  await expect(activeDate).toBeFocused();
+  await expect(activeDate).not.toHaveText(originalDate);
   await page.keyboard.press('ArrowRight');
   await expect(activeDate).toBeFocused();
+  await expect(activeDate).toHaveText(originalDate);
+  await expect(watch).toBeVisible();
   await page.keyboard.press('ArrowUp');
   await expect(back).toBeFocused();
   for (const direction of ['Left', 'Right', 'Up']) {
@@ -1275,6 +1279,8 @@ test('Catch-up follows the channel, recordings, dates and Back focus paths', asy
   await expect(launchedChannel).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(firstChannel).toBeFocused();
+  await expect(firstChannel).toHaveAttribute('aria-pressed', 'true');
+  await expect(watch).toBeVisible();
   await page.keyboard.press('ArrowUp');
   await expect(back).toBeFocused();
   await page.keyboard.press('ArrowDown');
@@ -1287,7 +1293,7 @@ test('Catch-up follows the channel, recordings, dates and Back focus paths', asy
   await expect(page.getByRole('button', { name: 'Watch Archived match', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Watch Archived match', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests)).toContainEqual(expect.objectContaining({
-    path: '/api/v1/playback', method: 'POST', body: expect.objectContaining({ kind: 'catchup', id: 'l2', program: 'p1' }),
+    path: '/api/v1/playback', method: 'POST', body: expect.objectContaining({ kind: 'catchup', id: 'l1', program: 'p1' }),
   }));
   await expect(page.getByRole('button', { name: 'Go live', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
@@ -1358,4 +1364,41 @@ test('profile menu traps Tab and playback settings closes before player Back', a
   await page.getByRole('link', { name: 'Home', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
   expect(await page.evaluate(() => window.stalkerBack?.())).toBe(false);
+});
+
+
+test('directional menu selection keeps focus and does not activate actions', async ({ page }) => {
+  await page.goto('/');
+  const nav = page.getByRole('navigation', { name: 'Main navigation' });
+  const home = nav.getByRole('link', { name: 'Home', exact: true });
+  const live = nav.getByRole('link', { name: 'Live TV', exact: true });
+  const catchup = nav.getByRole('link', { name: 'Catch-up', exact: true });
+  const movies = nav.getByRole('link', { name: 'Movies', exact: true });
+  await home.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(live).toBeFocused();
+  await expect(live).toHaveAttribute('aria-current', 'page');
+  await page.keyboard.press('ArrowDown');
+  await expect(catchup).toBeFocused();
+  await expect(catchup).toHaveAttribute('aria-current', 'page');
+  await page.keyboard.press('ArrowDown');
+  await expect(movies).toBeFocused();
+  await expect(movies).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('heading', { name: 'Movies', exact: true })).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  const categories = page.locator('.categories');
+  const all = categories.getByRole('button', { name: 'All Movies', exact: true });
+  const favorites = categories.getByRole('button', { name: 'Favorites', exact: true });
+  await expect(all).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(favorites).toBeFocused();
+  await expect(favorites).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('ArrowUp');
+  await expect(all).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Authorized test movie', exact: true })).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Authorized test movie', exact: true })).toBeFocused();
+  await expect(page.getByText('Real API description')).toHaveCount(0);
+  const requests = await page.evaluate(() => (window as any).a3Test.requests);
+  expect(requests.some((r: { method: string; path: string }) => r.method === 'POST' && r.path === '/api/v1/playback')).toBe(false);
 });

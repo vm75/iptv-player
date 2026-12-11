@@ -6,7 +6,7 @@ import { BrowserServer } from './browser-server';
 import { nativeServer } from './server-bridge';
 import { getMedia, recentChannels, type Media } from './catalog';
 import { Browse, Details, Home, LibraryList } from './library';
-import { captureFocus, discardViewsAfter, restoreFocus, useBackLayer, useDirectionalFocus, ViewEntry } from './navigation';
+import { isDirectionalSelection, captureFocus, discardViewsAfter, restoreFocus, useBackLayer, useDirectionalFocus, ViewEntry } from './navigation';
 import { isTv } from './platform';
 import { Catchup, Live, Player } from './playback';
 import { SessionContext, useSession, type Modal } from './session';
@@ -43,7 +43,7 @@ function Sidebar({ page, libraryOpen, setLibraryOpen }: { page: string; libraryO
   });
   const compact = ['home', 'live', 'catchup'].includes(page);
   const active = ({ catchup: 'live', pair: 'youtube', profiles: 'settings', portals: 'settings', categories: 'settings' } as Record<string, string>)[page] ?? page;
-  const visit = (path: string) => { setMobile(false); setExpanded(false); go(path); };
+  const visit = (path: string) => { setMobile(false); setExpanded(false); go(path, isDirectionalSelection()); };
   return <aside className={`sidebar ${mobile ? 'mobile-open' : ''}`}>
     <div className="sidebar-brand"><img className="brand-logo" src={logoUrl} alt="" /><strong>Media Hub</strong>
       <IconButton label={mobile ? 'Close navigation' : 'Open navigation'} className="mobile-menu" aria-expanded={mobile} onClick={() => setMobile(!mobile)}>{mobile ? <X /> : <Menu />}</IconButton>
@@ -53,9 +53,9 @@ function Sidebar({ page, libraryOpen, setLibraryOpen }: { page: string; libraryO
       {expanded && <div className="profile-popover panel">{state.profiles.map((entry, index) => <Button key={index} primary={state.active === index} onClick={() => { setState(current => ({ ...current, active: index })); setExpanded(false); }}>{entry.name}</Button>)}
         <Button onClick={() => visit('settings/Profile Management')}><Users />Manage profiles</Button></div>}
     </div><nav aria-label="Main navigation">{links.filter(([id]) => !compact || !['search', 'favorites', 'history'].includes(id)).map(([id, label, Icon]) =>
-      <a key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={event => { event.preventDefault(); visit(id); }}>{id === 'downloads' ? <DownloadGlyph /> : <Icon />}<span>{label}</span></a>)}
+      <a data-navigation="select-on-focus" key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={event => { event.preventDefault(); visit(id); }}>{id === 'downloads' ? <DownloadGlyph /> : <Icon />}<span>{label}</span></a>)}
       {compact && <details className="library-nav" open={libraryOpen} onToggle={event => setLibraryOpen(event.currentTarget.open)}><summary>Library</summary>{links.filter(([id]) => ['search', 'favorites', 'history'].includes(id)).map(([id, label, Icon]) =>
-        <a key={id} href={`#${id}`} onClick={event => { event.preventDefault(); visit(id); }}><Icon />{label}</a>)}</details>}
+        <a data-navigation="select-on-focus" key={id} href={`#${id}`} onClick={event => { event.preventDefault(); visit(id); }}><Icon />{label}</a>)}</details>}
     </nav><div className="connection"><MaterialIcon name="circle" className={`status-dot ${state.portal >= 0 ? 'good' : 'muted'}`} />{state.portal >= 0 ? 'Portal connected' : 'Portal disconnected'}</div></div>
   </aside>;
 }

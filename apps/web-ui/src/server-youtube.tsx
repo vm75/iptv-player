@@ -4,7 +4,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import type { ServerApi, YouTubeChannel, YouTubeVideo, YouTubeStatus, YouTubePage } from './server-api';
 import type { SavedGrant, ServerBridge } from './server-bridge';
 import { ActionDialog, BrowseLoadMarker, Button, Card, Empty, Filter, Heading, IconButton, Row, RowArtwork } from './ui';
-import { useBackLayer, useViewState } from './navigation';
+import { browseSelectionDelay, useBackLayer, useViewState } from './navigation';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 
 type Props = { api: ServerApi; bridge: ServerBridge; grant: SavedGrant };
@@ -97,7 +97,7 @@ export function YouTubeSettings({ api }: Props) {
   </>;
 }
 
-export function usePage<T extends { id: string }>(key: string, enabled: boolean, load: (page?: string) => Promise<YouTubePage<T>>, revision = 0) {
+export function usePage<T extends { id: string }>(key: string, enabled: boolean, load: (page?: string) => Promise<YouTubePage<T>>, revision = 0, delay = 0) {
   const [state, setState] = useState<{ key: string; items: T[]; next?: string | null; loading: boolean; refreshing: boolean; error?: string; partial?: boolean; total?: number | null }>({ key, items: [], loading: enabled, refreshing: enabled });
   const generation = useRef(0);
   const latest = useRef({ key, enabled, load, state });
@@ -130,10 +130,13 @@ export function usePage<T extends { id: string }>(key: string, enabled: boolean,
     }
   }, []);
   useEffect(() => {
-    if (enabled) void fetchPage();
-    else setState({ key, items: [], loading: false, refreshing: false });
-    return () => { generation.current++; };
-  }, [key, revision, enabled, fetchPage]);
+    let timer: number | undefined;
+    if (enabled) {
+      if (delay) timer = window.setTimeout(() => void fetchPage(), delay);
+      else void fetchPage();
+    } else setState({ key, items: [], loading: false, refreshing: false });
+    return () => { generation.current++; window.clearTimeout(timer); };
+  }, [key, revision, enabled, fetchPage, delay]);
   const current: typeof state = state.key === key && enabled ? state : { key, items: [], loading: enabled, refreshing: enabled };
   return { ...current, fetchPage };
 }
@@ -161,7 +164,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
   useBackLayer(!!selected, () => setSelected(undefined));
   useBackLayer(channelMenu, () => { if (!channelBusy) setChannelMenu(false); });
   const subs = usePage('subscriptions', connected, page => api.youtubeSubscriptions(page), revision);
-  const videos = usePage((channel?.id ?? '') + ':' + query, connected, page => api.youtubeVideos(channel?.id, query, page), revision);
+  const videos = usePage((channel?.id ?? '') + ':' + query, connected, page => api.youtubeVideos(channel?.id, query, page), revision, browseSelectionDelay);
   const filtered = videos.items
     .filter(v => (query ? true : matches(v.title, search)) && (!favoritesOnly || v.favorite || subs.items.some(c => c.id === v.channel_id && c.favorite)))
     .sort((a, b) => {
@@ -221,10 +224,10 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
         <Button primary onClick={settings}>YouTube Settings</Button></section> :
       <div className="browse-layout youtube-browse"><aside className="panel categories subscriptions youtube-subscriptions" data-browse-pane="subscriptions" aria-label="Subscriptions">
         <header><h3>Subscriptions ({totalSubs})</h3></header>
-        <Button primary={!channel && !favoritesOnly} aria-pressed={!channel && !favoritesOnly} aria-label="All subscriptions" onClick={() => { setFavoritesOnly(false); selectChannel(); }}><ListVideo size={16}/><strong>All subscriptions</strong><small className="subscription-count">{totalSubs}</small></Button>
-        <Button primary={favoritesOnly} aria-pressed={favoritesOnly} aria-label="Favorites" onClick={() => { setFavoritesOnly(true); selectChannel(); }}><Heart size={16}/><strong>Favorites</strong></Button>
+        <Button selectOnFocus primary={!channel && !favoritesOnly} aria-pressed={!channel && !favoritesOnly} aria-label="All subscriptions" onClick={() => { if (!channel && !favoritesOnly) return; setFavoritesOnly(false); selectChannel(); }}><ListVideo size={16}/><strong>All subscriptions</strong><small className="subscription-count">{totalSubs}</small></Button>
+        <Button selectOnFocus primary={favoritesOnly} aria-pressed={favoritesOnly} aria-label="Favorites" onClick={() => { if (favoritesOnly) return; setFavoritesOnly(true); selectChannel(); }}><Heart size={16}/><strong>Favorites</strong></Button>
         {[...subs.items].sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite) || a.title.localeCompare(b.title)).map(c =>
-          <Button key={c.id} primary={channel?.id === c.id && !favoritesOnly} aria-pressed={channel?.id === c.id && !favoritesOnly} aria-label={c.title} title={c.title} onClick={() => { setFavoritesOnly(false); selectChannel(c); }}>
+          <Button selectOnFocus key={c.id} data-focus-id={'subscription:' + c.id} primary={channel?.id === c.id && !favoritesOnly} aria-pressed={channel?.id === c.id && !favoritesOnly} aria-label={c.title} title={c.title} onClick={() => { if (channel?.id === c.id && !favoritesOnly) return; setFavoritesOnly(false); selectChannel(c); }}>
             <strong>{c.title}</strong>
             <small className="subscription-count" title={c.video_count == null ? 'Video count unavailable' : 'Public videos'} aria-label={c.video_count == null ? 'Video count unavailable' : c.video_count.toLocaleString() + ' public videos'}>{c.video_count == null ? '—' : c.video_count.toLocaleString()}</small>
           </Button>)}

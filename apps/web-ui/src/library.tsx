@@ -50,7 +50,7 @@ export function Categories({ section, value, change }: { section: Section; value
   const rows: [string, string][] = [[group.all, group.total], ['Favorites', group.favorites], ...[...group.values, ...group.extra].filter(([key]) => !profile.excluded[section].includes(key))];
   return <aside className="panel categories">
     <header><h3>Categories ({count})</h3><IconButton label={`Manage ${section} categories`} onClick={() => setModal({ type: 'categories', section })}><Settings /></IconButton></header>
-    {rows.map(([label, total]) => <Button key={label} primary={value === label} aria-pressed={value === label} onClick={() => change(label)}>{label === 'Favorites' && <Heart size={14} />}{label}<small>{total}</small></Button>)}
+    {rows.map(([label, total]) => <Button selectOnFocus key={label} primary={value === label} aria-pressed={value === label} onClick={() => change(label)}>{label === 'Favorites' && <Heart size={14} />}{label}<small>{total}</small></Button>)}
   </aside>;
 }
 
@@ -125,7 +125,7 @@ export function Details({ item }: { item: Media }) {
   </section>
   {!isMovie && <><Tabs value={tab} change={setTab} options={['Seasons', 'Episodes', 'Details']} />
     {tab === 'Details' ? <p className="panel details-extra">{synopsis}</p> : <div className={`episode-layout ${tab === 'Episodes' ? 'episodes-only' : ''}`}>
-      {tab === 'Seasons' && <div className="panel season-list"><h4>Seasons</h4>{Array.from({ length: count }, (_, index) => <Button key={index} primary={season === index + 1} onClick={() => setSeason(index + 1)}>Season {index + 1}<span>{index % 2 ? 9 : 8} Episodes</span></Button>)}</div>}
+      {tab === 'Seasons' && <div className="panel season-list"><h4>Seasons</h4>{Array.from({ length: count }, (_, index) => <Button selectOnFocus key={index} aria-pressed={season === index + 1} primary={season === index + 1} onClick={() => setSeason(index + 1)}>Season {index + 1}<span>{index % 2 ? 9 : 8} Episodes</span></Button>)}</div>}
       <div className="panel episode-list"><header><h4>Season {season} · Episodes</h4><Button onClick={() => setModal({ type: 'download', id: item.id, season })}><DownloadGlyph /> Download season</Button></header>
       {Array.from({ length: item.id === 'stranger' && season === 3 ? episodes.length : episodeCount }, (_, index) => {
         const label = item.id === 'stranger' && season === 3 ? episodes[index] : `Episode ${index + 1}`;

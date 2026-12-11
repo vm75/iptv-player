@@ -19,6 +19,18 @@ function focus(element: HTMLElement, behavior: ScrollBehavior = 'instant') {
   element.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior });
 }
 
+let directionalSelection = false;
+export const isDirectionalSelection = () => directionalSelection;
+export const browseSelectionDelay = 200;
+
+function focusForDirection(element: HTMLElement, behavior: ScrollBehavior = 'instant') {
+  focus(element, behavior);
+  if (document.activeElement !== element || element.dataset.navigation !== 'select-on-focus' ||
+      element.matches('[aria-pressed="true"], [aria-current="page"], :disabled, [aria-disabled="true"]')) return;
+  directionalSelection = true;
+  try { element.click(); } finally { directionalSelection = false; }
+}
+
 function directionalTarget(active: HTMLElement, candidates: HTMLElement[], [dx, dy]: number[], sameRow = false) {
   const source = active.getBoundingClientRect();
   const x = source.x + source.width / 2;
@@ -74,7 +86,7 @@ export function useDirectionalFocus() {
       if (!(active instanceof HTMLElement)) {
         if (!axis) return;
         const candidates = controls(surface());
-        if (candidates[0]) focus(candidates[0]);
+        if (candidates[0]) focusForDirection(candidates[0]);
         event.preventDefault();
         return;
       }
@@ -137,7 +149,7 @@ export function useDirectionalFocus() {
         function move(target?: HTMLElement | null) {
           event.preventDefault();
           if (!target) return;
-          focus(target, event.repeat ? 'instant' : isTv ? 'smooth' : 'instant');
+          (axis ? focusForDirection : focus)(target, event.repeat ? 'instant' : isTv ? 'smooth' : 'instant');
         }
 
         function enterPane(destination?: Element | null) {
@@ -339,7 +351,7 @@ export function useDirectionalFocus() {
       if (!isTv && active instanceof HTMLSelectElement) return;
       const candidates = controls(surface());
       if (!candidates.includes(active)) {
-        if (candidates[0]) focus(candidates[0]);
+        if (candidates[0]) focusForDirection(candidates[0]);
         event.preventDefault();
         return;
       }
@@ -417,6 +429,9 @@ export function useDirectionalFocus() {
         return;
       }
       if (episodeLayout && dy < 0 && seasonList) {
+        const seasons = controls(seasonList).filter(element => element.dataset.navigation === 'select-on-focus');
+        const previous = seasons[seasons.indexOf(active) - 1];
+        if (previous) { focusForDirection(previous); event.preventDefault(); return; }
         const refresh = candidates.find(element => element.matches('.season-list header .icon-button'));
         const target = active === refresh ? showMore ?? detailActionButtons[0] ?? backToShows : refresh ?? showMore ?? detailActionButtons[0] ?? backToShows;
         if (target) focus(target);
@@ -462,7 +477,7 @@ export function useDirectionalFocus() {
       }
 
       const best = directionalTarget(active, candidates, axis);
-      if (best) focus(best, event.repeat ? 'instant' : isTv ? 'smooth' : 'instant');
+      if (best) focusForDirection(best, event.repeat ? 'instant' : isTv ? 'smooth' : 'instant');
       if (best || dx || isTv) event.preventDefault();
     }
     window.addEventListener('keydown', navigate);
