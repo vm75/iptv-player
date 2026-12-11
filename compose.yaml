@@ -1,6 +1,6 @@
 services:
   media-hub:
-    image: localhost/media-hub:local
+    image: ${MEDIA_HUB_IMAGE:-ghcr.io/vm75/media-hub:latest}
     build:
       context: .
       dockerfile: Containerfile

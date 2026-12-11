@@ -6,6 +6,7 @@ engine="${1:-docker}"
 case "$engine" in docker|podman) ;; *) exit 2 ;; esac
 tmp="$(mktemp -d)"
 project="mediahub-smoke-$$"
+export MEDIA_HUB_IMAGE=localhost/media-hub:smoke
 export MEDIA_HUB_ENV_FILE="$tmp/fixture.env"
 export MEDIA_HUB_BIND_ADDRESS=127.0.0.1
 export MEDIA_HUB_BIND_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"

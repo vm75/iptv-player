@@ -35,6 +35,9 @@ docker compose version
 # OR:
 podman compose version
 # Examples below use docker compose; substitute podman compose.
+# After the publishing workflow has succeeded:
+docker compose pull
+# To build locally instead:
 docker compose build
 ```
 
@@ -42,7 +45,7 @@ The image contains the compiled Rust server, production browser bundle, CA certi
 
 ### Fresh install / migration
 
-Prepare a private staging directory (outside the checkout) containing server.json and authorized portal JSON files, following the [existing configuration format](A2-VERIFICATION.md#configuration-and-operation). Keep account/client IDs and tokens identical when migrating. In the staging copy only, set:
+Prepare a private staging directory (mode 700, outside the checkout) containing server.json and authorized portal JSON files, following the [existing configuration format](A2-VERIFICATION.md#configuration-and-operation). Keep account/client IDs and tokens identical when migrating. In the staging copy only, set:
 - listen: "0.0.0.0:8080"
 - database: "library.sqlite" (or your existing relative path)
 - web_ui: "/opt/media-hub/web"
@@ -58,12 +61,12 @@ STATE=/absolute/path/to/staging
 tar -C "$STATE" -cf - . | docker compose run --rm -T --no-deps --entrypoint tar media-hub -x --no-same-owner -f - -C /var/lib/media-hub
 # Optional existing media, using its original directory structure:
 tar -C /absolute/path/to/existing/downloads -cf - . | docker compose run --rm -T --no-deps --entrypoint tar media-hub -x --no-same-owner -f - -C /media
-docker compose up -d
+docker compose up -d --no-build
 docker compose ps
 curl --fail http://127.0.0.1:8080/api/v1/health
 ```
 
-If the database has persisted absolute download paths under its original host root, verify existing recordings play before retiring the native installation. Moving files to /media may require a path migration; do not rewrite the database manually. See the verification record.
+The transfer queue stores filenames relative to its configured media root; preserve the original media directory structure under /media. No transfer database path rewrite is needed. Verify existing recordings and downloads play on both clients before retiring the native installation.
 
 The state volume holds JSON, SQLite/WAL, logo and artwork caches, managed portal files and encrypted OAuth credentials. The media volume holds recordings and downloads. Named volumes avoid host bind-mount UID and SELinux labeling problems: the image seeds both with ownership 10001; the runtime maps that ID when rootless. If first-use permissions fail, inspect with `docker compose run --rm --no-deps --entrypoint id media-hub` and `docker compose run --rm --no-deps --entrypoint ls media-hub -ld /var/lib/media-hub /media`. Do not chmod private files 777 or run the application as root. On SELinux hosts use runtime-managed named volumes; custom bind mounts require correct mapped ownership and private :Z labeling. Never mount the Docker/Podman socket.
 
@@ -75,11 +78,15 @@ docker compose stop
 docker compose run --rm -T --no-deps --entrypoint tar media-hub -cf - -C /var/lib/media-hub . > state.tar
 docker compose run --rm -T --no-deps --entrypoint tar media-hub -cf - -C /media . > media.tar
 # Back up .env privately as well.
-docker compose build
-docker compose up -d
+docker compose pull
+docker compose up -d --no-build
 curl --fail http://127.0.0.1:8080/api/v1/health
 ```
 
 Restore both archives together into fresh named volumes using the import commands above, with `cat state.tar | ...` and `cat media.tar | ...`. Restore the matching private .env and configuration. Keep the same Compose project name during upgrades. Do not use down -v unless deliberately deleting data. If reverting across a schema migration, restore the corresponding pre-upgrade database and media snapshot rather than running an older binary against newer state. Check both clients after restart.
 
 See [A5.5 verification](A5.5-VERIFICATION.md) and [Android release and Google OAuth](ANDROID-RELEASE.md).
+
+## Published images
+
+GitHub Actions publishes the same Linux amd64 image to `ghcr.io/vm75/media-hub` and `docker.io/vm75/media-hub` on main, v-prefixed tags, and manual runs from those refs. Main updates latest; tags publish the exact version tag; both include a full commit SHA tag. Choose the registry or pin a release using MEDIA_HUB_IMAGE in .env. GHCR is the default. See [registry setup](CI.md#container-image-publication). Private registries require a separate read-only login on the deployment host. No registry credentials belong in the server .env.

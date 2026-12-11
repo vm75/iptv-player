@@ -22,3 +22,7 @@ The browser workflow builds the Rust server and production web bundle and runs P
 ## A5.5 deployment
 
 The container smoke workflow exercises the same Compose file with Docker and rootless Podman. It uses synthetic private JSON and no real credentials. Android CI also exercises release APK signing with an ephemeral test key; never deploy that artifact. Native regression remains independent of container runtimes. See [A5.5 verification](A5.5-VERIFICATION.md).
+
+## Container image publication
+
+Create the Docker Hub repository `vm75/media-hub` and a read/write access token (no delete permission needed). Under GitHub repository Settings → Secrets and variables → Actions add repository variable DOCKERHUB_USERNAME = vm75 and secret DOCKERHUB_TOKEN = the access token. GHCR uses the automatic GITHUB_TOKEN with packages: write permission; link the package to this repository if an existing package blocks the push. Choose package/repository visibility explicitly on each registry. Never add registry credentials to .env or the image. The publishing workflow runs only on main and v-prefixed tags (including manual dispatch from those refs), not PRs. It publishes Linux amd64 images to both registries. Verify both registry tags and pull the image before deployment.
