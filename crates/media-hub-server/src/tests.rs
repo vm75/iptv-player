@@ -76,6 +76,32 @@ async fn adult_request(router:&Router,method:&str,path:&str,token:Option<&str>,p
 }
 
 #[tokio::test]
+async fn live_channel_cycling_wraps_within_the_sorted_category() {
+    let fixture = Fixture::new();
+    let app = App::new_for_test(fixture.config("http://127.0.0.1:9"),None).unwrap();
+    let account = app.portals["one"].key.clone();
+    app.store.run(move |db| {
+        for (category, channels) in [("news", vec![("a", 3), ("b", 7)]), ("sports", vec![("c", 5)])] {
+            db.category(&account, "live", category, category)?;
+            let channels: Vec<_> = channels.into_iter().map(|(id, number)| Item {
+                id: id.into(), kind: "live".into(), parent: None, title: id.into(),
+                raw: json!({"number":number}).to_string(), added: None,
+            }).collect();
+            db.merge_category(&account, "live", category, &channels, true)?;
+        }
+        Ok::<_, rusqlite::Error>(())
+    }).await.unwrap();
+    let router = api::router(app.clone());
+    for (current, previous, expected) in [("a", false, "b"), ("b", false, "a"), ("b", true, "a")] {
+        let path = format!("/api/v1/live/adjacent?category=news&sort=channel_number_desc&id={current}&previous={previous}");
+        let (status, response) = request(&router, "GET", &path, Some(A), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(response["id"], expected);
+    }
+    app.stop().await;
+}
+
+#[tokio::test]
 async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data() {
     let fixture = Fixture::new();
     let app = App::new_for_test(fixture.config("http://127.0.0.1:9"),None).unwrap();
@@ -254,6 +280,23 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
         assert_eq!(request(&router, "POST", "/api/v1/catalog/refresh", Some(A),
             Some(json!({"kind":"movie","category":category}))).await.0, StatusCode::OK);
     }
+    {
+        // Holding the portal lock (e.g. during sync, EPG, or playback) must not report "Connecting…".
+        let _held = app.portals["one"].lock().await;
+        let (status, summaries) = request(&router, "GET", "/api/v1/portals", Some(A), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(summaries[0]["connected"], true);
+        assert_eq!(summaries[0]["busy"], false);
+        let (status, conn) = request(&router, "GET", "/api/v1/portals/one/connection", Some(A), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(conn, json!({"connected": true, "busy": false}));
+    }
+    let (status, edited) = request(&router, "PUT", "/api/v1/portals/one", Some(A), Some(json!({
+        "label":"Fixture portal","url":url,"mac":"02:00:00:00:00:01","mag520":false,"allow_http_media":true
+    }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(edited["connected"], true);
+    assert_eq!(edited["allow_http_media"], true);
     assert_eq!(request(&router, "GET", "/api/v1/catalog?kind=movie", Some(B), None).await.1["items"][0]["title"], "Movie");
     assert_eq!(request(&router, "GET", "/api/v1/catalog?kind=movie", Some(C), None).await.1["items"], json!([]));
     for hidden in [true, false] {
@@ -285,8 +328,18 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     let progress=json!({"position":45,"duration":100,"played":40});
     assert_eq!(request(&router,"PUT",&path,Some(B),Some(progress.clone())).await.0,StatusCode::NOT_FOUND);
     assert_eq!(request(&router,"PUT",&path,Some(C),Some(progress.clone())).await.0,StatusCode::NOT_FOUND);
-    assert_eq!(request(&router,"POST","/api/v1/playback",Some(A),Some(json!({"kind":"movie","id":"7"}))).await.0,StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(request(&router,"POST","/api/v1/playback",Some(B),Some(json!({"kind":"movie","id":"7"}))).await.0,StatusCode::TOO_MANY_REQUESTS);
+    let settings = "/api/v1/portals/one";
+    assert_eq!(request(&router,"GET",settings,Some(A),None).await.1["allow_multiple_streams"],true);
+    let (status, updated) = request(&router,"PUT",settings,Some(A),Some(json!({
+        "label":"one","url":url,"mac":"02:00:00:00:00:01","allow_multiple_streams":false
+    }))).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(updated["allow_multiple_streams"],false);
+    for token in [A, B] {
+        let (status, response) = request(&router,"POST","/api/v1/playback",Some(token),Some(json!({"kind":"movie","id":"7"}))).await;
+        assert_eq!(status,StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response["error"]["code"],"playback_active");
+    }
     assert_eq!(request(&router,"GET",&path,Some(B),None).await.0,StatusCode::NOT_FOUND);
     assert_eq!(request(&router,"GET",&path,Some(A),None).await.1["id"],session["id"]);
     assert_eq!(request(&router,"PUT",&path,Some(A),Some(progress)).await.0,StatusCode::OK);
@@ -301,7 +354,7 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     let path=format!("/api/v1/playback/{}",resumed["id"].as_i64().unwrap());
     assert_eq!(request(&router,"DELETE",&path,Some(A),None).await.0,StatusCode::OK);
     assert_eq!(*trace.lock().unwrap(), ["handshake", "get_profile", "get_categories", "get_ordered_list",
-        "get_movie_details","get_ordered_list","create_link","get_ordered_list","create_link"]);
+        "handshake", "get_profile", "get_movie_details","get_ordered_list","create_link","handshake","get_profile","get_ordered_list","create_link"]);
     assert_eq!(request(&router, "POST", "/api/v1/catalog/sync", Some(A), Some(json!({}))).await.0,
         StatusCode::ACCEPTED);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -507,14 +560,16 @@ async fn token_sets_persistent_password_and_reset_revokes_only_its_client() {
     let new = "replacement-password";
     let other = "independent-password";
     assert_eq!(request(&router,"GET",path,None,None).await.0,StatusCode::UNAUTHORIZED);
-    assert_eq!(request(&router,"PUT",path,None,Some(json!({"password":old}))).await.0,StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&router,"PUT",path,None,Some(json!({"password":old,"token":A}))).await.0,StatusCode::UNAUTHORIZED);
     assert_eq!(request(&router,"GET",path,Some(A),None).await.1,json!({"configured":false,"can_reset":true}));
-    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":"short"}))).await.0,StatusCode::BAD_REQUEST);
+    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":"short","token":A}))).await.0,StatusCode::BAD_REQUEST);
+    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":old,"token":B}))).await.0,StatusCode::FORBIDDEN);
     assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":old}))).await.0,StatusCode::UNAUTHORIZED);
-    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":old}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":old,"token":A}))).await.0,StatusCode::OK);
     assert_eq!(request(&router,"GET",path,Some(B),None).await.1["configured"],false);
-    assert_eq!(request(&router,"PUT",path,Some(B),Some(json!({"password":other}))).await.0,StatusCode::OK);
-    let (status, body)=request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":old}))).await;
+    assert_eq!(request(&router,"PUT",path,Some(B),Some(json!({"password":other,"token":B}))).await.0,StatusCode::OK);
+    // Login works without specifying client ID when password matches a unique client.
+    let (status, body)=request(&router,"POST","/api/v1/login",None,Some(json!({"password":old}))).await;
     assert_eq!(status,StatusCode::OK);
     let first=body["token"].as_str().unwrap().to_owned();
     assert_eq!(first.len(),64);
@@ -526,13 +581,16 @@ async fn token_sets_persistent_password_and_reset_revokes_only_its_client() {
     let (status, body)=request(&router,"POST","/api/v1/login",None,Some(json!({"client":"b","password":other}))).await;
     assert_eq!(status,StatusCode::OK);
     let independent=body["token"].as_str().unwrap().to_owned();
-    assert_eq!(request(&router,"GET",path,Some(&first),None).await.1,json!({"configured":true,"can_reset":false}));
-    assert_eq!(request(&router,"PUT",path,Some(&first),Some(json!({"password":new}))).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(request(&router,"GET",path,Some(&first),None).await.1,json!({"configured":true,"can_reset":true}));
+    // Password-authenticated sessions cannot reset using their session token or another client's token.
+    assert_eq!(request(&router,"PUT",path,Some(&first),Some(json!({"password":new,"token":&first}))).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(request(&router,"PUT",path,Some(&first),Some(json!({"password":new,"token":B}))).await.0,StatusCode::FORBIDDEN);
     let binding=app.password_binding("a").unwrap();
     let hash=app.store.run(move |db| db.client_password("a",&binding)).await.unwrap().unwrap();
     assert!(hash.starts_with("pbkdf2-sha256$600000$"));
     assert!(!hash.contains(old));
-    assert_eq!(request(&router,"PUT",path,Some(A),Some(json!({"password":new}))).await.0,StatusCode::OK);
+    // Password-authenticated session CAN reset when the client's provisioned token is supplied.
+    assert_eq!(request(&router,"PUT",path,Some(&first),Some(json!({"password":new,"token":A}))).await.0,StatusCode::OK);
     for token in [&first,&second] {
         assert_eq!(request(&router,"GET","/api/v1/portals",Some(token),None).await.0,StatusCode::UNAUTHORIZED);
     }
@@ -540,7 +598,9 @@ async fn token_sets_persistent_password_and_reset_revokes_only_its_client() {
         assert_eq!(request(&router,"GET","/api/v1/portals",Some(token),None).await.0,StatusCode::OK);
     }
     assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":old}))).await.0,StatusCode::UNAUTHORIZED);
-    assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":new}))).await.0,StatusCode::OK);
+    let (status, body) = request(&router,"POST","/api/v1/login",None,Some(json!({"password":new}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let persistent = body["token"].as_str().unwrap().to_owned();
     app.stop().await;
     drop(router);
     drop(app);
@@ -549,11 +609,14 @@ async fn token_sets_persistent_password_and_reset_revokes_only_its_client() {
     let app=App::new_for_test(fixture.config(url),None).unwrap();
     let router=api::router(app.clone());
     assert_eq!(request(&router,"GET",path,Some(A),None).await.1["configured"],true);
-    let (status,body)=request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":new}))).await;
-    assert_eq!(status,StatusCode::OK);
-    let token=body["token"].as_str().unwrap();
-    assert_eq!(request(&router,"DELETE","/api/v1/login",Some(token),None).await.1["revoked"],true);
-    assert_eq!(request(&router,"GET","/api/v1/portals",Some(token),None).await.0,StatusCode::UNAUTHORIZED);
+    for token in [&persistent, &independent] {
+        assert_eq!(request(&router,"GET","/api/v1/portals",Some(token),None).await.0,StatusCode::OK);
+    }
+    for token in [&first, &second] {
+        assert_eq!(request(&router,"GET","/api/v1/portals",Some(token),None).await.0,StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(request(&router,"DELETE","/api/v1/login",Some(&independent),None).await.1["revoked"],true);
+    assert_eq!(request(&router,"GET","/api/v1/portals",Some(&independent),None).await.0,StatusCode::UNAUTHORIZED);
     app.stop().await;
     drop(router);
     drop(app);
@@ -565,8 +628,12 @@ async fn token_sets_persistent_password_and_reset_revokes_only_its_client() {
     let app=App::new_for_test(config,None).unwrap();
     let router=api::router(app.clone());
     assert_eq!(request(&router,"GET",path,Some(&rotated),None).await.1["configured"],false);
+    // Sign-out remains in effect after restart and a changed grant invalidates its sessions.
+    for token in [&independent, &persistent] {
+        assert_eq!(request(&router,"GET","/api/v1/portals",Some(token),None).await.0,StatusCode::UNAUTHORIZED);
+    }
     assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":new}))).await.0,StatusCode::UNAUTHORIZED);
-    assert_eq!(request(&router,"PUT",path,Some(&rotated),Some(json!({"password":new}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"PUT",path,Some(&rotated),Some(json!({"password":new,"token":&rotated}))).await.0,StatusCode::OK);
     assert_eq!(request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":new}))).await.0,StatusCode::OK);
     app.stop().await;
 }
@@ -590,13 +657,14 @@ async fn parental_pin_is_global_but_unlock_is_profile_and_client_scoped(){
     assert_eq!(request(&router,"GET",catalog,Some(A),None).await.1["items"].as_array().unwrap().len(),1);
     assert_eq!(request(&router,"GET","/api/v1/details?kind=live&id=restricted",Some(A),None).await.0,StatusCode::NOT_FOUND);
     assert_eq!(request(&router,"POST","/api/v1/playback",Some(A),Some(json!({"kind":"live","id":"restricted"}))).await.0,StatusCode::NOT_FOUND);
-    assert_eq!(request(&router,"PUT",parental,Some(A),Some(json!({"pin":"1234"}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"PUT",parental,Some(A),Some(json!({"pin":"1234","token":A}))).await.0,StatusCode::OK);
     assert_eq!(request(&router,"GET",parental,Some(C),None).await.1["configured"],true);
-    assert_eq!(request(&router,"PUT","/api/v1/password",Some(A),Some(json!({"password":"parental-test-password"}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"PUT","/api/v1/password",Some(A),Some(json!({"password":"parental-test-password","token":A}))).await.0,StatusCode::OK);
     let (_,password_session)=request(&router,"POST","/api/v1/login",None,Some(json!({"client":"a","password":"parental-test-password"}))).await;
     let password_session=password_session["token"].as_str().unwrap();
-    assert_eq!(request(&router,"GET",parental,Some(password_session),None).await.1["can_reset"],false);
-    assert_eq!(request(&router,"PUT",parental,Some(password_session),Some(json!({"pin":"5678"}))).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(request(&router,"GET",parental,Some(password_session),None).await.1["can_reset"],true);
+    assert_eq!(request(&router,"PUT",parental,Some(password_session),Some(json!({"pin":"5678","token":password_session}))).await.0,StatusCode::FORBIDDEN);
+    assert_eq!(request(&router,"PUT",parental,Some(password_session),Some(json!({"pin":"5678","token":B}))).await.0,StatusCode::FORBIDDEN);
     assert_eq!(request(&router,"POST",unlock,Some(A),Some(json!({"pin":"9999"}))).await.0,StatusCode::FORBIDDEN);
     let (status,body)=request(&router,"POST",unlock,Some(A),Some(json!({"pin":"1234"}))).await;
     assert_eq!(status,StatusCode::OK);
@@ -609,7 +677,7 @@ async fn parental_pin_is_global_but_unlock_is_profile_and_client_scoped(){
     assert_eq!(adult_request(&router,"DELETE",unlock,Some(A),None,Some(session),None).await.0,StatusCode::OK);
     assert_eq!(adult_request(&router,"GET",catalog,Some(A),None,Some(session),None).await.1["items"].as_array().unwrap().len(),1);
     let (_,body)=request(&router,"POST",unlock,Some(A),Some(json!({"pin":"1234"}))).await;
-    assert_eq!(request(&router,"PUT",parental,Some(B),Some(json!({"pin":"4321"}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"PUT",parental,Some(password_session),Some(json!({"pin":"4321","token":A}))).await.0,StatusCode::OK);
     assert_eq!(adult_request(&router,"GET",catalog,Some(A),None,body["session"].as_str(),None).await.1["items"].as_array().unwrap().len(),1);
     drop(router);
 }
@@ -622,7 +690,7 @@ async fn portals_can_be_added_edited_switched_and_persisted_without_exposing_sec
     let key = app.portals["one"].key.clone();
     let router = api::router(app.clone());
 
-    assert_eq!(request(&router, "PUT", "/api/v1/password", Some(A), Some(json!({"password":"portal-admin-password"}))).await.0, StatusCode::OK);
+    assert_eq!(request(&router, "PUT", "/api/v1/password", Some(A), Some(json!({"password":"portal-admin-password","token":A}))).await.0, StatusCode::OK);
     let (_, pw) = request(&router, "POST", "/api/v1/login", None, Some(json!({"client":"a","password":"portal-admin-password"}))).await;
     let pw_token = pw["token"].as_str().unwrap();
 
@@ -644,11 +712,13 @@ async fn portals_can_be_added_edited_switched_and_persisted_without_exposing_sec
     }))).await.0, StatusCode::BAD_REQUEST);
     let (status, created) = request(&router, "POST", "/api/v1/portals", Some(A), Some(json!({
         "label":"Backup MAG","url":"https://mag.example","mac":"02:00:00:00:00:22","mag520":true,
+        "allow_http_media":true,
         "serial":"SERIALNUMBER1","device_id":"a".repeat(64),"device_id2":"SECRET_ID2",
         "signature":"SECRET_SIG","prehash":"b".repeat(40),"hw_version_2":"HW2","adid":"SECRET_ADID",
         "timezone":"UTC","user_agent":"CustomAgent/1.0"
     }))).await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["allow_http_media"], false);
     let created_id = created["id"].as_str().unwrap().to_owned();
     assert_eq!(created["active"], false);
     assert_eq!(created["connected"], false);
@@ -677,12 +747,13 @@ async fn portals_can_be_added_edited_switched_and_persisted_without_exposing_sec
     assert_eq!(updated["label"], "Backup MAG Renamed");
     assert_eq!(updated["url"], "https://mag2.example");
 
-    // Edit primary portal URL/label and disconnect active session.
+    // Edit primary portal URL/label/allow_http_media and disconnect active session.
     let (status, edited_primary) = request(&router, "PUT", "/api/v1/portals/one", Some(A), Some(json!({
-        "label":"Primary Updated","url":"http://127.0.0.1:99","mac":"02:00:00:00:00:01","mag520":false
+        "label":"Primary Updated","url":"http://127.0.0.1:99","mac":"02:00:00:00:00:01","mag520":false,"allow_http_media":true
     }))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(edited_primary["label"], "Primary Updated");
+    assert_eq!(edited_primary["allow_http_media"], true);
     assert_eq!(request(&router, "DELETE", "/api/v1/portals/one/connection", Some(A), None).await.0, StatusCode::OK);
 
     drop(router);
@@ -702,7 +773,7 @@ async fn portals_can_be_added_edited_switched_and_persisted_without_exposing_sec
     assert_eq!(status, StatusCode::OK);
     let items = list.as_array().unwrap();
     assert_eq!(items.len(), 2);
-    assert!(items.iter().any(|p| p["id"] == "one" && p["label"] == "Primary Updated" && p["url"] == "http://127.0.0.1:99"));
+    assert!(items.iter().any(|p| p["id"] == "one" && p["label"] == "Primary Updated" && p["url"] == "http://127.0.0.1:99" && p["allow_http_media"] == true));
     assert!(items.iter().any(|p| p["id"] == created_id && p["label"] == "Backup MAG Renamed" && p["url"] == "https://mag2.example"));
     assert_eq!(request(&reloaded_router, "POST", "/api/v1/login", None, Some(json!({"client":"a","password":"portal-admin-password"}))).await.0, StatusCode::OK);
     drop(reloaded_router);

@@ -73,20 +73,19 @@ pub type Shared = Arc<App>;
 impl App {
     pub fn new(config: Config) -> Result<Shared, String> {
         let youtube = crate::youtube::Youtube::new(&config.database)?;
-        let login = crate::login::Login::new();
         let download_dir = std::env::var_os("MEDIA_HUB_DOWNLOAD_DIR").map(std::path::PathBuf::from);
-        Self::new_with_services(config, download_dir, youtube, login)
+        Self::new_with_services(config, download_dir, youtube)
     }
 
     // Fixture configuration is explicit. Never mutate process environment
     // while Rust tests run concurrently or reuse an operator's credentials.
     #[cfg(test)]
     pub(crate) fn new_for_test(config: Config, download_dir: Option<std::path::PathBuf>) -> Result<Shared, String> {
-        Self::new_with_services(config, download_dir, crate::youtube::Youtube::disabled()?, crate::login::Login::new())
+        Self::new_with_services(config, download_dir, crate::youtube::Youtube::disabled()?)
     }
 
     fn new_with_services(config: Config, download_dir: Option<std::path::PathBuf>,
-        youtube: crate::youtube::Youtube, login: crate::login::Login) -> Result<Shared, String> {
+        youtube: crate::youtube::Youtube) -> Result<Shared, String> {
         if config.accounts.len() > 32 || config.clients.is_empty() || config.clients.len() > 128 {
             return Err("Invalid server configuration or account/client limits".into());
         }
@@ -150,6 +149,10 @@ impl App {
                     .map_err(|_| "Cannot migrate collection favorites")?;
             }
         }
+        let bindings = grants.iter().map(|grant|
+            (grant.client.as_str(), password_binding(grant, &accounts[&grant.account].0))).collect();
+        let login = crate::login::Login::new(library.restore_client_sessions(&bindings)
+            .map_err(|_| "Cannot restore password sessions")?);
         let readers = media_hub_core::diagnostics::Span::new("server.open_readers");
         library.enable_server_wal().map_err(|_| "Cannot enable SQLite WAL")?;
         let (reads, history_reads) = if config.database.as_os_str() == ":memory:" {
@@ -180,12 +183,12 @@ impl App {
             transfer_root_lock = Some(lock);
             for (id, portal) in &portals {
                 let worker = media_hub_core::transfers::Transfers::open_scoped(root.clone(), store.clone(),
-                    portal.commands.clone(),portal.key.clone(),portal.playback_slot.clone())?;
+                    portal.commands.clone(),portal.key.clone(),portal.stream_limit.clone())?;
                 transfers.insert(id.clone(),worker);
             }
         }
         let (shutdown, _) = watch::channel(false);
-        let sessions = grants.iter().map(|grant| (grant.client.clone(), tokio::sync::Mutex::new(None))).collect();
+        let sessions = grants.iter().map(|grant| (grant.client.clone(), Default::default())).collect();
         Ok(Arc::new(Self { youtube, login, parental:crate::parental::Parental::new(), transfers, _transfer_root_lock: transfer_root_lock, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
     }
 
@@ -211,12 +214,19 @@ impl App {
     /// password credential; an administrator can set a new one with the new token.
     pub(crate) fn password_binding(&self, client: &str) -> Option<[u8;32]> {
         let grant = self.grants.iter().find(|grant| grant.client == client)?;
-        let mut hash = Sha256::new();
-        hash.update(b"media-hub-client-password-v1");
-        hash.update(grant.digest);
-        hash.update(grant.base_profile.to_be_bytes());
-        hash.update(self.portals[&grant.account].key.as_bytes());
-        Some(hash.finalize().into())
+        Some(password_binding(grant, &self.portals[&grant.account].key))
+    }
+
+    pub(crate) fn client_password_bindings(&self) -> Vec<(String, [u8; 32])> {
+        self.grants.iter().filter_map(|grant| {
+            self.password_binding(&grant.client).map(|binding| (grant.client.clone(), binding))
+        }).collect()
+    }
+
+    pub fn verify_client_token(&self, client: &str, token: &str) -> bool {
+        if !config::valid_token(token) { return false; }
+        let digest = token_digest(token);
+        self.grants.iter().any(|grant| grant.client == client && bool::from(grant.digest.ct_eq(&digest)))
     }
 
     pub fn authenticate(&self, token: &str) -> Option<Grant> {
@@ -259,6 +269,15 @@ impl App {
         for portal in self.portals.values() { portal.shutdown().await; }
         self.store.flush();
     }
+}
+
+fn password_binding(grant: &Grant, account_key: &str) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"media-hub-client-password-v1");
+    hash.update(grant.digest);
+    hash.update(grant.base_profile.to_be_bytes());
+    hash.update(account_key.as_bytes());
+    hash.finalize().into()
 }
 
 fn token_digest(token: &str) -> [u8; 32] {

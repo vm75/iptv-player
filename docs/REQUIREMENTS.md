@@ -15,7 +15,7 @@ Android TV and browser are the production clients, sharing one UI and Rust serve
 - Android TV and browser share playback UI with embedded video, fullscreen, tracks and navigation, subject to platform capabilities. Android TV uses Media3; browser uses HTML video/HLS.
 - YouTube uses device authorization and external playback. The external app handles SponsorBlock where it supports it. Separate YouTube account connections per IPTV profile and password login are planned for A5.2. Browser playback, artwork and concurrent playback investigations are scheduled for A5.7 hardening; see [known issues](KNOWN-ISSUES.md).
 - Catch-up on provider-advertised archived programmes; server-managed catch-up programme, movie, episode, season and series downloads and immediate live recordings with progress, stop/cancel, retry, playback and confirmed deletion. Use a persistent server media volume and preserve authorized portal playback limits.
-- A5.4 Local Library: scan server-local Jellyfin-organized folders and reuse existing metadata/artwork without requiring a Jellyfin server.
+- A5.8 Local Library: scan server-local Jellyfin-organized folders and reuse existing metadata/artwork without requiring a Jellyfin server.
 - Future: web subtitle discovery, cached external subtitles, language/offset settings; player-native rendering.
 
 Verify shared behavior in core and protocol tests, preserve reference-client coverage, and qualify the production clients against the [platform acceptance gates](ANDROID-TV-FIRST-IMPLEMENTATION.md#11-milestones-and-acceptance-gates).

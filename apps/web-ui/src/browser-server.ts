@@ -1,8 +1,10 @@
 import { ServerApi, type ServerEvent, type Transport } from './server-api';
 import { adultSessionAccess, type SavedGrant, type ServerBridge } from './server-bridge';
 
-type Grant = SavedGrant & { token: string };
-const key = 'media-hub-browser-grants';
+type LegacyGrant = SavedGrant & { token: string };
+type Grant = LegacyGrant | SavedGrant;
+const legacyKey = 'media-hub-browser-grants';
+const passwordKey = 'media-hub-browser-password-grants';
 
 export class BrowserServer implements ServerBridge {
   readonly platform = 'browser';
@@ -10,13 +12,16 @@ export class BrowserServer implements ServerBridge {
   private retry?: number;
   private listeners = new Set<(event: ServerEvent) => void>();
 
-  private grants(): Grant[] {
-    const stored = sessionStorage.getItem(key);
-    return stored ? JSON.parse(stored) as Grant[] : [];
+  private legacyGrants(): LegacyGrant[] {
+    return JSON.parse(sessionStorage.getItem(legacyKey) ?? '[]') as LegacyGrant[];
   }
 
-  private write(grants: Grant[]) {
-    sessionStorage.setItem(key, JSON.stringify(grants));
+  private passwordGrants(): SavedGrant[] {
+    return JSON.parse(localStorage.getItem(passwordKey) ?? '[]') as SavedGrant[];
+  }
+
+  private grants(): Grant[] {
+    return [...this.legacyGrants(), ...this.passwordGrants()];
   }
 
   private emit(event: ServerEvent) {
@@ -33,50 +38,55 @@ export class BrowserServer implements ServerBridge {
     tab.location.replace(target.href);
   }
   async list(): Promise<SavedGrant[]> {
-    return this.grants().map(({ token: _token, ...grant }) => grant);
+    return this.grants().map(({ id, label, url }) => ({ id, label, url }));
   }
 
-  async save(label: string, _url: string, token: string, allowHttpMedia = false) {
+  async save(label: string, _url: string, token: string) {
     if (!window.isSecureContext) throw new Error('Open this server over trusted HTTPS.');
-    const api = new ServerApi(this.authorized(token.trim()));
-    await api.portals();
-    this.write([...this.grants(), { id: crypto.randomUUID(), label: label.trim(),
-      url: location.origin, token: token.trim(), allowHttpMedia }]);
+    const grant = { id: crypto.randomUUID(), label: label.trim(), url: location.origin, token: token.trim() };
+    await new ServerApi(this.authorized(grant)).portals();
+    sessionStorage.setItem(legacyKey, JSON.stringify([...this.legacyGrants(), grant]));
     return this.list();
   }
 
-  async login(label: string, _url: string, client: string, password: string, allowHttpMedia = false) {
+  async login(label: string, _url: string, password: string, client?: string) {
     if (!window.isSecureContext) throw new Error('Open this server over trusted HTTPS.');
-    const result = await this.authorized().request('POST','/api/v1/login',{ client, password });
-    const token = (result.data as { token?: string } | undefined)?.token;
+    const grant = { id: crypto.randomUUID(), label: label.trim(), url: location.origin };
+    const transport = this.authorized(grant);
+    const result = await transport.request('POST', '/api/v1/login', { client, password, browser_grant: grant.id });
     if (result.status === 429) throw new Error('Too many login attempts. Try again shortly.');
-    if (result.status !== 200 || !token || !/^[0-9a-f]{64}$/.test(token)) throw new Error('Login failed. Check client ID and password.');
-    return this.save(label, location.origin, token, allowHttpMedia);
+    if (result.status !== 200 || !(result.data as { connected?: boolean } | undefined)?.connected) throw new Error('Login failed. Check your password.');
+    await new ServerApi(transport).portals();
+    localStorage.setItem(passwordKey, JSON.stringify([...this.passwordGrants(), grant]));
+    return this.list();
   }
 
   async remove(id: string) {
-    const token = this.grants().find(grant => grant.id === id)?.token;
-    if (token) {
-      try { await this.authorized(token).request('DELETE','/api/v1/login'); } catch { /* Forget local session even when offline. */ }
+    const grant = this.grants().find(grant => grant.id === id);
+    if (grant && 'token' in grant) {
+      try { await this.authorized(grant).request('DELETE', '/api/v1/login'); } catch { /* Legacy grants can be forgotten offline. */ }
+      sessionStorage.setItem(legacyKey, JSON.stringify(this.legacyGrants().filter(grant => grant.id !== id)));
+    } else if (grant) {
+      const { status } = await this.authorized(grant).request('DELETE', '/api/v1/login');
+      if (status !== 200 && status !== 401) throw new Error('Unable to sign out. Try again.');
+      localStorage.setItem(passwordKey, JSON.stringify(this.passwordGrants().filter(grant => grant.id !== id)));
     }
-    this.write(this.grants().filter(grant => grant.id !== id));
-    return this.list();
-  }
-
-  async setMediaPolicy(id: string, allowHttpMedia: boolean) {
-    this.write(this.grants().map(grant => grant.id === id ? { ...grant, allowHttpMedia } : grant));
     return this.list();
   }
 
   transport(id: string, profileId?: number): Transport {
-    return this.authorized(this.grants().find(grant => grant.id === id)?.token, profileId, id);
+    return this.authorized(this.grants().find(grant => grant.id === id), profileId);
   }
 
-  private authorized(token?: string, profileId?: number, grantId?: string): Transport {
-    const session = grantId ? adultSessionAccess(grantId, profileId) : undefined;
+  private authorized(grant?: Grant, profileId?: number): Transport {
+    const session = grant ? adultSessionAccess(grant.id, profileId) : undefined;
+    const credentials = grant && !('token' in grant) ? 'same-origin' : 'omit';
     const authorizedHeaders = () => {
       const headers = new Headers();
-      if (token) headers.set('Authorization', 'Bearer ' + token);
+      if (grant) {
+        if ('token' in grant) headers.set('Authorization', 'Bearer ' + grant.token);
+        else headers.set('X-Browser-Grant', grant.id);
+      }
       if (profileId !== undefined) headers.set('X-Profile-ID', String(profileId));
       const adult = session?.getAdultSession();
       if (adult) headers.set('X-Adult-Session', adult);
@@ -86,7 +96,7 @@ export class BrowserServer implements ServerBridge {
       ...session,
       async artwork(path, signal) {
         const response = await fetch(path, { headers: authorizedHeaders(), signal,
-          mode: 'same-origin', credentials: 'omit', redirect: 'error' });
+          mode: 'same-origin', credentials, redirect: 'error' });
         if (!response.ok) throw new Error('Artwork unavailable');
         return response.blob();
       },
@@ -98,7 +108,7 @@ export class BrowserServer implements ServerBridge {
         try {
           response = await fetch(path, {
             method, headers, keepalive: method === 'DELETE', body: body ? JSON.stringify(body) : undefined,
-            mode: 'same-origin', credentials: 'omit', redirect: 'error', cache: 'no-store',
+            mode: 'same-origin', credentials, redirect: 'error', cache: 'no-store',
             // Firefox follows the document's no-referrer policy by sending
             // Origin: null on same-origin writes. Auth endpoints reject that.
             // Override only these same-origin requests; never forward referrers
@@ -116,8 +126,9 @@ export class BrowserServer implements ServerBridge {
 
   async connectEvents(id: string, profileId?: number) {
     void this.disconnectEvents();
-    const token = this.grants().find(grant => grant.id === id)?.token;
-    if (!token) { this.emit({ topic: 'unauthorized' }); return; }
+    const grant = this.grants().find(grant => grant.id === id);
+    if (!grant) { this.emit({ topic: 'unauthorized' }); return; }
+    const credential = 'token' in grant ? { token: grant.token } : { browser_grant: grant.id };
 
     const url = new URL('/api/v1/browser/events', location.href);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -126,7 +137,7 @@ export class BrowserServer implements ServerBridge {
       const socket = new WebSocket(url);
       this.socket = socket;
       socket.addEventListener('open', () => {
-        if (this.socket === socket) socket.send(JSON.stringify({ token, profile_id: profileId }));
+        if (this.socket === socket) socket.send(JSON.stringify({ ...credential, profile_id: profileId }));
       });
       socket.addEventListener('message', ({ data }) => {
         if (this.socket !== socket) return;

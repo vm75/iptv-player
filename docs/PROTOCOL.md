@@ -11,4 +11,6 @@ The Python clients in `src/media_hub_tui/lib/stalker.py` and `stbemu.py` are the
 
 [Run the protocol regression checks](PROTOCOL-VERIFICATION.md) for synthetic HTTP fixtures and the opt-in authorized portal test. The fixtures use synthetic data modeled on the Python tests and sanitized capture summaries. Keep raw captures and provisioned device data out of the fixtures.
 
+The shared playback worker makes a resolved MAG520 live link available before recording the last channel with the portal.
+
 The [A2 differential fixture](A2-VERIFICATION.md#verification) compares actual Python and Rust HTTP traces against the same synthetic portal. It supplements the reference protocol suite, not evidence of complete parity; the fixture checks query-key order and decoded values; exact HTTP byte encoding, remaining optional operations and live validation remain open.

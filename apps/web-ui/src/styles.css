@@ -275,8 +275,8 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .compact-channels .channel-row b { display: none; }
 .live-video-frame { display: contents; }
 .live-video { position: relative; background: var(--live); border-radius: var(--radius); height: 285px; }
-.live-video:not(.player-overlay) > div { position: absolute; inset: auto 10px 8px; display: flex; gap: 10px; }
-.live-video:not(.player-overlay) > div > :last-child { margin-left: auto; }
+.live-video:not(.player-overlay) > div:not(.tv-status) { position: absolute; inset: auto 10px 8px; display: flex; gap: 10px; }
+.live-video:not(.player-overlay) > div:not(.tv-status) > :last-child { margin-left: auto; }
 .live-badge { background: var(--danger); position: absolute; top: 16px; right: 15px; border-radius: 5px; font-size: 13px; font-weight: 650; padding: 6px 8px; }
 .live-title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 13px 8px 5px; }
 .live-title h2 { font-size: 25px; }

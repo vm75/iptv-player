@@ -49,7 +49,12 @@ async fn run() -> Result<(), String> {
         tokio::spawn(media::maintain_favorites(app.clone(), grant));
     }
     drop(startup);
-    eprintln!("media-hub-server ready (performance trace: {})", if media_hub_core::diagnostics::enabled() { "enabled" } else { "disabled" });
+    eprintln!(
+        "media-hub-server ready (youtube: {}, downloads: {}, performance trace: {})",
+        if app.youtube.is_configured() { "configured" } else { "not configured" },
+        if app.transfers.is_empty() { "disabled" } else { "enabled" },
+        if media_hub_core::diagnostics::enabled() { "enabled" } else { "disabled" }
+    );
     let mut router = api::router(app.clone());
     if let Some(browser) = browser { router = router.merge(browser); }
     let result = axum::serve(listener, router)

@@ -1,4 +1,6 @@
 //! Renderer-independent playback controls and status.
+use std::sync::{Arc, Mutex};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrackKind {
     Audio,
@@ -162,4 +164,38 @@ pub async fn preferences(
             Ok::<_, String>(p)
         })
         .await
+}
+/// Shared by players and capture workers for a configured portal account.
+pub struct StreamLimit {
+    state: Mutex<StreamLimitState>,
+}
+
+struct StreamLimitState {
+    allow_multiple: bool,
+    active: usize,
+}
+
+pub struct StreamPermit(Arc<StreamLimit>);
+
+impl StreamLimit {
+    pub fn new(allow_multiple: bool) -> Self {
+        Self { state: Mutex::new(StreamLimitState { allow_multiple, active: 0 }) }
+    }
+
+    pub fn set_allow_multiple(&self, allow_multiple: bool) {
+        self.state.lock().unwrap().allow_multiple = allow_multiple;
+    }
+
+    pub fn try_acquire(self: &Arc<Self>) -> Option<StreamPermit> {
+        let mut state = self.state.lock().unwrap();
+        if !state.allow_multiple && state.active > 0 { return None; }
+        state.active += 1;
+        Some(StreamPermit(self.clone()))
+    }
+}
+
+impl Drop for StreamPermit {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().active -= 1;
+    }
 }

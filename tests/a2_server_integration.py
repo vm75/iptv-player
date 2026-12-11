@@ -106,7 +106,20 @@ class Standalone(unittest.TestCase):
         self.verify("mag520")
 
     def verify(self, mode):
-        portal = ThreadingHTTPServer(("127.0.0.1",0),Portal)
+        live_requested = threading.Event()
+        last_channel_waited_for_media = threading.Event()
+
+        class LiveStartupPortal(Portal):
+            def do_GET(self):
+                request = urlsplit(self.path)
+                action = dict(parse_qsl(request.query)).get("action")
+                if request.path == "/media/live":
+                    live_requested.set()
+                if action == "set_last_id" and live_requested.wait(timeout=3):
+                    last_channel_waited_for_media.set()
+                super().do_GET()
+
+        portal = ThreadingHTTPServer(("127.0.0.1",0),LiveStartupPortal)
         portal.mode, portal.trace, portal.leaked = mode, [], False
         thread = threading.Thread(target=portal.serve_forever,daemon=True)
         thread.start()
@@ -172,6 +185,8 @@ class Standalone(unittest.TestCase):
                 self.assertEqual(media,["/media/live","/media/movie","/media/episode"])
                 actions = [q for _,q in portal.trace if q.get("action")=="del_link"]
                 if mode == "mag520":
+                    self.assertTrue(last_channel_waited_for_media.is_set(),
+                                    "Last-channel bookkeeping blocked the first media request")
                     self.assertEqual(len(actions),2)
                     for q in actions:
                         self.assertEqual(q["e"],"123")

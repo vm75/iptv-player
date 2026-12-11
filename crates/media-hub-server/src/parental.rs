@@ -66,17 +66,17 @@ async fn verify(app:&Shared,grant:&Grant,secret:String,raw:Option<String>)->Resu
 pub async fn status(State(app):State<Shared>,headers:HeaderMap)->Result<Json<Value>>{
     let grant=api::auth(&app,&headers).await?;
     let configured=app.reads.run(|db|db.parental_pin()).await.map_err(|_|Error::internal())?.is_some();
-    Ok(Json(json!({"configured":configured,"unlocked":app.parental.current(&grant),"can_reset":grant.session_key.is_none()})))
+    Ok(Json(json!({"configured":configured,"unlocked":app.parental.current(&grant),"can_reset":true})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SetPin{pin:String}
+pub struct SetPin{pin:String,token:String}
 pub async fn set_pin(State(app):State<Shared>,headers:HeaderMap,Json(input):Json<SetPin>)->Result<Json<Value>>{
     login::check_origin(&headers)?;
     let grant=api::auth(&app,&headers).await?;
+    app.login.verify_client_recovery_token(&app,&grant.client,&input.token)?;
     if !valid_pin(&input.pin){return Err(Error::invalid());}
     let old=app.store.run(|db|db.parental_pin()).await.map_err(|_|Error::internal())?;
-    login::verify_recovery_grant(&grant)?;
     let permit=app.parental.capacity.clone().try_acquire_owned().map_err(|_|Error::busy())?;
     let hash=tokio::task::spawn_blocking(move||{let _permit=permit;login::hash_secret(&input.pin)})
         .await.map_err(|_|Error::internal())?.map_err(|_|Error::internal())?;

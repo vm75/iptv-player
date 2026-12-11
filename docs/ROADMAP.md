@@ -22,10 +22,11 @@ Use the approved mockup as the visual baseline. Develop common features once in 
 | Phase | Scope |
 | --- | --- |
 | A5.2a | Global parental PIN and session-scoped adult channel access; persistent Watch Next opt-out and latest watched action; unified profile favorites with portal union. [Verification](A5.2a-VERIFICATION.md). |
-| A5.4 | Local Library — server-local folders organized for Jellyfin, including multiple libraries and existing folder metadata/artwork; scan and play from both clients. No Jellyfin server dependency. |
+| A5.4 | Auth/settings polish and performance — require explicit client token for password/PIN reset, fix Settings navigation, move "Allow unencrypted provider media and artwork" into portal settings when HTTP is used, simplify password login, and improve client and server performance. |
 | A5.5 | Containerization — native Cargo development/testing, shared `.env`, one Containerfile and compose.yaml for Docker and Podman including rootless, and persistent data. |
 | A5.6 | Authenticated MCP server — independent implementation and acceptance. |
 | A5.7 | Playback hardening (browser compatibility, missing artwork and authorized concurrency), then conditional desktop wrapper only if hardening demonstrates an unresolved need; reuse the same UI and server. |
+| A5.8 | Local Library — server-local folders organized for Jellyfin, including multiple libraries and existing folder metadata/artwork; scan and play from both clients. No Jellyfin server dependency. |
 | A6 | Release qualification: both clients, real media, recovery, security, performance and stability. |
 
 See the [A5.3 verification record](A5.3-VERIFICATION.md) for progress and pending checks. See the [implementation plan](ANDROID-TV-FIRST-IMPLEMENTATION.md#11-milestones-and-acceptance-gates) for gates and [known issues](KNOWN-ISSUES.md) for the deferred backlog. Historical acceptance records do not imply that every release check has passed.

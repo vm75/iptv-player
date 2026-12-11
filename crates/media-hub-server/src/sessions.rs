@@ -1,7 +1,7 @@
 //! Client-owned playback leases; provider commands and watch persistence stay in shared core.
 use crate::{api::{self, Error, Result}, media, portals::Portal, state::{App, Grant, Shared}};
 use axum::{extract::{Path, State}, http::{HeaderMap, header}, response::IntoResponse, Json};
-use media_hub_core::{Command, Episode, PlaybackSession, Selection};
+use media_hub_core::{playback::StreamPermit, Command, Episode, PlaybackSession, Selection};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::{Duration, Instant}};
@@ -9,7 +9,13 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 
 const LEASE: Duration = Duration::from_secs(120);
-pub type Sessions = HashMap<String, Mutex<Option<Active>>>;
+pub type Sessions = HashMap<String, ClientSessions>;
+
+#[derive(Default)]
+pub struct ClientSessions {
+    start: Mutex<()>,
+    active: Mutex<HashMap<i64, Active>>,
+}
 
 pub struct Active {
     id: i64,
@@ -20,7 +26,7 @@ pub struct Active {
     last: Instant,
     progress: Progress,
     last_published: Option<Progress>,
-    _account_slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    _account_slot: Option<StreamPermit>,
     request_key: Option<String>,
     selection: Start,
     descriptor: Value,
@@ -73,10 +79,10 @@ pub async fn browser_stream(app: &App, client: &str, ticket: &str) -> Result<(re
     for (index, byte) in bytes.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&ticket[index * 2..index * 2 + 2], 16).map_err(|_| Error::missing())?;
     }
-    let slot = app.sessions.get(client).ok_or_else(Error::missing)?.lock().await;
-    let active = slot.as_ref().filter(|active| active.last.elapsed() < LEASE && app.session_current(&active.grant)).ok_or_else(Error::missing)?;
+    let slot = app.sessions.get(client).ok_or_else(Error::missing)?.active.lock().await;
+    let active = stream_for_ticket(&slot, &bytes).ok_or_else(Error::missing)?;
     if !selection_allowed(app,&active.grant,&active.selection).await { return Err(Error::missing()); }
-    let relay = active.relay.as_ref().filter(|relay| bool::from(relay.ticket.ct_eq(&bytes))).ok_or_else(Error::missing)?;
+    let relay = active.relay.as_ref().ok_or_else(Error::missing)?;
     let permit = relay.requests.clone().try_acquire_owned().map_err(|_| Error::busy())?;
     let playback = active.link.as_ref().ok_or_else(Error::missing)?.playback();
     Ok((playback.url.clone(), playback.media_user_agent.clone(), active.portal.clone(), relay.closed.subscribe(), permit, relay.resources.clone()))
@@ -84,8 +90,8 @@ pub async fn browser_stream(app: &App, client: &str, ticket: &str) -> Result<(re
 
 pub async fn saved_in_use(app: &App, account: &str, id: i64) -> Result<bool> {
     for slot in app.sessions.values() {
-        let slot = slot.try_lock().map_err(|_|Error::busy())?;
-        if slot.as_ref().is_some_and(|active| active.grant.account == account
+        let slot = slot.active.try_lock().map_err(|_|Error::busy())?;
+        if slot.values().any(|active| active.grant.account == account
             && active.selection.kind == "saved" && active.selection.id.parse::<i64>() == Ok(id)) {
             return Ok(true);
         }
@@ -99,13 +105,18 @@ pub async fn saved_stream(app: &App, client: &str, ticket: &str) -> Result<(std:
     for (i,byte) in bytes.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&ticket[i*2..i*2+2],16).map_err(|_|Error::missing())?;
     }
-    let slot = app.sessions.get(client).ok_or_else(Error::missing)?.lock().await;
-    let active = slot.as_ref().filter(|a| a.last.elapsed() < LEASE && app.session_current(&a.grant)).ok_or_else(Error::missing)?;
+    let slot = app.sessions.get(client).ok_or_else(Error::missing)?.active.lock().await;
+    let active = stream_for_ticket(&slot, &bytes).ok_or_else(Error::missing)?;
     if !selection_allowed(app,&active.grant,&active.selection).await { return Err(Error::missing()); }
     let path = active.saved.as_ref().ok_or_else(Error::missing)?;
-    let relay = active.relay.as_ref().filter(|r|bool::from(r.ticket.ct_eq(&bytes))).ok_or_else(Error::missing)?;
+    let relay = active.relay.as_ref().ok_or_else(Error::missing)?;
     let permit = relay.requests.clone().try_acquire_owned().map_err(|_|Error::busy())?;
     Ok((path.clone(),relay.closed.subscribe(),permit))
+}
+
+fn stream_for_ticket<'a>(slot: &'a HashMap<i64, Active>, bytes: &[u8; 32]) -> Option<&'a Active> {
+    slot.values().find(|active| active.last.elapsed() < LEASE
+        && active.relay.as_ref().is_some_and(|relay| bool::from(relay.ticket.ct_eq(bytes))))
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -144,19 +155,21 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
     let key = headers.get("idempotency-key").map(|v| v.to_str().ok().filter(|v|api::identifier(v) && v.len()<=128).map(str::to_owned).ok_or_else(Error::invalid)).transpose()?;
     // A task owns the lease even if the initiating HTTP client disconnects.
     let result = tokio::spawn(async move {
-        let occupied = || if browser { Error::playing() } else { Error::busy() };
         let saved_portal = app.portal(&grant);
         let _saved_guard = if q.kind == "saved" { Some(saved_portal.saved_media.lock().await) } else { None };
-        let mut slot = app.sessions[&grant.client].try_lock().map_err(|_| Error::busy())?;
-        if let Some(active)=slot.as_mut() {
-            if active.grant.profile == grant.profile && active.grant.session_key == grant.session_key && active.grant.adult_session == grant.adult_session && key.is_some() && active.request_key==key {
-                if active.selection != q || active.browser != browser { return Err(Error::conflict()); }
-                if !selection_allowed(&app,&grant,&q).await { return Err(Error::missing()); }
-                active.last=Instant::now();
-                return Ok(active.descriptor.clone());
-            }
-            return Err(occupied());
+        let sessions = &app.sessions[&grant.client];
+        // Keep idempotent starts serialized while existing streams continue to serve media.
+        let _start = sessions.start.lock().await;
+        let mut slot = sessions.active.lock().await;
+        if let Some(active) = slot.values_mut().find(|active| key.is_some() && active.request_key == key
+            && active.grant.profile == grant.profile && active.grant.session_key == grant.session_key
+            && active.grant.adult_session == grant.adult_session) {
+            if active.selection != q || active.browser != browser { return Err(Error::conflict()); }
+            if !selection_allowed(&app,&grant,&q).await { return Err(Error::missing()); }
+            active.last=Instant::now();
+            return Ok(active.descriptor.clone());
         }
+        drop(slot);
         let _trace=media_hub_core::diagnostics::Span::new("playback.start");
         media_hub_core::diagnostics::log(format_args!("playback selection kind={}",q.kind));
         let selection=q.clone();
@@ -176,7 +189,7 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
             let relay = Relay::new()?;
             let response = json!({"id":id,"url":relay.saved_path(&grant.client),"hls":false,
                 "user_agent":"IPTV-Server","resume":resume,"lease_seconds":LEASE.as_secs()});
-            *slot = Some(Active { id,portal,link:None,saved:Some(path),grant:grant.clone(),last:Instant::now(),
+            sessions.active.lock().await.insert(id, Active { id,portal,link:None,saved:Some(path),grant:grant.clone(),last:Instant::now(),
                 progress:Progress { position:resume,..Progress::default() },last_published:None,_account_slot:None,
                 request_key:key,selection,descriptor:response.clone(),browser,relay:Some(relay) });
             return Ok(response);
@@ -189,11 +202,10 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         } else {
             media::visible(&app, &grant, &q.kind, &q.id).await?
         };
-        // Do not assume the provider supports simultaneous streams for one device identity.
-        let account_slot = portal.playback_slot.clone().try_acquire_owned().map_err(|_|occupied())?;
         // Metadata and guide requests can already be running when Play is pressed.
         let mut connection = tokio::time::timeout(Duration::from_secs(10), portal.lock())
             .await.map_err(|_| Error::busy())?;
+        let account_slot = portal.stream_limit.try_acquire().ok_or_else(Error::playing)?;
         portal.connect(&mut connection,grant.profile).await.map_err(|_| Error::portal())?;
         let mut title = row.item.title.clone();
         let mut watch_id = row.item.id.clone();
@@ -234,6 +246,7 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         portal.commands.send(Command::Play(grant.profile,Selection{entry:row,episode},reply)).map_err(|_| Error::portal())?;
         let (link,accept) = done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
         drop(resolving);
+        drop(connection);
         let source = &link.playback().url;
         let playlist = source.path().to_ascii_lowercase().ends_with(".m3u8");
         let origins = portal.browser_media_origins();
@@ -250,13 +263,12 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         let response = if browser {
             json!({"id":id,"url":url,"hls":playlist,"resume":resume,"lease_seconds":LEASE.as_secs()})
         } else {
-            json!({"id":id,"url":url,"user_agent":link.playback().media_user_agent,"resume":resume,"lease_seconds":LEASE.as_secs()})
+            json!({"id":id,"url":url,"user_agent":link.playback().media_user_agent,"resume":resume,"lease_seconds":LEASE.as_secs(),"allow_http_media":portal.allow_http_media()})
         };
         if !selection_allowed(&app,&grant,&selection).await { return Err(Error::missing()); }
         // Accept only after the durable watch session exists. Otherwise core releases the link.
         accept.send(()).map_err(|_|Error::portal())?;
-        drop(connection);
-        *slot = Some(Active{id,portal,link:Some(link),saved:None,grant:grant.clone(),last:Instant::now(),progress:Progress { position: resume, ..Progress::default() },last_published:None,_account_slot:Some(account_slot),request_key:key,selection,descriptor:response.clone(),browser,relay});
+        sessions.active.lock().await.insert(id, Active{id,portal,link:Some(link),saved:None,grant:grant.clone(),last:Instant::now(),progress:Progress { position: resume, ..Progress::default() },last_published:None,_account_slot:Some(account_slot),request_key:key,selection,descriptor:response.clone(),browser,relay});
         Ok::<_,Error>(response)
     }).await.map_err(|_|Error::internal())??;
     Ok(([(header::CACHE_CONTROL,"no-store")],Json(result)))
@@ -308,8 +320,8 @@ async fn release(app:&App, mut active:Active) -> Result<()> {
 pub async fn checkpoint(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<i64>,Json(p):Json<Progress>) -> Result<Json<Value>> {
     let grant=api::auth(&app,&headers).await?;
     if !p.valid(){return Err(Error::invalid());}
-    let mut slot=app.sessions[&grant.client].lock().await;
-    let active=slot.as_mut().filter(|a|a.id==id && a.grant.profile==grant.profile && a.grant.session_key==grant.session_key && a.grant.adult_session==grant.adult_session).ok_or_else(Error::missing)?;
+    let mut slot=app.sessions[&grant.client].active.lock().await;
+    let active=slot.get_mut(&id).filter(|a|a.grant.profile==grant.profile && a.grant.session_key==grant.session_key && a.grant.adult_session==grant.adult_session).ok_or_else(Error::missing)?;
     if !selection_allowed(&app,&active.grant,&active.selection).await { return Err(Error::missing()); }
     if p.played<active.progress.played{return Err(Error::invalid());}
     active.progress=p;
@@ -321,29 +333,37 @@ pub async fn checkpoint(State(app):State<Shared>,headers:HeaderMap,Path(id):Path
 pub async fn stop(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<i64>) -> Result<Json<Value>> {
     let grant=api::auth(&app,&headers).await?;
     tokio::spawn(async move {
-        let mut slot=app.sessions[&grant.client].lock().await;
-        if !slot.as_ref().is_some_and(|a|a.id==id && a.grant.profile==grant.profile && a.grant.session_key==grant.session_key){return Err(Error::missing());}
-        release(&app,slot.take().unwrap()).await?;
+        let mut slot=app.sessions[&grant.client].active.lock().await;
+        if !slot.get(&id).is_some_and(|a|a.grant.profile==grant.profile && a.grant.session_key==grant.session_key){return Err(Error::missing());}
+        release(&app,slot.remove(&id).unwrap()).await?;
         Ok(Json(json!({"closed":true})))
     }).await.map_err(|_|Error::internal())?
 }
 
 pub async fn close_revoked(app:&App) {
+    prune(app, false).await;
+}
+
+async fn prune(app: &App, expire_idle: bool) {
     for slot in app.sessions.values() {
-        if let Ok(mut slot)=slot.try_lock() {
-            let revoked=match slot.as_ref() {
-                Some(active)=>!selection_allowed(app,&active.grant,&active.selection).await,
-                None=>false,
-            };
-            if revoked { let _=release(app,slot.take().unwrap()).await; }
+        if let Ok(mut slot)=slot.active.try_lock() {
+            let mut remove = Vec::new();
+            for active in slot.values() {
+                if (expire_idle && active.last.elapsed() >= LEASE)
+                    || !selection_allowed(app, &active.grant, &active.selection).await {
+                    remove.push(active.id);
+                }
+            }
+            for id in remove { let _ = release(app, slot.remove(&id).unwrap()).await; }
         }
     }
 }
 
 pub async fn close_all(app:&App) {
-    for slot in app.sessions.values() {
-        let mut slot=slot.lock().await;
-        if let Some(active)=slot.take(){let _=release(app,active).await;}
+    for sessions in app.sessions.values() {
+        let _start = sessions.start.lock().await;
+        let mut slot = sessions.active.lock().await;
+        for (_, active) in slot.drain() { let _ = release(app, active).await; }
     }
 }
 
@@ -354,27 +374,15 @@ pub async fn reap(app:Shared) {
         if *shutdown.borrow(){break;}
         tokio::select! {
             _=shutdown.changed()=>break,
-            _=ticks.tick()=>{
-                for slot in app.sessions.values(){
-                    if let Ok(mut slot)=slot.try_lock(){
-                        let expired=match slot.as_ref(){
-                            Some(a)=>a.last.elapsed()>=LEASE || !selection_allowed(&app,&a.grant,&a.selection).await,
-                            None=>false,
-                        };
-                        if expired{
-                            let _=release(&app,slot.take().unwrap()).await;
-                        }
-                    }
-                }
-            }
+            _=ticks.tick()=>prune(&app, true).await,
         }
     }
 }
 
 pub async fn describe(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<i64>) -> Result<impl IntoResponse> {
     let grant=api::auth(&app,&headers).await?;
-    let slot=app.sessions[&grant.client].lock().await;
-    let active=slot.as_ref().filter(|a|a.id==id && a.grant.profile==grant.profile && a.grant.session_key==grant.session_key && a.grant.adult_session==grant.adult_session).ok_or_else(Error::missing)?;
+    let slot=app.sessions[&grant.client].active.lock().await;
+    let active=slot.get(&id).filter(|a|a.grant.profile==grant.profile && a.grant.session_key==grant.session_key && a.grant.adult_session==grant.adult_session).ok_or_else(Error::missing)?;
     if !selection_allowed(&app,&active.grant,&active.selection).await { return Err(Error::missing()); }
     Ok(([(header::CACHE_CONTROL,"no-store")],Json(active.descriptor.clone())))
 }

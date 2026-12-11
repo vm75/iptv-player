@@ -827,8 +827,12 @@ impl Stalker {
 
     pub async fn resolve_channel(&mut self, id: &str, cmd: &str) -> Result<Playback> {
         let link = self.create_link(Kind::Live,cmd,"").await?;
-        if matches!(&self.config.device,Device::Mag520{..}) { let _ = self.request("itv","set_last_id",vec![("id",id.into())]).await; }
+        self.remember_channel(id).await;
         Ok(link)
+    }
+
+    pub async fn remember_channel(&mut self, id: &str) {
+        if matches!(&self.config.device,Device::Mag520{..}) { let _ = self.request("itv","set_last_id",vec![("id",id.into())]).await; }
     }
     pub async fn resolve_video(&mut self, movie: &str, season: Option<&str>, episode: Option<&str>, number: Option<&str>) -> Result<Playback> {
         self.resolve_video_with_command(movie, season, episode, number, None).await

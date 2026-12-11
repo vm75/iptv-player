@@ -39,6 +39,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/profiles/{id}", put(rename_profile))
         .route("/api/v1/categories", get(categories).put(category_visibility))
         .route("/api/v1/catalog", get(catalog))
+        .route("/api/v1/live/adjacent", get(adjacent_live_channel))
         .route("/api/v1/catalog/counts", get(catalog_counts))
         .route("/api/v1/catalog/refresh", post(refresh))
         .route("/api/v1/catalog/sync", post(sync))
@@ -71,10 +72,11 @@ pub fn router(app: Shared) -> Router {
 async fn log_slow_request(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let route = request.extensions().get::<MatchedPath>().map(|p| p.as_str().to_owned()).unwrap_or_default();
+    let browser_session = request.headers().contains_key(crate::login::BROWSER_GRANT_HEADER);
     let started = std::time::Instant::now();
     let id = diagnostics::id();
     diagnostics::log(format_args!("api start id={id} method={method} route={route}"));
-    let response = if diagnostics::enabled() {
+    let mut response = if diagnostics::enabled() {
         let future = next.run(request);
         tokio::pin!(future);
         loop {
@@ -86,6 +88,9 @@ async fn log_slow_request(request: Request, next: Next) -> Response {
             }
         }
     } else { next.run(request).await };
+    if browser_session || route == "/api/v1/login" {
+        response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("private, no-store"));
+    }
     let elapsed = started.elapsed().as_millis();
     diagnostics::log(format_args!("api end id={id} method={method} route={route} status={} elapsed_ms={elapsed}", response.status().as_u16()));
     if elapsed >= 500 {
@@ -106,9 +111,10 @@ impl IntoResponse for Error {
 impl Error {
     pub(crate) fn unauthorized() -> Self { Self(StatusCode::UNAUTHORIZED, "unauthorized", "Valid client token required".into(), false) }
     pub(crate) fn forbidden() -> Self { Self(StatusCode::FORBIDDEN, "forbidden", "Scope is not authorized".into(), false) }
+    pub(crate) fn invalid_token() -> Self { Self(StatusCode::FORBIDDEN, "invalid_client_token", "Invalid client token".into(), false) }
     pub(crate) fn invalid() -> Self { Self(StatusCode::BAD_REQUEST, "invalid_request", "Invalid request".into(), false) }
     pub(crate) fn internal() -> Self { Self(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Library operation failed".into(), true) }
-    pub(crate) fn playing() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "playback_active", "An existing playback session is using this account".into(), false) }
+    pub(crate) fn playing() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "playback_active", "This portal account is in use. Stop playback on the other device or tab, or wait for the active recording or download to finish. A disconnected player's session may take about two minutes to expire.".into(), false) }
     pub(crate) fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "portal_busy", "Portal operation in progress".into(), true) }
     pub(crate) fn portal() -> Self { Self(StatusCode::BAD_GATEWAY, "portal_error", "Portal operation failed".into(), true) }
     pub(crate) fn conflict() -> Self { Self(StatusCode::CONFLICT, "idempotency_conflict", "Idempotency key was already used for another selection".into(), false) }
@@ -133,10 +139,15 @@ fn map_portal_error(error: crate::portals::PortalConfigError) -> Error {
 pub(crate) async fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
     let all_values = headers.get_all(header::AUTHORIZATION);
     let mut values = all_values.iter();
-    let token = values.next().and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer ")).ok_or_else(Error::unauthorized)?;
-    if values.next().is_some() { return Err(Error::unauthorized()); }
+    let browser_id = crate::login::browser_grant(headers)?;
+    let token = match (values.next(), browser_id) {
+        (Some(value), None) if values.next().is_none() => value.to_str().ok()
+            .and_then(|value| value.strip_prefix("Bearer ")).ok_or_else(Error::unauthorized)?,
+        (None, Some(id)) => crate::login::browser_token(headers, id)?,
+        _ => return Err(Error::unauthorized()),
+    };
     let mut grant = app.authenticate(token).ok_or_else(Error::unauthorized)?;
+    if browser_id.is_some() && grant.session_key.is_none() { return Err(Error::unauthorized()); }
     let all = headers.get_all("x-profile-id");
     let mut selected = all.iter();
     if let Some(value) = selected.next() {
@@ -181,7 +192,7 @@ pub(crate) fn identifier(value: &str) -> bool {
 pub(crate) fn entry(app: &Shared, row: Entry, artwork_base: &str) -> Value {
     let raw = serde_json::from_str(&row.item.raw).unwrap_or(Value::Null);
     let artwork = resolve_entry_artwork(&raw, artwork_base);
-    let logo_available = row.item.kind == "live" && app.channel_logos.find(&row.item.title, &raw).is_some();
+    let logo_available = row.item.kind == "live" && app.channel_logos.has_logo(&row.item.title, &raw);
     let catchup = row.item.kind == "live" && media_hub_providers::stalker::archive_enabled(&raw);
     let year = media_hub_providers::stalker::field(&raw, &["year"]);
     let mut obj = json!({"id": row.item.id, "kind": row.item.kind, "parent": row.item.parent,
@@ -224,10 +235,12 @@ async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<J
         "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true})))
 }
 
-async fn portals(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+async fn portals(State(app): State<Shared>, headers: HeaderMap) -> Result<Response> {
     let grant = auth(&app, &headers).await?;
     let portal = app.portal(&grant);
-    Ok(Json(json!(portal.list_summaries(grant.session_key.is_none()))))
+    let mut response = Json(json!(portal.list_summaries(grant.session_key.is_none()))).into_response();
+    crate::login::renew_browser_cookie(&headers, &mut response)?;
+    Ok(response)
 }
 
 async fn create_portal(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<crate::portals::PortalInput>) -> Result<Json<Value>> {
@@ -254,9 +267,12 @@ async fn update_portal(State(app): State<Shared>, headers: HeaderMap, Path(id): 
     crate::login::verify_recovery_grant(&grant)?;
     let portal = app.portal(&grant);
     let others = app.other_portal_identities(&grant.account, Some(&id));
-    let entry = portal.update_entry(&id, input, &others).map_err(map_portal_error)?;
-    app.events.publish(grant.account, None, "portals");
-    Ok(Json(entry))
+    let events = app.events.clone();
+    tokio::spawn(async move {
+        let entry = portal.update_entry(&id, input, &others, grant.profile).await.map_err(map_portal_error)?;
+        events.publish(grant.account, None, "portals");
+        Ok(Json(entry))
+    }).await.map_err(|_| Error::internal())?
 }
 
 async fn delete_portal(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>> {
@@ -276,7 +292,7 @@ fn profile_json(grant: &Grant, profile: media_hub_library::Named) -> Value {
 async fn profiles(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
     let (account, client, base) = (app.portal(&grant).key.clone(), grant.client.clone(), grant.base_profile);
-    let rows = app.store.run(move |db| db.connection_profiles(&account, &client, base))
+    let rows = app.reads.run(move |db| db.connection_profiles(&account, &client, base))
         .await.map_err(|_| Error::internal())?;
     Ok(Json(json!(rows.into_iter().map(|p| profile_json(&grant, p)).collect::<Vec<_>>())))
 }
@@ -319,10 +335,12 @@ async fn connect(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<S
     crate::login::check_origin(&headers)?;
     let grant = scoped(&app, &headers, &id).await?;
     let portal = app.portal(&grant);
+    let events = app.events.clone();
     // Own the operation independently of the HTTP response; a disconnect
     // cannot leave an unconsumed Connect event for the next request.
     tokio::spawn(async move {
         portal.connect_entry(&id, grant.profile).await.map_err(map_portal_error)?;
+        events.publish(grant.account, None, "portals");
         // Connection and background catalog sync are separate operations.
         // Explicit refresh clients must not race an unsolicited sync.
         Ok(Json(json!({"connected": true})))
@@ -334,6 +352,7 @@ async fn disconnect(State(app): State<Shared>, headers: HeaderMap, Path(id): Pat
     let grant = scoped(&app, &headers, &id).await?;
     let portal = app.portal(&grant);
     let connected = portal.disconnect_entry(&id).await.map_err(map_portal_error)?;
+    app.events.publish(grant.account, None, "portals");
     Ok(Json(json!({"connected": connected})))
 }
 
@@ -439,6 +458,51 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Refresh { kind: String, category: Option<String> }
+
+#[derive(Deserialize)]
+struct AdjacentLiveChannel {
+    id: String,
+    category: Option<String>,
+    sort: Option<String>,
+    pin_favorites: Option<bool>,
+    filter: Option<String>,
+    #[serde(default)]
+    previous: bool,
+}
+
+async fn adjacent_live_channel(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<AdjacentLiveChannel>) -> Result<Json<Value>> {
+    let grant = auth(&app, &headers).await?;
+    if !identifier(&query.id) || query.category.as_ref().is_some_and(|category| !identifier(category))
+        || query.filter.as_ref().is_some_and(|filter| filter.len() > 512) {
+        return Err(Error::invalid());
+    }
+    let sort = browse_sort(query.sort.as_deref(), Some("live"))?;
+    let artwork_base = app.portal(&grant).artwork_base();
+    let locked = grant.adult_session.is_none();
+    let adjacent = app.reads.run(move |db| {
+        let mut rows = db.with_parental_lock(locked, |db| {
+            if query.category.as_deref() == Some("favorites") {
+                db.server_favorite_entries_sorted(grant.profile, Some("live"), false, u32::MAX, 0, sort)
+            } else {
+                db.server_catalog(grant.profile, "live", query.category.as_deref(), "", u32::MAX, 0, sort, query.pin_favorites.unwrap_or(true))
+            }
+        })?;
+        if let Some(filter) = query.filter {
+            let filter = filter.to_lowercase();
+            rows.retain(|row| row.item.title.to_lowercase().contains(&filter));
+        }
+        let index = match rows.iter().position(|row| row.item.id == query.id) {
+            Some(_) if rows.len() == 1 => None,
+            Some(index) if query.previous => Some(index.checked_sub(1).unwrap_or(rows.len() - 1)),
+            Some(index) => Some((index + 1) % rows.len()),
+            None if rows.is_empty() => None,
+            None if query.previous => Some(rows.len() - 1),
+            None => Some(0),
+        };
+        Ok::<_, rusqlite::Error>(index.map(|index| rows.swap_remove(index)))
+    }).await.map_err(|_| Error::internal())?;
+    Ok(Json(adjacent.map_or(Value::Null, |row| entry(&app, row, &artwork_base))))
+}
 
 async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Refresh>) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
@@ -685,9 +749,15 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
         _ => return Err(Error::invalid()),
     };
     let portal = app.portal(&grant);
+    let artwork_base = portal.artwork_base();
     diagnostics::log(format_args!("history read view={}", query.view.as_deref().filter(|v| matches!(*v,"recent"|"live"|"resume"|"next")).unwrap_or("recent")));
     let locked=grant.adult_session.is_none();
     let rows = app.history_reads.clone().run(move |db| db.with_parental_lock(locked,|db|{
+        let progresses = if matches!(view, PersonalView::LiveHistory) {
+            Default::default()
+        } else {
+            db.resume_progresses(grant.profile, None)?
+        };
         let mut rows = Vec::new();
         for mut row in db.personal_items(grant.profile, view, 50)? {
             let mut known_catalog_id = None;
@@ -703,8 +773,7 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
                 (None, Some(e)) => db.series_catalog_id(grant.profile, &e.0)?,
                 (None, None) => None,
             };
-            let progress = db.resume_progress(grant.profile, &row.entry.item.kind, &row.entry.item.id)?;
-            let artwork_base = portal.artwork_base();
+            let progress = progresses.get(&(row.entry.item.kind.clone(), row.entry.item.id.clone())).copied();
             rows.push(json!({"item": entry_with_extras(&app, row.entry, &artwork_base, progress, None), "episode": row.episode,
                 "catalog_id": catalog_id, "last_played": row.last_played}));
         }
@@ -724,7 +793,8 @@ async fn events(State(app): State<Shared>, headers: HeaderMap, ws: WebSocketUpgr
 
 #[derive(Deserialize)]
 struct BrowserEventGrant {
-    token: String,
+    token: Option<String>,
+    browser_grant: Option<String>,
     profile_id: Option<i64>,
 }
 
@@ -737,20 +807,30 @@ async fn browser_events(State(app): State<Shared>, headers: HeaderMap, ws: WebSo
         || (local && origin.eq_ignore_ascii_case(&format!("http://{host}")));
     if !allowed { return Err(Error::forbidden()); }
     Ok(ws.max_message_size(4096).max_frame_size(4096)
-        .on_upgrade(move |socket| browser_socket(app, socket)))
+        .on_upgrade(move |socket| browser_socket(app, socket, headers)))
 }
 
-async fn browser_socket(app: Shared, mut socket: WebSocket) {
+async fn browser_socket(app: Shared, mut socket: WebSocket, handshake: HeaderMap) {
     use axum::extract::ws::CloseFrame;
     use std::time::Duration;
 
-    // Browsers cannot set Authorization on the upgrade. Accept it only in
-    // the first frame and never put the token into an Events URL.
+    // Select the browser cookie or the legacy bearer in the first frame.
     let grant = async {
         let Message::Text(text) = socket.recv().await?.ok()? else { return None; };
         let request: BrowserEventGrant = serde_json::from_str(&text).ok()?;
         let mut headers = HeaderMap::new();
-        headers.insert(header::AUTHORIZATION, format!("Bearer {}", request.token).parse().ok()?);
+        match (request.token, request.browser_grant) {
+            (Some(token), None) => {
+                headers.insert(header::AUTHORIZATION, format!("Bearer {token}").parse().ok()?);
+            }
+            (None, Some(id)) => {
+                headers.insert(crate::login::BROWSER_GRANT_HEADER, id.parse().ok()?);
+                for name in [header::HOST, header::ORIGIN, header::COOKIE] {
+                    for value in handshake.get_all(&name) { headers.append(name.clone(), value.clone()); }
+                }
+            }
+            _ => return None,
+        }
         if let Some(id) = request.profile_id { headers.insert("x-profile-id", id.into()); }
         auth(&app, &headers).await.ok()
     };
@@ -771,7 +851,7 @@ async fn event_socket(mut socket: WebSocket, app: Shared, grant: Grant, mut inco
     let mut session_check = tokio::time::interval(std::time::Duration::from_secs(10));
     loop {
         if !app.session_current(&grant) {
-            let _ = socket.send(Message::Close(Some(axum::extract::ws::CloseFrame { code: 1008, reason: "Session expired".into() }))).await;
+            let _ = socket.send(Message::Close(Some(axum::extract::ws::CloseFrame { code: 1008, reason: "Session revoked".into() }))).await;
             break;
         }
         tokio::select! {

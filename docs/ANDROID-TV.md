@@ -61,13 +61,19 @@ Live TV details keep channel selection as an inset preview. Provide Play, Record
 
 Catch-up opens with focus on the channel you launched it from. Press Left from the channel list to reach Live TV in the sidebar, or Right to enter the recordings. Press Left from a recording to return to the channel row you came from. Up moves to the previous recording. From the top recording, Up moves to the dates, where Left and Right move between date controls. Up from dates or the top channel row moves to Back. Down from Back returns to the control you came from. See [catch-up playback and downloads](A5.2-VERIFICATION.md#catch-up-downloads-and-recordings).
 
-Live TV shows the provider channel number and logo in each row. List view hides the logo for a more compact list. The preview displays the current program and upcoming guide when the portal supplies them. Live TV starts a preview and tunes to the focused channel after a short pause. Selecting a channel in the list selects it for the inset preview; use the Play channel icon to expand playback. Press Back to return to the inset while the same stream continues. The inset has no transport controls.
+Live TV shows the provider channel number and logo in each row. List view hides the logo for a more compact list. The preview displays the current program and upcoming guide when the portal supplies them. Live TV starts a preview and tunes to the focused channel after a short pause. Clicking a channel in the list selects it for the inset preview; pressing Enter / Center D-pad on a channel or activating the Play channel icon expands playback. Press Back to return to the inset while the same stream continues. The inset has no transport controls.
+
+If the media server rejects a stream request, the preview displays the HTTP status when Media3 reports it and releases the failed playback session. **Retry** requests a fresh stream.
+
+Both clients defer the preview's guide request until playback starts or reaches a paused, ended, or failed state.
+
+Use **Previous channel** and **Next channel** or press Up and Down in fullscreen Live TV to cycle through the current category or Favorites in the saved Live TV sort order. See [simultaneous stream settings](A4-VERIFICATION.md#browser-playback-and-input) for accounts with provider limits.
 
 Opening a channel, movie or episode from Home starts playback. Press Back from the player to return to the Home card you opened.
 
-Use Left and Right to move through the player controls. For seekable movies and episodes, press Up to reach the seek bar, Left or Right to seek, and Down to return to the control you came from.
+Use Left and Right to move through the player controls. For seekable movies and episodes, press Up to reach the seek bar, Left or Right to seek, and Down to return to the control you came from. The player's on-screen Back button does not take directional focus; use the Back button/key to leave the player. For shows, pressing Up from the seek bar (or controls when unseekable) and Down from the playback controls jumps to the previous or next episode of the same show; movies do not cycle.
 
-If the portal provides HTTP streams or artwork, enable **Allow unencrypted provider media and artwork** for the connection in **Settings → Portal Management**. The API connection still uses HTTPS.
+If a portal uses an `http://` URL and provides HTTP streams or artwork, enable **Allow unencrypted provider media and artwork** inside that portal's settings (**Settings → Portal Management → Edit portal**). The API connection still uses HTTPS.
 
 For performance measurements, run the Rust server in release mode. Slow API requests (500 ms or longer) are logged by default. To diagnose stalls, stop the running server and use:
 

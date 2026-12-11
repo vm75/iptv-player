@@ -153,7 +153,7 @@ test('browser Back and Forward restore routes and catalog state without adding e
   await expect(page.getByRole('heading',{name:'Home',exact:true})).toBeVisible();
 });
 
-test('live preview expands and returns to the focused row with the same lease', async ({ page, request }) => {
+test('live preview expands and returns to the focused row with the same lease', async ({ page, browser, request }) => {
   let segment: string | undefined;
   page.on('response', response => { if (response.url().includes('?part=') && response.headers()['content-type'] === 'video/mp2t') segment = response.url(); });
   await signIn(page, 'b'.repeat(64));
@@ -167,11 +167,19 @@ test('live preview expands and returns to the focused row with the same lease', 
   const video = page.locator('video');
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0);
   if (process.env.MEDIA_HUB_BROWSER_TEST_FORMAT !== 'webm') expect(segment).toBeTruthy();
-  const conflict = await request.post('/api/v1/browser/playback', {
-    headers: { Authorization: 'Bearer ' + token }, data: { kind: 'movie', id: '7' },
-  });
-  expect(conflict.status()).toBe(429);
-  expect((await conflict.json()).error.code).toBe('playback_active');
+  const other = await browser.newPage({ baseURL: new URL(page.url()).origin });
+  try {
+    await signIn(other, 'b'.repeat(64));
+    const concurrent = other.waitForResponse(response => response.url().endsWith('/api/v1/browser/playback'));
+    await other.getByRole('link', { name: 'Live TV', exact: true }).click();
+    expect((await concurrent).ok()).toBe(true);
+    await expect.poll(() => other.locator('video').evaluate(element => element.currentTime)).toBeGreaterThan(0);
+    const otherReleased = other.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(response.url()));
+    await other.getByRole('link', { name: 'Home', exact: true }).click();
+    expect((await otherReleased).ok()).toBe(true);
+  } finally {
+    await other.context().close();
+  }
   const stream = await video.evaluate(element => element.currentSrc);
   const previewControls = page.locator('.live-title');
   await expect(previewControls.getByRole('button', { name: 'Play channel', exact: true })).toBeVisible();
@@ -204,6 +212,27 @@ test('live preview expands and returns to the focused row with the same lease', 
   await page.getByRole('link', { name: 'Home' }).click();
   expect((await released).ok()).toBe(true);
   if (segment) expect((await request.get(segment)).status()).toBe(404);
+});
+
+test('keeps a failed live preview visible until Retry starts a new lease', async ({ page }) => {
+  await signIn(page);
+  await page.getByRole('link', { name: 'Live TV', exact: true }).click();
+  const video = page.locator('.live-preview video');
+  await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0);
+  const closed = page.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(response.url()));
+  await video.evaluate(element => {
+    element.dispatchEvent(new Event('error'));
+    element.dispatchEvent(new Event('pause'));
+  });
+  expect((await closed).ok()).toBe(true);
+  await expect(page.locator('.live-preview .tv-status')).toHaveText(/could not play this stream/);
+  const reopened = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/v1/browser/playback'));
+  await page.locator('.live-preview').getByRole('button', { name: 'Retry', exact: true }).click();
+  expect((await reopened).ok()).toBe(true);
+  await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0);
+  const closedAfterRetry = page.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(response.url()));
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  expect((await closedAfterRetry).ok()).toBe(true);
 });
 
 test('keeps the catalog navigable on a narrow viewport', async ({ page }) => {
@@ -301,7 +330,8 @@ test('Watch Next YouTube context menu fits desktop and narrow browser screens', 
   await expect(card).toHaveCount(0);
 });
 
-test('sets password from token-connected settings and signs in with the new password', async ({ page, request }) => {
+test('sets a password and restores password sign-in across browser sessions', async ({ browser, page, request }) => {
+  test.setTimeout(45_000);
   const originalToken = 'b'.repeat(64);
   const password = 'browser-fixture-password';
   await signIn(page, originalToken);
@@ -309,7 +339,7 @@ test('sets password from token-connected settings and signs in with the new pass
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: /^(Set|Reset) password$/ }).click();
   const dialog = page.getByRole('dialog', { name: /^(Set|Reset) password$/ });
-  await expect(dialog.getByLabel('Client token', { exact: true })).toHaveCount(0);
+  await dialog.getByLabel('Client token', { exact: true }).fill(originalToken);
   await dialog.getByLabel('New password', { exact: true }).fill(password);
   await dialog.getByLabel('Confirm password', { exact: true }).fill(password);
   await dialog.getByRole('button', { name: 'Save password', exact: true }).click();
@@ -317,31 +347,59 @@ test('sets password from token-connected settings and signs in with the new pass
   await page.locator('.profile-control > button').click();
   await page.getByRole('button', { name: 'Choose connection', exact: true }).click();
   await page.getByLabel('Use legacy client token').uncheck();
+  await expect(page.getByLabel('Client ID', { exact: true })).toHaveCount(0);
   await page.getByLabel('Connection label').fill('Password grant');
-  await page.getByLabel('Client ID', { exact: true }).fill('reader');
   await page.getByLabel('Password', { exact: true }).fill('incorrect-password');
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
-  await expect(page.getByRole('alert')).toHaveText('Login failed. Check client ID and password.');
+  await expect(page.getByRole('alert')).toHaveText('Login failed. Check your password.');
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await expect(page.getByText('Server connected')).toBeVisible();
-  const session = await page.evaluate(() => {
-    const grants = JSON.parse(sessionStorage.getItem('media-hub-browser-grants') || '[]');
-    return grants.find((grant: { label: string }) => grant.label === 'Password grant')?.token as string;
-  });
+  const cookie = (await page.context().cookies()).find(cookie => cookie.name.startsWith('media_hub_session_'))!;
+  const session = cookie.value;
+  expect(cookie.httpOnly).toBe(true);
+  expect(cookie.sameSite).toBe('Strict');
+  expect(cookie.expires).toBeGreaterThan(Date.now() / 1000);
   expect(session).toMatch(/^[0-9a-f]{64}$/);
   expect(session).not.toBe(originalToken);
-  expect(await page.evaluate(secret => JSON.stringify(sessionStorage).includes(secret), password)).toBe(false);
+  expect(await page.evaluate(secrets => {
+    const storage = JSON.stringify([sessionStorage, localStorage, document.cookie]);
+    return secrets.some(secret => storage.includes(secret));
+  }, [password, session])).toBe(false);
   await page.reload();
   await expect(page.getByText('Server connected')).toBeVisible();
+  const reopened = await browser.newContext({ storageState: await page.context().storageState() });
+  try {
+    const restored = await reopened.newPage();
+    await restored.goto(new URL('/', page.url()).href);
+    await expect(restored.getByText('Server connected')).toBeVisible();
+    await expect(restored.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+  } finally {
+    await reopened.close();
+  }
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await expect(page.getByRole('button', { name: '+ Add Portal', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Reset password', exact: true })).toHaveCount(0);
-  expect((await request.put('/api/v1/password', { headers: { Authorization: 'Bearer ' + session }, data: { password: 'unauthorized-reset' } })).status()).toBe(403);
+  await expect(page.getByRole('button', { name: 'Reset password', exact: true })).toBeVisible();
+  expect((await request.put('/api/v1/password', { headers: { Authorization: 'Bearer ' + session }, data: { password: 'unauthorized-reset', token: session } })).status()).toBe(403);
   expect((await request.post('/api/v1/portals', { headers: { Authorization: 'Bearer ' + session }, data: { label: 'Bad', url: 'https://bad.example', mac: '02:00:00:00:00:33' } })).status()).toBe(403);
-  expect((await request.put('/api/v1/password', { headers: { Authorization: 'Bearer ' + originalToken }, data: { password: 'replacement-fixture-password' } })).status()).toBe(200);
+  expect((await request.put('/api/v1/password', { headers: { Authorization: 'Bearer ' + session }, data: { password: 'replacement-fixture-password', token: originalToken } })).status()).toBe(200);
+  await expect(page.locator('.connection-page').getByRole('alert')).toHaveText('Your saved connection was signed out. Sign in again.', { timeout: 15_000 });
   expect((await request.get('/api/v1/portals', { headers: { Authorization: 'Bearer ' + session } })).status()).toBe(401);
   expect((await request.get('/api/v1/portals', { headers: { Authorization: 'Bearer ' + originalToken } })).status()).toBe(200);
+  await expect(page.getByLabel('Connection label')).toHaveValue('Password grant');
+  await page.getByLabel('Connection label').fill('Replacement grant');
+  await page.getByLabel('Password', { exact: true }).fill('replacement-fixture-password');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(page.getByText('Server connected')).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('Server connected')).toBeVisible();
+  const replacement = (await page.context().cookies()).find(candidate => candidate.name.startsWith('media_hub_session_') && candidate.name !== cookie.name)!;
+  await page.locator('.profile-control > button').click();
+  await page.getByRole('button', { name: 'Choose connection', exact: true }).click();
+  await page.getByRole('button', { name: 'Remove', exact: true }).last().click();
+  await expect(page.getByRole('button', { name: /Replacement grant/ })).toHaveCount(0);
+  expect((await page.context().cookies()).some(candidate => candidate.name === replacement.name)).toBe(false);
+  expect((await request.get('/api/v1/portals', { headers: { Authorization: 'Bearer ' + replacement.value } })).status()).toBe(401);
 });
 
 test('adds, edits and deletes server-backed portals without exposing secrets to the browser', async ({ page }) => {
@@ -350,6 +408,7 @@ test('adds, edits and deletes server-backed portals without exposing secrets to 
   await expect(page.locator('.portal-list .panel.portal')).toHaveCount(1);
   await page.getByRole('button', { name: '+ Add Portal', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add portal', exact: true });
+  await expect(dialog.getByRole('checkbox', { name: 'Allow multiple simultaneous streams' })).toBeChecked();
   await dialog.getByLabel('Name', { exact: true }).fill('Second portal');
   await dialog.getByLabel('Portal URL', { exact: true }).fill('https://second.example/stalker_portal');
   await dialog.getByLabel('MAC address', { exact: true }).fill('02:00:00:00:00:44');
@@ -360,6 +419,7 @@ test('adds, edits and deletes server-backed portals without exposing secrets to 
   await card.getByRole('button', { name: 'Edit Second portal', exact: true }).click();
   const editDialog = page.getByRole('dialog', { name: 'Edit portal', exact: true });
   await editDialog.getByLabel('Name', { exact: true }).fill('Second portal edited');
+  await editDialog.getByRole('checkbox', { name: 'Allow multiple simultaneous streams' }).uncheck();
   await editDialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(editDialog).toHaveCount(0);
   await page.reload();
@@ -368,6 +428,7 @@ test('adds, edits and deletes server-backed portals without exposing secrets to 
   await expect(editedCard).toBeVisible();
   await editedCard.getByRole('button', { name: 'Edit Second portal edited', exact: true }).click();
   const settingsDialog = page.getByRole('dialog', { name: 'Edit portal', exact: true });
+  await expect(settingsDialog.getByRole('checkbox', { name: 'Allow multiple simultaneous streams' })).not.toBeChecked();
   await settingsDialog.getByRole('button', { name: 'Delete portal', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Delete portal?', exact: true })).toBeVisible();
   const deletionResponse = page.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/portals\//.test(response.url()));
@@ -403,4 +464,88 @@ test('arrow browsing coalesces sidebar history and leaves explicit actions untou
   await page.goForward();
   await expect(movies).toHaveAttribute('aria-current', 'page');
   await expect(page.locator('video')).toHaveCount(0);
+});
+
+test('browser player supports Up/Down cycling for live TV and shows without focusing Back', async ({ page }) => {
+  await signIn(page, 'b'.repeat(64));
+  await expect(page.getByText('Server connected')).toBeVisible();
+
+  // Live TV: add a second channel in the browser API response and test Up/Down cycling (even after clicking the video).
+  await page.route('**/api/v1/catalog?*', async route => {
+    const url = new URL(route.request().url());
+    const response = await route.fetch();
+    const data = await response.json();
+    if (url.searchParams.get('kind') === 'live' && Array.isArray(data.items) && data.items.length === 1) {
+      data.items.push({ ...data.items[0], id: '2', title: 'Sports', channel_number: 13 });
+    }
+    await route.fulfill({ response, json: data });
+  });
+  await page.route('**/api/v1/browser/playback', async route => {
+    const body = route.request().postDataJSON();
+    if (body?.id === '2' || body?.episode === '202') {
+      await route.fulfill({ json: { id: 99, url: '/api/v1/browser/stream/reader/missing', resume: 0, lease_seconds: 120, hls: false } });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.getByRole('link', { name: 'Live TV', exact: true }).click();
+  const channelRow = page.locator('.channel-list').getByRole('button', { name: 'News', exact: true });
+  await channelRow.focus();
+  await page.keyboard.press('Enter');
+  const overlay = page.locator('.player-overlay');
+  await expect(overlay.getByRole('heading')).toContainText('News');
+  await expect(overlay.getByRole('button', { name: 'Back', exact: true })).toHaveAttribute('tabindex', '-1');
+  await expect(overlay.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
+
+  await page.keyboard.press('ArrowDown');
+  await expect(overlay.getByRole('heading')).toContainText('Sports');
+  // Clicking the video surface blurs focus to document.body; Up/Down should still cycle immediately.
+  await overlay.locator('.video-surface').click({ force: true });
+  await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await page.keyboard.press('ArrowUp');
+  await expect(overlay.getByRole('heading')).toContainText('News');
+  await page.keyboard.press('Escape');
+  await expect(overlay).toHaveCount(0);
+  await expect(channelRow).toBeFocused();
+
+  // Movie: Up/Down moves between seek and controls, never focuses Back, and does not cycle.
+  await page.getByRole('link', { name: 'Movies', exact: true }).click();
+  await page.getByRole('button', { name: 'Movie', exact: true }).click();
+  await page.getByRole('button', { name: 'Play movie', exact: true }).click();
+  await expect(page.locator('video')).toBeVisible();
+  const seek = page.getByRole('slider', { name: 'Playback position' });
+  await expect(seek).toBeEnabled();
+  await page.keyboard.press('ArrowUp');
+  await expect(seek).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(seek).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Back', exact: true })).not.toBeFocused();
+  await page.locator('.video-surface').click({ force: true });
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: 'Movie', exact: true }).first()).toBeVisible();
+
+  // TV Show: Up from seek / Down from controls (and from video body focus) jumps between episodes.
+  await page.route('**/api/v1/series?*', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    if (Array.isArray(data.episodes) && data.episodes.length === 1) {
+      data.episodes.push({ ...data.episodes[0], id: '202', watch_id: '202', title: 'Episode 8' });
+    }
+    await route.fulfill({ response, json: data });
+  });
+  await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
+  await page.getByRole('button', { name: 'Series', exact: true }).click();
+  await page.getByRole('button', { name: /^Episode 7/ }).click();
+  const heading = page.locator('.overlay-header h1');
+  await expect(heading).toContainText('S1 E1 · Episode 7');
+  await page.keyboard.press('ArrowDown');
+  await expect(heading).toContainText('S1 E2 · Episode 8');
+  await page.locator('.video-surface').click({ force: true });
+  await page.keyboard.press('ArrowUp');
+  await expect(heading).toContainText('S1 E1 · Episode 7');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: 'Series', exact: true }).first()).toBeVisible();
 });

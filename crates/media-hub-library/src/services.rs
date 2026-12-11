@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 16 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 17 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -189,6 +189,16 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             PRAGMA user_version=16;")?;
         tx.commit()?;
     }
+    if version < 17 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE client_sessions(
+            digest BLOB PRIMARY KEY NOT NULL CHECK(length(digest)=32),
+            client TEXT NOT NULL REFERENCES client_passwords(client) ON DELETE CASCADE
+        );
+        CREATE INDEX client_sessions_client ON client_sessions(client);
+        PRAGMA user_version=17;")?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -200,10 +210,42 @@ impl Library {
     }
 
     pub fn set_client_password(&self, client: &str, binding: &[u8;32], hash: &str) -> Result<()> {
-        self.db.execute("INSERT INTO client_passwords(client,binding,hash) VALUES(?1,?2,?3)
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute("INSERT INTO client_passwords(client,binding,hash) VALUES(?1,?2,?3)
             ON CONFLICT(client) DO UPDATE SET binding=excluded.binding,hash=excluded.hash",
             params![client,&binding[..],hash])?;
+        tx.execute("DELETE FROM client_sessions WHERE client=?1", [client])?;
+        tx.commit()
+    }
+
+    pub fn restore_client_sessions(&self, bindings: &std::collections::HashMap<&str, [u8; 32]>) -> Result<Vec<([u8; 32], String)>> {
+        let tx = self.db.unchecked_transaction()?;
+        let stored = {
+            let mut statement = tx.prepare("SELECT s.digest, s.client, p.binding
+                FROM client_sessions s LEFT JOIN client_passwords p ON p.client=s.client")?;
+            let rows = statement.query_map([], |row| Ok((row.get::<_, [u8; 32]>(0)?,
+                row.get::<_, String>(1)?, row.get::<_, Option<[u8; 32]>>(2)?)))?;
+            rows.collect::<Result<Vec<_>>>()?
+        };
+        let mut sessions = Vec::new();
+        for (digest, client, binding) in stored {
+            if binding.as_ref().is_some_and(|binding| bindings.get(client.as_str()) == Some(binding)) {
+                sessions.push((digest, client));
+            } else {
+                tx.execute("DELETE FROM client_sessions WHERE digest=?1", [&digest[..]])?;
+            }
+        }
+        tx.commit()?;
+        Ok(sessions)
+    }
+
+    pub fn save_client_session(&self, digest: &[u8; 32], client: &str) -> Result<()> {
+        self.db.execute("INSERT INTO client_sessions(digest,client) VALUES(?1,?2)", params![&digest[..], client])?;
         Ok(())
+    }
+
+    pub fn remove_client_session(&self, digest: &[u8; 32]) -> Result<bool> {
+        self.db.execute("DELETE FROM client_sessions WHERE digest=?1", [&digest[..]]).map(|count| count != 0)
     }
 }
 
@@ -394,7 +436,8 @@ mod migration_tests {
             parent: None, raw: "{}".into(), added: None,
         }], true).unwrap();
         lib.enqueue_transfer(&old, &crate::TransferTarget::Live("42".into()), "Channel").unwrap();
-        lib.db.execute_batch("DROP INDEX episode_identity_by_watch;
+        lib.db.execute_batch("DROP TABLE client_sessions;
+            DROP INDEX episode_identity_by_watch;
             DROP INDEX media_browse_updated;
             ALTER TABLE media DROP COLUMN updated_at;
             DROP TABLE portal_favorites;
@@ -424,7 +467,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db, server_favorites:false, adult_locked:false };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),16);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),17);
     }
     #[test]
     fn v2_episode_cache_and_legacy_watch_upgrade_without_losing_state() {

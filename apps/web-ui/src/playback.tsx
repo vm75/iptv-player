@@ -287,7 +287,7 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
 
   const navigatePlayback = usePlaybackFocus();
   return <div ref={frame} onKeyDown={navigatePlayback} className={`player ${mode} ${showQueue ? 'with-queue' : ''} ${full ? 'tv-fullscreen' : ''}`}>
-    <header><div><h1><IconButton label="Back" onClick={leave}><ChevronLeft /></IconButton>{item.title}{episode && <span>{episode}</span>}</h1>
+    <header><div><h1><IconButton label="Back" tabIndex={-1} onClick={leave}><ChevronLeft /></IconButton>{item.title}{episode && <span>{episode}</span>}</h1>
       {catchup && <small className="accent"><MaterialIcon name="history" className="inline-icon" />CATCH-UP · {Number(route[3] ?? 5) === 5 ? 'Mon Dec 7' : dates[Number(route[3])]} · {times[index]}</small>}
       {youtube && <small>YouTube · {item.category}</small>}</div>
       {catchup ? <Button onClick={() => go(`live/${item.id}`)}>Go live</Button> : youtube ? (showQueue && <small className="good"><MaterialIcon name="circle" className="status-dot" />Phone connected · Living Room TV</small>) : <div className="tools">

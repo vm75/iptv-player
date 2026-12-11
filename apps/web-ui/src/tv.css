@@ -21,9 +21,8 @@
 .tv .button.favorite:not(.is-favorite) { color: var(--muted); }
 .tv .button.is-favorite { color: var(--accent); }
 .tv .rail { scroll-padding-inline: 8px; }
-.tv-status { position: absolute; top: 50%; left: 50%; z-index: 2; transform: translate(-50%, -50%); padding: 10px 16px; border-radius: var(--radius); background: #101219e8; text-align: center; white-space: normal; width: max-content; max-width: 90%; }
+.tv-status { position: absolute; top: 50%; left: 50%; z-index: 2; transform: translate(-50%, -50%); padding: 10px 16px; border-radius: var(--radius); background: #101219e8; text-align: center; white-space: normal; overflow-wrap: anywhere; width: max-content; max-width: 90%; }
 .tv-status button { margin-left: 12px; }
-.live-video > .tv-status { position: absolute; inset: 50% auto auto 50%; display: block; }
 .tv-player-options { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .tv-player-options label { display: grid; gap: 2px; color: var(--muted); font-size: 12px; }
 .tv-player-options select { font-size: 15px; }

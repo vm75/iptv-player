@@ -92,28 +92,75 @@ function ThumbnailImage({ src, onError }: { src?: string; onError?: () => void }
     onError={event => { event.currentTarget.hidden = true; onError?.(); }} /> : null;
 }
 
+const thumbnailCallbacks = new WeakMap<Element, () => void>();
+let thumbnailObserver: IntersectionObserver | undefined;
+function observeThumbnail(element: Element, onVisible: () => void) {
+  thumbnailObserver ??= new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      thumbnailObserver?.unobserve(entry.target);
+      const run = thumbnailCallbacks.get(entry.target);
+      thumbnailCallbacks.delete(entry.target);
+      run?.();
+    }
+  }, { rootMargin: '150px' });
+  thumbnailCallbacks.set(element, onVisible);
+  thumbnailObserver.observe(element);
+  return () => {
+    thumbnailObserver?.unobserve(element);
+    thumbnailCallbacks.delete(element);
+  };
+}
+
+type ArtworkLoaderFn = (path: string, signal: AbortSignal) => Promise<Blob>;
+const artworkObjectUrls = new WeakMap<ArtworkLoaderFn, Map<string, string>>();
+function cachedArtworkUrl(load: ArtworkLoaderFn, src: string) {
+  return artworkObjectUrls.get(load)?.get(src);
+}
+function storeArtworkUrl(load: ArtworkLoaderFn, src: string, url: string) {
+  let cache = artworkObjectUrls.get(load);
+  if (!cache) {
+    cache = new Map();
+    artworkObjectUrls.set(load, cache);
+  }
+  cache.delete(src);
+  cache.set(src, url);
+  if (cache.size > 200) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) {
+      const stale = cache.get(oldest);
+      cache.delete(oldest);
+      if (stale) URL.revokeObjectURL(stale);
+    }
+  }
+}
+
 function ServerThumbnail({ src, load, onError }: {
-  src: string; load: (path: string, signal: AbortSignal) => Promise<Blob>; onError?: () => void;
+  src: string; load: ArtworkLoaderFn; onError?: () => void;
 }) {
   const marker = useRef<HTMLSpanElement>(null);
-  const [url, setUrl] = useState<string>();
+  const [url, setUrl] = useState<string | undefined>(() => cachedArtworkUrl(load, src));
   useEffect(() => {
+    const cached = cachedArtworkUrl(load, src);
+    if (cached) {
+      setUrl(cached);
+      return;
+    }
+    const element = marker.current;
+    if (!element) return;
     const request = new AbortController();
-    let objectUrl: string | undefined;
-    const observer = new IntersectionObserver(entries => {
-      if (!entries.some(entry => entry.isIntersecting)) return;
-      observer.disconnect();
+    const unobserve = observeThumbnail(element, () => {
       void load(src, request.signal).then(blob => {
         if (request.signal.aborted) return;
-        objectUrl = URL.createObjectURL(blob);
+        const existing = cachedArtworkUrl(load, src);
+        const objectUrl = existing ?? URL.createObjectURL(blob);
+        if (!existing) storeArtworkUrl(load, src, objectUrl);
         setUrl(objectUrl);
       }).catch(() => { if (!request.signal.aborted) onError?.(); });
-    }, { rootMargin: '150px' });
-    if (marker.current) observer.observe(marker.current);
+    });
     return () => {
-      observer.disconnect();
+      unobserve();
       request.abort();
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [src, load, onError]);
   return url ? <ThumbnailImage src={url} onError={onError} /> : <span ref={marker} aria-hidden="true" className="thumbnail-observer" />;

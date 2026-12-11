@@ -103,7 +103,7 @@ fn new_uuid() -> std::io::Result<String> {
 }
 
 /// Portal connection settings shared by desktop frontends.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct PortalSettings {
     pub endpoint: String,
     pub mac: String,
@@ -131,6 +131,10 @@ pub struct PortalSettings {
     pub portal_version: Option<String>,
     #[serde(default)]
     pub media_user_agent: Option<String>,
+    #[serde(default)]
+    pub allow_http_media: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_multiple_streams: Option<bool>,
 }
 
 impl PortalSettings {

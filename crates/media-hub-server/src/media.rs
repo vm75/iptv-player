@@ -29,7 +29,7 @@ pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
     let row = visible(&app, &grant, kind_name(api::kind(&q.kind)?), &q.id).await?;
     let portal = app.portal(&grant);
     let (account, kind, id) = (portal.key.clone(), row.item.kind.clone(), row.item.id.clone());
-    let cached = app.store.run(move |db| db.fresh_metadata(&account, &kind, &id))
+    let cached = app.reads.run(move |db| db.fresh_metadata(&account, &kind, &id))
         .await.map_err(|_| Error::internal())?;
     let artwork_base = portal.artwork_base();
     if let Some(raw) = cached {
@@ -67,14 +67,24 @@ pub async fn epg(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<
     let portal = app.portal(&grant);
     if !q.force {
         let (account, channel) = (portal.key.clone(), q.id.clone());
-        let cached = app.store.run(move |db| db.guide(&account, &channel))
+        let cached = app.reads.run(move |db| db.guide(&account, &channel))
             .await.map_err(|_| Error::internal())?;
         if let Some(g) = cached.filter(|g| g.is_fresh(media_hub_core::epg::unix_now())) {
             return Ok(Json(guide_json(g)));
         }
     }
+    let app_for_task = app.clone();
     tokio::spawn(async move {
-        let mut connection = portal.try_lock().ok_or_else(Error::busy)?;
+        let mut connection = tokio::time::timeout(std::time::Duration::from_secs(8), portal.lock())
+            .await.map_err(|_| Error::busy())?;
+        if !q.force {
+            let (account, channel) = (portal.key.clone(), q.id.clone());
+            let cached = app_for_task.reads.run(move |db| db.guide(&account, &channel))
+                .await.map_err(|_| Error::internal())?;
+            if let Some(g) = cached.filter(|g| g.is_fresh(media_hub_core::epg::unix_now())) {
+                return Ok(Json(guide_json(g)));
+            }
+        }
         let _ = portal.connect(&mut connection, grant.profile).await;
         let (reply, done) = oneshot::channel();
         portal.commands.send(Command::Epg { account: portal.key.clone(), channel: q.id, force:q.force, reply }).map_err(|_| Error::portal())?;
@@ -205,10 +215,19 @@ pub async fn favorites(State(app): State<Shared>, headers: HeaderMap, Query(q): 
     let sort = api::browse_sort(q.sort.as_deref(),q.kind.as_deref())?;
     let locked=grant.adult_session.is_none();
     let account = portal.key.clone();
+    let kind_filter = q.kind.clone();
     let (rows, progresses, season_counts) = app.reads.run(move |db| {
-        let rows = db.with_parental_lock(locked,|db|db.server_favorite_entries_sorted(grant.profile, q.kind.as_deref(), false, limit, q.offset, sort))?;
-        let progresses = db.resume_progresses(grant.profile, q.kind.as_deref())?;
-        let season_counts = db.cached_season_counts(&account)?;
+        let rows = db.with_parental_lock(locked,|db|db.server_favorite_entries_sorted(grant.profile, kind_filter.as_deref(), false, limit, q.offset, sort))?;
+        let progresses = if kind_filter.as_deref() == Some("live") {
+            Default::default()
+        } else {
+            db.resume_progresses(grant.profile, kind_filter.as_deref())?
+        };
+        let season_counts = if kind_filter.as_deref().is_none_or(|k| k == "series") {
+            db.cached_season_counts(&account)?
+        } else {
+            Default::default()
+        };
         Ok::<_, rusqlite::Error>((rows, progresses, season_counts))
     }).await.map_err(|_| Error::internal())?;
     media_hub_core::diagnostics::log(format_args!("favorites result rows={}",rows.len()));
