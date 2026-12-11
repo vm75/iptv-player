@@ -174,6 +174,7 @@ function App() {
     setState(current => ({ ...current, profiles: current.profiles.map((entry, index) => index === current.active ? change(entry) : entry) }));
   }
   function favorite(id: string) {
+    if (getMedia(id).kind === 'YouTube') return;
     updateProfile(current => ({ ...current, favorites: toggle(current.favorites, id) }));
   }
   function visible(item: Media) {

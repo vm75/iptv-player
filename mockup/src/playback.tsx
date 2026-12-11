@@ -395,7 +395,6 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
         <Button aria-label="Back 10 seconds" onClick={() => seek(-10)}><RotateCcw />10</Button>
         <Button aria-label="Forward 10 seconds" onClick={() => seek(10)}><RotateCw />10</Button>
         <span className="playback-time">{clock(position)} / {clock(duration)}</span>
-        <Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />
         <IconButton label="Playback settings" onClick={() => setOptions(!options)}><Settings /></IconButton>
         {!isTv && <IconButton label={browserFullscreen ? 'Exit fullscreen' : 'Fullscreen'} onClick={() => toggleBrowserFullscreen(frame.current)}>{browserFullscreen ? <Minimize /> : <Maximize />}</IconButton>}
         {options && <select aria-label="Playback speed" value={speed} onChange={event => setSpeed(Number(event.target.value))}><option value={.5}>0.5×</option><option value={1}>1×</option><option value={1.5}>1.5×</option><option value={2}>2×</option></select>}

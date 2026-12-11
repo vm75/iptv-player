@@ -158,9 +158,10 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
   const [channel, setChannel] = useViewState<YouTubeChannel | undefined>('youtube-channel', initialChannel);
   const [search, setSearch] = useViewState('youtube-filter', '');
   const [query, setQuery] = useViewState('youtube-query', '');
-  const [{ sort, pinFavorites, list }, updatePrefs] = useBrowsePreferences(prefKey, 'movie');
+  const [{ sort, list }, updatePrefs] = useBrowsePreferences(prefKey, 'movie');
   const [selected, setSelected] = useState<YouTubeVideo>();
   const [favoritesOnly, setFavoritesOnly] = useViewState('youtube-favorites-only', false);
+  const [unwatchedOnly, setUnwatchedOnly] = useViewState('youtube-unwatched-only', false);
   const [actionError, setActionError] = useState('');
   const [channelBusy, setChannelBusy] = useState(false);
   const launching = useRef(false);
@@ -169,17 +170,12 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
   // Keep uploads separate from search so the channel's watched toggle
   // always refers to the latest upload, not the current search or display sort.
   const uploads = usePage(channel?.id ?? '', connected && !!channel, page => api.youtubeVideos(channel?.id, undefined, page), revision, browseSelectionDelay);
-  const searchFeed = usePage((channel?.id ?? '') + ':' + query, connected && (!channel || !!query), page => api.youtubeVideos(channel?.id, query, page), revision, browseSelectionDelay);
+  const searchFeed = usePage(JSON.stringify([channel?.id, query, favoritesOnly]), connected && (!channel || !!query), page => api.youtubeVideos(channel?.id, channel ? query : undefined, page, !channel && favoritesOnly), revision, browseSelectionDelay);
   const videos = channel && !query ? uploads : searchFeed;
   const latestUpload = [...uploads.items].sort(byDate)[0];
   const filtered = videos.items
-    .filter(v => (query ? true : matches(v.title, search)) && (!favoritesOnly || v.favorite || subs.items.some(c => c.id === v.channel_id && c.favorite)))
-    .sort((a, b) => {
-      const aFavorite = a.favorite || subs.items.some(c => c.id === a.channel_id && c.favorite);
-      const bFavorite = b.favorite || subs.items.some(c => c.id === b.channel_id && c.favorite);
-      if (pinFavorites && aFavorite !== bFavorite) return Number(bFavorite) - Number(aFavorite);
-      return sort === 'updated' ? byDate(a, b) : a.title.localeCompare(b.title) * (sort === 'name_desc' ? -1 : 1);
-    });
+    .filter(v => (channel && query ? true : matches(v.title + ' ' + v.channel, search)) && (channel || !unwatchedOnly || !v.watched))
+    .sort((a, b) => !channel || sort === 'updated' ? byDate(a, b) : a.title.localeCompare(b.title) * (sort === 'name_desc' ? -1 : 1));
   const refreshing = subs.refreshing || videos.refreshing;
   const refresh = () => { void subs.fetchPage(); void uploads.fetchPage(); void searchFeed.fetchPage(); };
   const totalSubs = subs.total != null ? subs.total.toLocaleString() : subs.items.length + (subs.next ? '+' : '');
@@ -200,7 +196,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
     setChannelBusy(true); setActionError('');
     try {
       if (action === 'favorite') {
-        await api.setYouTubeFavorite(channel.id, !channel.favorite);
+        await api.setYouTubeChannelFavorite(channel.id, !channel.favorite);
         setChannel(old => old?.id === channel.id ? { ...old, favorite: !channel.favorite } : old);
       } else if (action === 'watched') {
         if (!latestUpload) return;
@@ -215,15 +211,14 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
   }
   return <>
     <Heading title="YouTube" browseToolbar="results">{connected && <>
-      <form onSubmit={e => { e.preventDefault(); setQuery(search.trim()); }}>
+      <form onSubmit={e => { e.preventDefault(); setQuery(channel ? search.trim() : ''); }}>
         <Filter label="Search videos..." value={search} change={value => { setSearch(value); if (!value.trim() && query) setQuery(''); }} />
       </form>
       <div className="browse-actions" role="group" aria-label="Video controls">
         <IconButton label={refreshing ? 'Refreshing…' : 'Refresh'} aria-busy={refreshing} disabled={refreshing} onClick={refresh}><RefreshCw /></IconButton>
         <IconButton label="List view" aria-pressed={list} onClick={() => updatePrefs({ list: true })}><List /></IconButton>
         <IconButton label="Grid view" aria-pressed={!list} onClick={() => updatePrefs({ list: false })}><Grid2X2 /></IconButton>
-        <BrowseOrderControls kind="movie" sort={sort} pinFavorites={pinFavorites} favoritesOnly={false}
-          changeSort={sort => updatePrefs({ sort })} changePin={pinFavorites => updatePrefs({ pinFavorites })} />
+        {channel ? <BrowseOrderControls kind="movie" sort={sort} pinFavorites={false} favoritesOnly hidePin changeSort={sort => updatePrefs({ sort })} changePin={() => {}} /> : <Button aria-pressed={unwatchedOnly} primary={unwatchedOnly} onClick={() => setUnwatchedOnly(value => !value)}>Unwatched only</Button>}
       </div>
     </>}</Heading>
     {actionError && <p role="alert">{actionError}</p>}
@@ -238,13 +233,14 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
         <Button selectOnFocus primary={favoritesOnly} aria-pressed={favoritesOnly} aria-label="Favorites" onClick={() => { if (favoritesOnly) return; setFavoritesOnly(true); selectChannel(); }}><Heart size={16}/><strong>Favorites</strong></Button>
         {[...subs.items].sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite) || a.title.localeCompare(b.title)).map(c =>
           <Button selectOnFocus key={c.id} data-focus-id={'subscription:' + c.id} primary={channel?.id === c.id && !favoritesOnly} aria-pressed={channel?.id === c.id && !favoritesOnly} aria-label={c.title} title={c.title} onClick={() => { if (channel?.id === c.id && !favoritesOnly) return; setFavoritesOnly(false); selectChannel(c); }}>
-            <strong>{c.title}</strong>
+            {c.favorite && <Heart size={16} fill="currentColor" className="accent" aria-hidden="true" />}<strong>{c.title}</strong>
             <small className="subscription-count" title={c.video_count == null ? 'Video count unavailable' : 'Public videos'} aria-label={c.video_count == null ? 'Video count unavailable' : c.video_count.toLocaleString() + ' public videos'}>{c.video_count == null ? '—' : c.video_count.toLocaleString()}</small>
           </Button>)}
         {subs.loading && <p role="status">Loading subscriptions…</p>}{subs.error && <p role="alert">{subs.error}</p>}
         {subs.next && <BrowseLoadMarker shown={subs.items.length} loadMore={() => void subs.fetchPage(true)} />}
         {subs.error && <Button onClick={() => void subs.fetchPage()}>Retry subscriptions</Button>}
       </aside><section className="youtube-feed" data-browse-pane="results" aria-label="YouTube videos">
+        {!currentChannel && <div className="youtube-feed-heading"><div className="youtube-feed-label"><h3>{favoritesOnly ? 'Favorites' : 'All subscriptions'}</h3><small>Latest upload per channel · Newest first</small></div></div>}
         {currentChannel && <div className="youtube-feed-heading">
           <div className="youtube-feed-label"><h3>{currentChannel.title}{currentChannel.video_count != null && !query ? ' (' + currentChannel.video_count.toLocaleString() + ')' : ''}</h3>
             <small>{query ? 'YouTube search results' : 'Channel uploads'}</small>
@@ -264,21 +260,20 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
         {videos.partial && <p role="status">Some channel uploads could not be loaded. Refresh to retry.</p>}
         {filtered.length ? list ? <div className="list-results">{filtered.map(v => <Row key={v.id} title={v.title} detail={v.channel + (v.watched ? ' · Watched' : '')}
           leading={<RowArtwork src={v.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: v.artwork }) : v.artwork) : undefined} kind="video" />}
-          open={() => openVideo(v)} onHold={() => setSelected(v)} trailing={<IconButton label={v.favorite ? `Remove ${v.title} from favorites` : `Add ${v.title} to favorites`} onClick={() => void api.setYouTubeFavorite(v.id, !v.favorite).then(() => videos.fetchPage(), e => setActionError(message(e)))}><Heart fill={v.favorite ? 'currentColor' : 'none'} /></IconButton>} />)}</div>
+          open={() => openVideo(v)} onHold={() => setSelected(v)} />)}</div>
         : <div className="poster-grid video-grid">{filtered.map(v => <Card key={v.id} item={{
           id: 'youtube:' + v.id, title: v.title, category: v.channel, kind: 'YouTube', color: '#374958',
           meta: v.channel, artwork: v.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: v.artwork }) : v.artwork) : undefined,
-        }} open={() => openVideo(v)} onHold={() => setSelected(v)} active={v.favorite} favorite={() => void api.setYouTubeFavorite(v.id, !v.favorite).then(() => videos.fetchPage(), e => setActionError(message(e)))} caption={v.watched ? v.channel + ' · Watched' : v.channel} />)}</div> : !videos.loading && !videos.error && <Empty>No videos found</Empty>}
+        }} open={() => openVideo(v)} onHold={() => setSelected(v)} watched={!!v.watched} caption={v.watched ? v.channel + ' · Watched' : v.channel} />)}</div> : !videos.loading && !videos.error && <Empty>No videos found</Empty>}
         {videos.next && !videos.error && <BrowseLoadMarker shown={videos.items.length} batchSize={videos.pageSize ?? 50} busy={videos.refreshing} loadMore={() => void videos.fetchPage(true)} />}
       </section></div>}
-    {selected && connected && <VideoDetails key={selected.id} api={api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} allowFavorite queueChanged={() => void videos.fetchPage()} />}
+    {selected && connected && <VideoDetails key={selected.id} api={api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} queueChanged={() => void videos.fetchPage()} />}
   </>;
 }
 
-export function VideoDetails({ api, bridge, grant, video, close, queued = false, allowFavorite = false, queueChanged }: Props & { video: YouTubeVideo; close: () => void; queued?: boolean; allowFavorite?: boolean; queueChanged?: () => void }) {
+export function VideoDetails({ api, bridge, grant, video, close, queued = false, queueChanged }: Props & { video: YouTubeVideo; close: () => void; queued?: boolean; queueChanged?: () => void }) {
   const [inQueue, setInQueue] = useState(queued);
   const [watched, setWatched] = useState(!!video.watched);
-  const [favorite, setFavorite] = useState(!!video.favorite);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const latest = useRef({ close, queueChanged });
@@ -295,16 +290,6 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
       await bridge.openExternal(grant.id,'https://www.youtube.com/watch?v=' + encodeURIComponent(video.id));
       await mark(true);
       latest.current.close();
-    } catch (e) { setError(message(e)); }
-    finally { setBusy(false); }
-  }
-  async function toggleFavorite() {
-    setBusy(true); setError('');
-    try {
-      const next = !favorite;
-      await api.setYouTubeFavorite(video.id, next);
-      setFavorite(next);
-      latest.current.queueChanged?.();
     } catch (e) { setError(message(e)); }
     finally { setBusy(false); }
   }
@@ -326,6 +311,5 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
         label: inQueue ? 'Remove from Watch Next' : 'Add to Watch Next', disabled: watched,
         run: () => { setBusy(true); setError(''); void api.setYouTubeQueue(video.id,!inQueue).then(() => { setInQueue(!inQueue); latest.current.queueChanged?.(); if (queued) latest.current.close(); },e => setError(message(e))).finally(() => setBusy(false)); },
       }] : []),
-      ...(allowFavorite ? [{ label: favorite ? 'Remove from favorites' : 'Add to favorites', run: () => void toggleFavorite() }] : []),
     ]} />;
 }

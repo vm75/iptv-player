@@ -644,3 +644,18 @@ test('category dialog uses a full inset focus ring and immediate save in both la
     await editor.getByRole('button', { name: 'Done', exact: true }).click();
   }
 });
+
+test('YouTube aggregate views show one latest upload per channel and no video favorites', async ({page}) => {
+  await page.goto('/#youtube');
+  const feed=page.locator('.youtube-feed');
+  await expect(feed.getByRole('button',{name:'The science of light',exact:true})).toBeVisible();
+  await expect(feed.getByRole('button',{name:'An unexpected discovery',exact:true})).toHaveCount(0);
+  await page.locator('.subscriptions button').filter({hasText:'Veritasium'}).click();
+  await expect(feed.getByRole('button',{name:'An unexpected discovery',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Add channel to favorites',exact:true}).click();
+  await page.getByRole('button',{name:'Mark latest watched',exact:true}).click();
+  await page.locator('.subscriptions button').filter({hasText:'Favorites'}).click();
+  await expect(feed.locator('.card-link')).toHaveCount(1);
+  await page.getByRole('button',{name:'Unwatched only',exact:true}).click();
+  await expect(feed.locator('.card-link')).toHaveCount(0);
+});

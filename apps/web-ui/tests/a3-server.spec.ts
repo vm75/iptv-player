@@ -25,8 +25,7 @@ test.beforeEach(async ({ page }) => {
     let ytWatched = false, ytConnected = false, ytFail = false, ytQueued = false;
     let ytReauthorizationRequired = false;
     let ytChannelHidden = false, ytChannelFavorite = false;
-    let ytVideoFavorite = false;
-    const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', channel_id: 'UC1234567890123456789012', published: '2026-01-01', watched: ytWatched, favorite: ytVideoFavorite });
+    const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', channel_id: 'UC1234567890123456789012', published: '2026-01-01', watched: ytWatched });
     let watchedEpisode = false;
     let watchNextHidden = false;
     const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: false, favorite,
@@ -194,17 +193,18 @@ test.beforeEach(async ({ page }) => {
       }
       else if (path === 'youtube/favorite') {
         if(request.body.id === 'UC1234567890123456789012') ytChannelFavorite = request.body.value;
-        else if(request.body.id === 'abcdefghijk') ytVideoFavorite = request.body.value;
         data = {updated:true};
       }
       else if (path === 'youtube/library') {
         const history=url.searchParams.get('view')==='history';
         const items=[];
-        if(history ? ytWatched : ytVideoFavorite) items.push({...ytVideo(),kind:'video',watched_at:ytWatched?1767225600:null});
+        if(history && ytWatched) items.push({...ytVideo(),kind:'video',watched_at:ytWatched?1767225600:null});
         if(!history && ytChannelFavorite) items.push({kind:'channel',id:'UC1234567890123456789012',title:'Test YouTube channel',favorite:true});
         data={items:request.profileId===2?[]:items};
       }
-      else if (path === 'youtube/videos') data = { items: !ytWatched || url.searchParams.has('channel') || url.searchParams.has('q') ? [ytVideo()] : [] };
+      else if (path === 'youtube/videos') data = { items: url.searchParams.get('favorites_only') === 'true' && !ytChannelFavorite ? [] : [
+        ytVideo(), ...(url.searchParams.has('channel') ? [{ ...ytVideo(), id: 'olderupload', title: 'Older upload', published: '2025-01-01', watched: false }] : [])
+      ] };
       else if (path === 'youtube/watched') { ytWatched = request.body.value; if (ytWatched) ytQueued = false; data = { updated: true }; }
       else if (path === 'youtube/queue') {
         if (request.method === 'PUT') { ytQueued = request.body.add; data = { updated: true }; }
@@ -1477,44 +1477,38 @@ test('YouTube uses category-style subscriptions and inline channel icons', async
 });
 
 
-test('global YouTube search, favorites and watch history share profile video actions', async ({page})=>{
+test('YouTube favorites contain channels only and watched latest uploads never fall back', async ({page})=>{
   await page.goto('/');
   await page.evaluate(()=> (window as any).a3Test.connectYouTube());
-  await page.getByRole('link',{name:'Search',exact:true}).click();
-  const search=page.getByRole('searchbox',{name:'Search all media'});
-  await search.fill('test upload');
-  await page.getByRole('button',{name:'YouTube',exact:true}).click();
-  await expect(page.getByText('Select Search YouTube or press Enter to find videos.')).toBeVisible();
-  await expect.poll(()=>page.evaluate(()=> (window as any).a3Test.requests.filter((r:any)=>r.path?.startsWith('/api/v1/youtube/videos?')).length)).toBe(0);
-  await page.getByRole('button',{name:'Search YouTube',exact:true}).click();
-  const results=page.getByRole('region',{name:'YouTube results'});
-  const video=results.getByRole('button',{name:/Test YouTube upload/}).first();
-  await expect(video).toBeVisible();
-  await results.getByRole('button',{name:'Add Test YouTube upload to favorites',exact:true}).click();
-  await expect(results.getByRole('button',{name:'Remove Test YouTube upload from favorites',exact:true})).toBeVisible();
+  await page.getByRole('link',{name:'YouTube',exact:true}).click();
+  const subs=page.getByRole('complementary',{name:'Subscriptions',exact:true});
+  const channel=subs.getByRole('button',{name:'Test YouTube channel',exact:true});
+  const feed=page.getByRole('region',{name:'YouTube videos'});
+  await expect(feed.locator('.card-link')).toHaveCount(1);
+  await expect(feed.getByRole('button',{name:/Older upload/})).toHaveCount(0);
+  await channel.click();
+  await expect(feed.locator('.card-link')).toHaveCount(2);
+  await page.getByRole('button',{name:'Add channel to favorites',exact:true}).click();
+  await page.getByRole('button',{name:'Mark latest watched',exact:true}).click();
+  await subs.getByRole('button',{name:'Favorites',exact:true}).click();
+  await expect(feed.locator('.card-link')).toHaveCount(1);
+  await expect(feed).toContainText('Watched');
+  await page.getByRole('button',{name:'Unwatched only',exact:true}).click();
+  await expect(feed.locator('.card-link')).toHaveCount(0);
+  await page.getByRole('button',{name:'Unwatched only',exact:true}).click();
+  await expect(feed.locator('.card-link')).toHaveCount(1);
+  await feed.locator('.card-link').first().click({button:'right'});
+  await expect(page.getByRole('dialog').getByRole('button',{name:/favorites/i})).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await page.getByRole('link',{name:'Favorites',exact:true}).click();
   await page.getByRole('button',{name:'YouTube',exact:true}).click();
-  await expect(video).toBeVisible();
-  await video.click();
-  const dialog=page.getByRole('dialog',{name:'Test YouTube upload',exact:true});
-  await dialog.getByRole('button',{name:'Mark as watched',exact:true}).click();
-  await expect(dialog.getByRole('button',{name:'Mark as unwatched',exact:true})).toBeVisible();
-  await dialog.getByRole('button',{name:'Close',exact:true}).click();
+  const results=page.getByRole('region',{name:'YouTube results'});
+  await expect(results.getByRole('button',{name:'Test YouTube channel',exact:true})).toBeVisible();
+  await expect(results.getByRole('button',{name:/Test YouTube upload/})).toHaveCount(0);
   await page.getByRole('link',{name:'Watch History',exact:true}).click();
   await page.getByRole('button',{name:'YouTube',exact:true}).click();
-  await expect(video).toBeVisible();
+  await expect(results.getByRole('button',{name:/Test YouTube upload/})).toBeVisible();
   await expect(results.getByRole('button',{name:/favorites/i})).toHaveCount(0);
-  await expect(results.getByRole('img',{name:'Favorite',exact:true})).toBeVisible();
-  await video.click();
-  await expect(dialog.getByRole('button',{name:/favorites/i})).toHaveCount(0);
-  await dialog.getByRole('button',{name:'Mark as unwatched',exact:true}).click();
-  await dialog.getByRole('button',{name:'Close',exact:true}).click();
-  await expect(video).toHaveCount(0);
-  await page.getByRole('link',{name:'Favorites',exact:true}).click();
-  await page.getByRole('button',{name:'YouTube',exact:true}).click();
-  await expect(video).toBeVisible();
-  await results.getByRole('button',{name:'Remove Test YouTube upload from favorites',exact:true}).click();
-  await expect(video).toHaveCount(0);
 });
 
 

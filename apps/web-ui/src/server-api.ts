@@ -87,7 +87,7 @@ export type ServerEvent = { topic: string; account?: string; profile?: number; r
 export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null };
 export type YouTubeStatus = { configured: boolean; connected: boolean; can_manage: boolean; pending: boolean; reauthorization_required?: boolean };
 export type YouTubeChannel = { id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_hidden?: boolean; video_count?: number | null };
-export type YouTubeVideo = { id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; favorite?: boolean; automatic_next?: boolean };
+export type YouTubeVideo = { id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; automatic_next?: boolean };
 export type YouTubeLibraryItem = ({kind: 'video'; watched_at?: number | null} & YouTubeVideo) | ({kind: 'channel'} & YouTubeChannel);
 export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean; total?: number | null };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -172,15 +172,15 @@ export class ServerApi {
   youtubeConnect() { return this.call<{ url: string; user_code: string; expires_seconds: number }>('POST', endpoint('youtube/connect'), {}); }
   youtubeDisconnect() { return this.call<{ connected: false; revoked: boolean }>('DELETE', endpoint('youtube/connect')); }
   youtubeSubscriptions(page?: string) { return this.call<YouTubePage<YouTubeChannel>>('GET', endpoint('youtube/subscriptions', page ? { page } : undefined)); }
-  youtubeVideos(channel?: string, q?: string, page?: string) {
-    return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/videos', { ...(channel ? { channel } : {}), ...(q ? { q } : {}), ...(page ? { page } : {}) }));
+  youtubeVideos(channel?: string, q?: string, page?: string, favoritesOnly = false) {
+    return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/videos', { ...(channel ? { channel } : {}), ...(q ? { q } : {}), ...(page ? { page } : {}), ...(favoritesOnly ? { favorites_only: true } : {}) }));
   }
   youtubeLibrary(view: 'favorites' | 'history', page?: string) { return this.call<YouTubePage<YouTubeLibraryItem>>('GET', endpoint('youtube/library', {view, ...(page ? {page} : {})})); }
   youtubeQueue() { return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/queue')); }
   changeYouTubeWatchNext(id: string, action: 'hide' | 'restore' | 'latest') { return this.call<{updated: boolean}>('PUT', endpoint('youtube/watch-next'), {id, action}); }
   setYouTubeQueue(id: string, add: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/queue'), { id, add }); }
   setYouTubeWatched(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/watched'), { id, value }); }
-  setYouTubeFavorite(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/favorite'), { id, value }); }
+  setYouTubeChannelFavorite(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/favorite'), { id, value }); }
   parentalStatus() { return this.call<ParentalStatus>('GET', endpoint('parental')); }
   async setParentalPin(pin: string, token: string) {
     const result = await this.call<ParentalStatus>('PUT', endpoint('parental'), { pin, token });

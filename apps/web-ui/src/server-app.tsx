@@ -769,7 +769,7 @@ function ServerHome({ bridge, grant, ...actions }: Actions & { bridge: ServerBri
     id: 'youtube:' + video.id, title: video.title, kind: 'YouTube', color: '#374958',
     meta: video.channel, category: video.channel,
     artwork: video.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: video.artwork }) : video.artwork) : undefined,
-  }} caption={`${video.channel} · New upload`} open={() => openVideo(video)} onHold={() => setSelected(video)} active={video.favorite} passiveFavorite />);
+  }} caption={`${video.channel} · New upload`} open={() => openVideo(video)} onHold={() => setSelected(video)} />);
   return <div className="home"><Heading title="Home" />
     <HomeShelf {...actions} view="live" title="Recently Opened Channels" />
     <HomeShelf {...actions} view="resume" title="Continue Watching" />
@@ -1572,7 +1572,8 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
   function refreshYouTube(){setRemoteRevision(n=>n+1);}
   async function toggleYouTube(row:YouTubeLibraryItem){
     setActionError('');
-    try{await api.setYouTubeFavorite(row.id,!row.favorite);refreshYouTube();}
+    if(row.kind!=='channel')return;
+    try{await api.setYouTubeChannelFavorite(row.id,!row.favorite);refreshYouTube();}
     catch(e){setActionError(errorText(e));}
   }
   const imageFor=(row:YouTubeLibraryItem)=>row.artwork?(bridge.platform==='android'?'/artwork?'+new URLSearchParams({grant:grant.id,url:row.artwork}):row.artwork):undefined;
@@ -1609,7 +1610,7 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
             detail={row.kind==='channel'?'YouTube · Subscription':row.channel+' · YouTube'+(row.watched?' · Watched':'')+(page==='Watch History'&&row.watched_at?' · '+new Date(row.watched_at*1000).toLocaleDateString():'')}
             leading={<RowArtwork src={imageFor(row)} kind={row.kind} />}
             open={()=>row.kind==='channel'?openChannel(row):setSelected(row)}
-            trailing={page === 'Watch History' ? <FavoriteIndicator active={!!row.favorite} /> : <Favorite keyboard title={row.title} active={!!row.favorite} action={()=>void toggleYouTube(row)}/>}/>)}</div>
+            trailing={row.kind === 'channel' && page !== 'Watch History' ? <Favorite keyboard title={row.title} active={!!row.favorite} action={()=>void toggleYouTube(row)}/> : undefined}/>)}</div>
           {!youtube.items.length&&!youtube.loading&&!youtube.error&&<Empty>No YouTube {page==='Favorites'?'favorites':page==='Watch History'?'watch history':'matches'} found</Empty>}
           {youtube.next&&<Button disabled={youtube.loading} onClick={()=>void youtube.fetchPage(true)}>More YouTube results</Button>}
         </>}

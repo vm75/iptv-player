@@ -13,8 +13,8 @@ export function useCards() {
     options.favorite || options.menu ? <BrowseCard key={item.id} item={item} open={() => open(item)}
       active={profile.favorites.includes(item.id)} favorite={() => favorite(item.id)} caption={options.caption} progress={options.progress} watched={options.watched} menu={options.menu} showFavoriteIndicator={!!options.favorite} />
       : <Card key={item.id} item={item} open={() => options.play ? start(item) : open(item)}
-        active={profile.favorites.includes(item.id)} favorite={options.favorite ? () => favorite(item.id) : undefined}
-        caption={options.caption} progress={options.progress} />;
+        active={item.kind !== 'YouTube' && profile.favorites.includes(item.id)} favorite={options.favorite && item.kind !== 'YouTube' ? () => favorite(item.id) : undefined}
+        caption={options.caption} progress={options.progress} watched={options.watched} />;
 }
 
 function BrowseCard({ item, open, active, favorite, caption, progress, watched, menu, showFavoriteIndicator }: {
@@ -46,7 +46,7 @@ function BrowseCard({ item, open, active, favorite, caption, progress, watched, 
       { label: item.kind === 'TV Series' ? 'Mark next episode watched' : item.kind === 'YouTube' ? 'Mark latest watched' : 'Mark as watched', primary: true, run: markNextWatched },
       { label: 'Remove from Watch Next', run: () => { updateProfile(current => item.kind === 'YouTube' ? ({ ...current, youtubeHiddenChannels: [...new Set([...(current.youtubeHiddenChannels ?? []), item.category])] }) : ({ ...current, watchNext: (current.watchNext ?? (current.name === 'Personal' ? defaultWatchNext : [])).filter(id => id !== item.id) })); close(); } },
     ] : []),
-    ...(menu === 'next' && item.kind === 'YouTube' ? [] : [{ label: active ? 'Remove from favorites' : 'Add to favorites', primary: menu !== 'continue' && menu !== 'next', run: () => { favorite(); close(); } }]),
+    ...(item.kind === 'YouTube' ? [] : [{ label: active ? 'Remove from favorites' : 'Add to favorites', primary: menu !== 'continue' && menu !== 'next', run: () => { favorite(); close(); } }]),
     ...(!menu && profile.watchNext?.includes(item.id) ? [{ label: 'Remove from Watch Next', run: () => { updateProfile(current => ({ ...current, watchNext: (current.watchNext ?? []).filter(id => id !== item.id) })); close(); } }] : []),
   ];
   const mediaLabel = item.kind === 'Movies' ? 'Movie' : item.kind === 'YouTube' ? 'YouTube' : item.kind === 'Live TV' ? 'Live TV' : 'TV show';
@@ -54,7 +54,7 @@ function BrowseCard({ item, open, active, favorite, caption, progress, watched, 
     : menu === 'next' ? `${mediaLabel} · Watch Next`
     : item.kind === 'Live TV' ? 'Live TV · Recently opened'
     : item.kind === 'YouTube' ? `YouTube · ${item.category}` : `${item.kind === 'Movies' ? 'Movie' : 'TV show'}${item.category ? ` · ${item.category}` : ''}`;
-  return <><Card item={item} open={open} active={active} caption={caption} progress={progress} watched={watched} passiveFavorite={showFavoriteIndicator} onHold={() => setOpenMenu(true)} />
+  return <><Card item={item} open={open} active={item.kind !== 'YouTube' && active} caption={caption} progress={progress} watched={watched} passiveFavorite={item.kind !== 'YouTube' && showFavoriteIndicator} onHold={() => setOpenMenu(true)} />
     {openMenu && <ActionDialog title={item.title} subtitle={subtitle} close={close} actions={actions} />}</>;
 }
 
@@ -92,6 +92,7 @@ export function MediaActionRow({ item, detail, open, subtitle }: { item: Media; 
   const { profile, favorite } = useSession();
   const [show, setShow] = useState(false);
   const active = profile.favorites.includes(item.id);
+  if (item.kind === 'YouTube') return <Row title={item.title} detail={detail} open={open} />;
   return <><Row title={item.title} detail={detail} open={open} onHold={() => setShow(true)}
     trailing={<Favorite title={item.title} active={active} action={() => favorite(item.id)} />} />
     {show && <ActionDialog title={item.title} subtitle={subtitle} close={() => setShow(false)} actions={[
@@ -294,7 +295,7 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch Hi
       const ArtworkIcon = libraryArtworkIcon[item.kind];
       return <Row key={item.id} title={item.title} detail={details(item, index)}
       leading={<span className="library-artwork" aria-hidden="true"><ArtworkIcon /></span>} open={() => history ? start(item) : open(item)}
-      trailing={history ? <FavoriteIndicator active={profile.favorites.includes(item.id)} />
+      trailing={item.kind === 'YouTube' ? undefined : history ? <FavoriteIndicator active={profile.favorites.includes(item.id)} />
         : <Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} />;
     }) : <Empty />}</div>}
     {showYouTubeHistory && <section className="youtube-history" aria-label="YouTube watch history">
@@ -305,7 +306,7 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch Hi
           detail={`${item.category} · YouTube · Watched`}
           leading={<span className="library-artwork" aria-hidden="true"><Play /></span>}
           open={() => open(item)}
-          trailing={<FavoriteIndicator active={profile.favorites.includes(item.id)} />} />)}</div>
+          /> )}</div>
           : <Empty>No YouTube watch history found</Empty>}
       </> : <Empty>Connect YouTube in Settings for this profile.</Empty>}
     </section>}

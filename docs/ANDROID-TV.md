@@ -150,3 +150,7 @@ Android TV tries installed SmartTube variants first, followed by PipePipe (F-Dro
 Live TV adult-content classification is automatic, using provider flags and category names. Manage visibility through Settings → Profile Management → Enable adult channels, protected by the global parental PIN. Edit categories only manages ordinary category visibility, independent of parental access. No manual classification overrides are supported.
 
 Live TV uses a red record circle for Start recording. In Downloads, a running live recording has a red stop square and Stop recording action. Movies, episodes and catch-up retain download icons. The existing transfer workflow is unchanged.
+
+### YouTube browsing
+
+All subscriptions and Favorites show the latest available upload from each applicable channel, newest first. Unwatched only hides watched latest uploads without substituting older videos. Individual channels retain full paged uploads; aggregate search filters latest uploads locally, while global Search can still search YouTube. Favorites are channel-level only; legacy video favorites are ignored and removed on the next channel favorite update. Watch history and Watch Next behavior are independent.
