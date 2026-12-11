@@ -345,15 +345,30 @@ export function BrowseLoadMarker({ shown, total, loadMore, batchSize, busy = fal
     // Halfway through the newest batch; end marker covers filtered lists.
     const midpoint = batchSize && cards?.length
       ? cards[Math.max(0, cards.length - Math.ceil(batchSize / 2) - 1)] : undefined;
-    const observer = new IntersectionObserver(entries => {
-      if (!entries.some(entry => entry.isIntersecting)) return;
+    function trigger() {
+      if (triggered.current === shown) return;
       triggered.current = shown;
       observer.disconnect();
       callback.current();
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) trigger();
     }, { rootMargin: batchSize ? '0px' : '120px' });
     observer.observe(element);
     if (midpoint) observer.observe(midpoint);
-    return () => observer.disconnect();
+    // A scrollbar drag or rapid scroll can skip the midpoint's intersection.
+    function checkPassedMidpoint() {
+      if (!midpoint || !pane || !midpoint.isConnected) return;
+      const bounds = pane.getBoundingClientRect();
+      const bottom = Math.min(window.innerHeight, bounds.bottom);
+      if (bottom > Math.max(0, bounds.top) && midpoint.getBoundingClientRect().top < bottom) trigger();
+    }
+    window.addEventListener('scroll', checkPassedMidpoint, true);
+    checkPassedMidpoint();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('scroll', checkPassedMidpoint, true);
+    };
   }, [shown, total, batchSize, busy]);
   return total === undefined || shown < total ? <div ref={marker} className="browse-load-marker" aria-hidden="true" /> : null;
 }

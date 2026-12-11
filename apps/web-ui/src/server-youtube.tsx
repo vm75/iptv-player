@@ -104,7 +104,7 @@ export function YouTubeSettings({ api, revision = 0 }: Props) {
 }
 
 export function usePage<T extends { id: string }>(key: string, enabled: boolean, load: (page?: string) => Promise<YouTubePage<T>>, revision = 0, delay = 0) {
-  const [state, setState] = useState<{ key: string; items: T[]; next?: string | null; loading: boolean; refreshing: boolean; error?: string; partial?: boolean; total?: number | null }>({ key, items: [], loading: enabled, refreshing: enabled });
+  const [state, setState] = useState<{ key: string; items: T[]; next?: string | null; loading: boolean; refreshing: boolean; error?: string; partial?: boolean; total?: number | null; pageSize?: number }>({ key, items: [], loading: enabled, refreshing: enabled });
   const generation = useRef(0);
   const latest = useRef({ key, enabled, load, state });
   latest.current = { key, enabled, load, state };
@@ -124,7 +124,7 @@ export function usePage<T extends { id: string }>(key: string, enabled: boolean,
       setState(old => {
         const merged = new Map((more && old.key === activeKey ? old.items : []).map(item => [item.id, item]));
         for (const item of result.items) merged.set(item.id, item);
-        return { key: activeKey, items: [...merged.values()], next: result.next, total: result.total ?? (more ? old.total : undefined), loading: false, refreshing: false, partial: result.partial || (more && old.partial) };
+        return { key: activeKey, items: [...merged.values()], next: result.next, total: result.total ?? (more ? old.total : undefined), loading: false, refreshing: false, partial: result.partial || (more && old.partial), pageSize: result.items.length };
       });
     } catch (e) {
       if (generation.current === id) {
@@ -255,7 +255,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
           id: 'youtube:' + v.id, title: v.title, category: v.channel, kind: 'YouTube', color: '#374958',
           meta: v.channel, artwork: v.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: v.artwork }) : v.artwork) : undefined,
         }} open={() => openVideo(v)} onHold={() => setSelected(v)} active={v.favorite} favorite={() => void api.setYouTubeFavorite(v.id, !v.favorite).then(() => videos.fetchPage(), e => setActionError(message(e)))} caption={v.watched ? v.channel + ' · Watched' : v.channel} />)}</div> : !videos.loading && !videos.error && <Empty>No videos found</Empty>}
-        {videos.next && !videos.error && <BrowseLoadMarker shown={videos.items.length} batchSize={50} busy={videos.refreshing} loadMore={() => void videos.fetchPage(true)} />}
+        {videos.next && !videos.error && <BrowseLoadMarker shown={videos.items.length} batchSize={videos.pageSize ?? 50} busy={videos.refreshing} loadMore={() => void videos.fetchPage(true)} />}
       </section></div>}
     {channelMenu && currentChannel && connected && <ActionDialog title={currentChannel.title} subtitle="YouTube subscription" close={() => setChannelMenu(false)} error={actionError} busy={channelBusy}
       actions={[
