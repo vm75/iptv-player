@@ -15,6 +15,21 @@ Alternatively, use `make apk-dev` to build and `DEVICE_SERIAL=TV_IP:5555 make ap
 
 The installable debug APK is `apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`. The app targets Android TV and requires Android API 26 or later and a Chromium 105 or newer Android System WebView with AndroidX WebMessageListener support. Use the same debug signing key for in-place upgrades. A signature mismatch requires a matching build or a reinstall that erases locally saved connections.
 
+### Android Studio emulator (local development)
+
+In Device Manager, create and start an Android TV or Google TV virtual device with an Intel Atom x86_64 system image (API 26 or newer, with Chromium 105+ WebView). From the repository root:
+
+```sh
+make apk-emulator
+make apk-emulator-install
+```
+
+The debug APK is written to `apps/android-tv/app/build/emulator-x86_64/outputs/apk/debug/app-debug.apk`. For an older 32-bit Intel Atom image use `make apk-emulator EMULATOR_ABI=x86` and `make apk-emulator-install EMULATOR_ABI=x86`. Check the emulator ABI with `adb -e shell getprop ro.product.cpu.abi`. The install target defaults to the running emulator; specify `DEVICE_SERIAL=emulator-5554` if more than one is running.
+
+The emulator uses `10.0.2.2` to reach the development host's loopback address; configure the app with your reachable server endpoint and its existing TLS settings. These targets are local-only and do not alter the standard debug/release APKs or add a CI workflow.
+
+### Physical Android TV
+
 On Chromecast with Google TV, enable developer options and debugging. With Wireless debugging, use the pairing address while the pairing code is showing and then the separate connection address displayed on the main debugging screen. Some versions expose network debugging directly on port 5555 and require approval on the TV.
 
 ```sh
