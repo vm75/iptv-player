@@ -36,3 +36,4 @@ jobs:
         run: |
           cargo build --locked -p media-hub-server
           python3 tests/a2_server_integration.py
+          python3 tests/a5_5_native_env.py

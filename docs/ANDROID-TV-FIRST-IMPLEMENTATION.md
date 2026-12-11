@@ -1,6 +1,6 @@
 # Android TV and browser implementation plan
 
-**Status:** A0 through A4, A5.1, A5.2, and A5.3 are accepted. A5.4 is next. See [roadmap](ROADMAP.md), [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md), [A3](A3-VERIFICATION.md), [A4](A4-VERIFICATION.md) and [known issues](KNOWN-ISSUES.md).
+**Status:** A0 through A4, A5.1, A5.2, A5.3 and A5.4 are accepted. A5.5 is next. See [roadmap](ROADMAP.md), [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md), [A3](A3-VERIFICATION.md), [A4](A4-VERIFICATION.md) and [known issues](KNOWN-ISSUES.md).
 
 **Scope:** Rust server, one shared production React UI, Android TV and browser clients. Browser is the desktop client. A desktop wrapper may be considered as the final implementation step only if playback investigation demonstrates an unresolved browser limitation; it must reuse the same UI. Native desktop and Slint development are retired.
 
@@ -295,6 +295,7 @@ Implement the following subphases in order, using the shared React UI and platfo
   - Provide a version-controlled `.env.example` documenting all supported application environment variables with safe placeholders/defaults. Keep the real `.env` out of Git, image build context and logs; do not bake credentials into images.
   - Provide one OCI-compatible `Containerfile` and one `compose.yaml` for both Docker and Podman, including rootless operation. Explicitly select the Containerfile in Compose; avoid engine-specific features, privileged containers, host daemon sockets and mandatory root access. Document Docker Compose and Podman Compose prerequisites/commands, port mapping, persistent volume ownership and rootless/SELinux permissions as applicable.
   - Provide persistent config/database/cache/media volumes, health/readiness checks, non-root application execution, and documented secrets, backup/restore, upgrades and restart behavior. Verify fresh deployment and migration from an existing installation without data loss.
+  - Publish the production image to GHCR and Docker Hub as vm75/media-hub and the signed APK to GitHub Releases only on stable semantic version tags. Provide release signing, deployment and Google OAuth production-publishing instructions.
   - Acceptance: verify native `cargo run` and regression tests without a container runtime; verify automatic `.env` loading and equivalent settings in both execution modes, Docker Compose and Podman Compose including rootless operation, build/start/stop/restart, writable persistent volumes, data retention and absence of secrets in images/logs. Record any platform-specific prerequisites or limitations.
 
 #### A5.6 — Authenticated MCP server

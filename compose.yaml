@@ -1,0 +1,24 @@
+services:
+  media-hub:
+    image: ${MEDIA_HUB_IMAGE:-ghcr.io/vm75/media-hub:latest}
+    build:
+      context: .
+      dockerfile: Containerfile
+    env_file:
+      - ${MEDIA_HUB_ENV_FILE:-.env}
+    environment:
+      MEDIA_HUB_DOWNLOAD_DIR: /media
+    ports:
+      - "${MEDIA_HUB_BIND_ADDRESS:-127.0.0.1}:${MEDIA_HUB_BIND_PORT:-8080}:8080"
+    volumes:
+      - state:/var/lib/media-hub
+      - media:/media
+    restart: unless-stopped
+    stop_grace_period: 60s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  state:
+  media:

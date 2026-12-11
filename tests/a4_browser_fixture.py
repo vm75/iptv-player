@@ -131,7 +131,7 @@ def main():
         env = {key: value for key, value in os.environ.items()
                if not key.startswith("MEDIA_HUB_YOUTUBE_") and key not in
                {"MEDIA_HUB_SERVER_PASSWORD_FILE", "MEDIA_HUB_DOWNLOAD_DIR"}}
-        with subprocess.Popen([ROOT / "target/debug/media-hub-server", root / "server.json"], env=env) as process:
+        with subprocess.Popen([ROOT / "target/debug/media-hub-server", root / "server.json"], cwd=root, env=env) as process:
             signal.signal(signal.SIGTERM, lambda *_: process.terminate())
             try:
                 return process.wait()

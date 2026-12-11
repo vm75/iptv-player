@@ -18,3 +18,13 @@ The Android TV workflow runs on changes to the TV host, shared UI or mockup on `
 ## Browser client
 
 The browser workflow builds the Rust server and production web bundle and runs Playwright against the server with a synthetic portal and generated media. Android TV keeps its APK, bridge and mockup parity checks. See [A4 verification](A4-VERIFICATION.md#build-serve-and-test) for the local commands.
+
+## A5.5 deployment
+
+The container smoke workflow exercises the same Compose file with Docker and rootless Podman. It uses synthetic private JSON and no real credentials. Android CI also exercises release APK signing with an ephemeral test key; never deploy that artifact. Native regression remains independent of container runtimes. See [A5.5 verification](A5.5-VERIFICATION.md).
+
+## Container image publication
+
+Create the Docker Hub repository `vm75/media-hub` and a read/write access token (no delete permission needed). Under GitHub repository Settings → Secrets and variables → Actions add repository variable DOCKERHUB_USERNAME = vm75 and secret DOCKERHUB_TOKEN = the access token. GHCR uses the automatic GITHUB_TOKEN with packages: write permission; link the package to this repository if an existing package blocks the push. Choose package/repository visibility explicitly on each registry. Never add registry credentials to .env or the image. The publishing workflow runs only on pushed version tags matching the committed VERSION file (vMAJOR.MINOR.PATCH), on commits already in main. Branch pushes, PRs and manual dispatch cannot publish. It tests the backend, builds/signs the Android release APK, runs the Docker smoke test, publishes Linux amd64 images to both registries, then attaches the APK and SHA-256 to the GitHub Release. See [release procedure](RELEASE.md). Verify both registry tags and download/verify the APK before deployment.
+
+Android verification and tagged release builds use Gradle's Actions cache and retry dependency HTTP 429 failures up to twice with increasing delays. No lint or compilation checks are bypassed.

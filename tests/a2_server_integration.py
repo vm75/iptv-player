@@ -147,7 +147,10 @@ class Standalone(unittest.TestCase):
                 for path,data in ((root/"server.json",config),(root/"portal.json",settings)):
                     path.write_text(json.dumps(data))
                     path.chmod(0o600)
-                process = subprocess.Popen(["target/debug/media-hub-server",str(root/"server.json")],
+                fixture_env = {key: value for key, value in os.environ.items()
+                               if not key.startswith("MEDIA_HUB_YOUTUBE_") and key != "MEDIA_HUB_DOWNLOAD_DIR"}
+                binary = Path("target/debug/media-hub-server").resolve()
+                process = subprocess.Popen([binary, root/"server.json"], cwd=root, env=fixture_env,
                                            stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
                 try:
                     deadline = time.monotonic()+15

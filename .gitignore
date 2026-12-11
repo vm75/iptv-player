@@ -43,3 +43,13 @@ downloads/
 capture/
 /captures/
 analysis/
+
+# Local deployment configuration and Android signing material
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+keystore.properties
+/deployment/
+/apps/android-tv/app/release/
