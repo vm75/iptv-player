@@ -997,11 +997,13 @@ test('Live TV, Movies, TV Shows, and YouTube remember view, sort, and pin per sc
 
   await page.getByRole('link', { name: 'YouTube', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Grid view', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Unwatched only', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'List view', exact: true }).click();
+  await page.getByRole('button', { name: 'Test YouTube channel', exact: true }).click();
   await page.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' }).click();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Last update (newest first)' }).click();
-  await page.getByRole('checkbox', { name: 'Pin favorites' }).uncheck();
+  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toHaveCount(0);
 
   await page.reload();
   await page.evaluate(() => (window as any).a3Test.connectYouTube());
@@ -1023,8 +1025,9 @@ test('Live TV, Movies, TV Shows, and YouTube remember view, sort, and pin per sc
 
   await page.getByRole('link', { name: 'YouTube', exact: true }).click();
   await expect(page.getByRole('button', { name: 'List view', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Test YouTube channel', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Sort: Last update (newest first)' })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).not.toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toHaveCount(0);
 });
 
 test('scoped server events suppress redundant reloads and preserve focus on Live TV and YouTube', async ({ page }) => {
@@ -1129,7 +1132,7 @@ test('YouTube device sign-in and successful external handoff only mark launched 
   const video = page.getByRole('button', { name: /Test YouTube upload/ }).first();
   await video.click({ button: 'right' });
   const dialog = page.getByRole('dialog', { name: 'Test YouTube upload' });
-  await expect(dialog.getByRole('button', { name: 'Add to favorites', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Add to favorites', exact: true })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Add to Watch Next' }).click();
   await expect(dialog.getByRole('button', { name: 'Remove from Watch Next' })).toBeVisible();
   await page.evaluate(() => (window as any).a3Test.failYouTube(true));
@@ -1140,6 +1143,8 @@ test('YouTube device sign-in and successful external handoff only mark launched 
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await video.click();
+  await expect(page.locator('.youtube-feed .card-link').first()).toContainText('Watched');
+  await page.getByRole('button', { name: 'Unwatched only', exact: true }).click();
   await expect(page.getByText('No videos found')).toBeVisible();
   const requests = await page.evaluate(() => (window as any).a3Test.requests);
   expect(requests.filter((r: any) => r.path === '/api/v1/youtube/watched')).toHaveLength(1);
@@ -1191,6 +1196,8 @@ test('YouTube feed refresh keeps the active revision key when a server event lan
   await page.waitForTimeout(350);
   await page.evaluate(() => (window as any).a3Test.releaseWatched());
   await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.youtube-feed .card-link').first()).toContainText('Watched');
+  await page.getByRole('button', { name: 'Unwatched only', exact: true }).click();
   await expect(page.getByText('No videos found')).toBeVisible();
 });
 
@@ -1503,7 +1510,7 @@ test('YouTube favorites contain channels only and watched latest uploads never f
   await page.getByRole('link',{name:'Favorites',exact:true}).click();
   await page.getByRole('button',{name:'YouTube',exact:true}).click();
   const results=page.getByRole('region',{name:'YouTube results'});
-  await expect(results.getByRole('button',{name:'Test YouTube channel',exact:true})).toBeVisible();
+  await expect(results.locator('.row-main').filter({hasText:'Test YouTube channel'})).toBeVisible();
   await expect(results.getByRole('button',{name:/Test YouTube upload/})).toHaveCount(0);
   await page.getByRole('link',{name:'Watch History',exact:true}).click();
   await page.getByRole('button',{name:'YouTube',exact:true}).click();
@@ -1823,7 +1830,7 @@ test('catalog headers retrace to the originating pane and focused control', asyn
   for (const name of ['Movies', 'TV Shows', 'Live TV', 'YouTube']) {
     await page.getByRole('link', { name, exact: true }).click();
     const content = page.locator(name === 'Live TV' ? '.channel-list .channel-row > button:first-child' : '.poster-grid .card-link').first();
-    const header = page.locator('.heading[data-browse-toolbar]');
+    const header = page.locator('.heading [data-browse-toolbar]');
     await content.focus();
     await page.keyboard.press('ArrowUp');
     await expect(header.locator(':focus')).toHaveCount(1);

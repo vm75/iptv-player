@@ -811,11 +811,11 @@ dialog::backdrop { background: #080a10a8; }
   .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar-track { background: var(--panel); }
   .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar-thumb { background: var(--muted); border-radius: 8px; }
 }
-.tv .shell .browse-layout > section[data-browse-pane="results"] {
+html.tv:not(.browser-client) .shell .browse-layout > section[data-browse-pane="results"] {
   scrollbar-width: none;
   scrollbar-gutter: auto;
 }
-.tv .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar { display: none; }
+html.tv:not(.browser-client) .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar { display: none; }
 @media (forced-colors: active) {
   .channel-row > button[data-navigation="preview-on-focus"]:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
 }
@@ -824,3 +824,13 @@ dialog::backdrop { background: #080a10a8; }
 .youtube-channel-actions .icon-button { width: 42px; min-width: 42px; min-height: 42px; }
 .youtube-channel-actions .detail-icon-action:focus-visible::after, .youtube-channel-actions .detail-icon-action:hover::after { bottom: auto; top: calc(100% + 7px); }
 .youtube-channel-actions .detail-icon-action:last-child::after { left: auto; right: 0; transform: none; }
+
+/* Desktop browser scrollbars must stay visible independently of TV styling. */
+@media (min-width: 651px) {
+  html:not(.tv) .shell .browse-layout > section[data-browse-pane="results"] {
+    scrollbar-width: auto;
+    scrollbar-gutter: stable;
+    overflow-y: auto;
+  }
+  html:not(.tv) .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar { display: block; width: 8px; }
+}

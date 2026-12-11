@@ -252,7 +252,7 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
     const path = new URL(route.request().url()).pathname;
     let data: unknown = { items: [] };
     if (path.endsWith('/status')) data = { configured: true, connected: true, can_manage: true, pending: false };
-    if (path.endsWith('/videos')) data = { items: watched ? [] : [video] };
+    if (path.endsWith('/videos')) data = { items: [{ ...video, watched }] };
     if (path.endsWith('/watched')) { watched = true; data = { updated: true }; }
     await route.fulfill({ json: data });
   });
@@ -273,7 +273,7 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   const dialog = page.getByRole('dialog', { name: video.title });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Play on YouTube', exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Add to favorites', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Add to favorites', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   const [target, watchedUpdate] = await Promise.all([
@@ -286,6 +286,8 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   // Return to the IPTV tab before checking its refreshed UI in Firefox.
   await target.close();
   expect(watchedUpdate.ok()).toBe(true);
+  await expect(page.locator('.youtube-feed .card-link').first()).toContainText('Watched');
+  await page.getByRole('button', { name: 'Unwatched only', exact: true }).click();
   await expect(page.getByText('No videos found')).toBeVisible();
   expect(watched).toBe(true);
 });
@@ -678,7 +680,7 @@ test('catalog header returns to the content that opened it', async ({ page }) =>
     const content = page.locator(name === 'Live TV' ? '.channel-list .channel-row > button:first-child' : '.poster-grid .card-link').first();
     await content.focus();
     await page.keyboard.press('ArrowUp');
-    await expect(page.locator('.heading[data-browse-toolbar] :focus')).toHaveCount(1);
+    await expect(page.locator('.heading [data-browse-toolbar] :focus')).toHaveCount(1);
     await page.keyboard.press('ArrowRight');
     await page.keyboard.press('ArrowDown');
     await expect(content).toBeFocused();

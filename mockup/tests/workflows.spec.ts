@@ -571,7 +571,7 @@ test('browse header returns to the original content on every media screen', asyn
       const content = page.locator(route === 'live' ? '.channel-list .channel-row > button:first-child' : '.poster-grid .card-link').first();
       await content.focus();
       await page.keyboard.press('ArrowUp');
-      await expect(page.locator('.heading[data-browse-toolbar] :focus')).toHaveCount(1);
+      await expect(page.locator('.heading [data-browse-toolbar] :focus')).toHaveCount(1);
       await page.keyboard.press('ArrowRight');
       await page.keyboard.press('ArrowDown');
       await expect(content).toBeFocused();
