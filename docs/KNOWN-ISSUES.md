@@ -21,6 +21,8 @@ A4 is accepted for progression on December 9, 2026. The owner reported most work
 
 The [shared UI regression suite](../apps/web-ui/tests/a3-server.spec.ts) has four failures reproduced before and after the catch-up download change. The fixture cannot locate the movie Resume and Series watched controls, matches two channel favorite buttons, and receives live video bounds before the expected fullscreen command. Reconcile the fixture expectations with the current controls and verify the native fullscreen command order.
 
+The [TV fixture’s Back test](../apps/web-ui/tests/tv.spec.ts) times out waiting for the Movies filter. The timeout leaves keyboard dismissal and catalog focus restoration unverified by that test.
+
 The [mockup visual comparison](../mockup/tests/visual.spec.ts) captures the Catch-up guide but times out later while opening the season download dialog. It looks for the exact label “Download season” and the mockup includes the season number in that control’s label.
 
 See [A4 acceptance](A4-VERIFICATION.md#acceptance), [A3 remaining release checks](A3-VERIFICATION.md#remaining-release-verification), and [roadmap](ROADMAP.md). See the [A5.1 validation record](A5.1-VERIFICATION.md#deployment-validation--december-9-2026) for the YouTube checks.

@@ -9,7 +9,7 @@ export type Modal = { type: 'categories'; section: Section } |
 
 export interface Session {
   route: string[];
-  go: (path: string) => void;
+  go: (path: string, replace?: boolean) => void;
   back: () => boolean;
   state: State;
   setState: Dispatch<SetStateAction<State>>;
