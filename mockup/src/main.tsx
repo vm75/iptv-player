@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown, ChevronDown, Clapperboard, Clock, Film, Heart, House, Menu, Play, Search, Settings, Tv, User, Users, X } from 'lucide-react';
+import { ChevronDown, Clapperboard, Clock, Film, Heart, House, Menu, Play, Search, Settings, Tv, User, Users, X } from 'lucide-react';
 import { createRoot } from 'react-dom/client';
 import { getMedia, recentChannels, type Media } from './catalog';
 import { Browse, Details, Home, LibraryList } from './library';
@@ -8,7 +8,7 @@ import { Catchup, Live, Player } from './playback';
 import { SessionContext, useSession, type Modal } from './session';
 import { Downloads, ManageCategories, ModalView, SettingsPage } from './settings';
 import { toggle, useStore, type Profile } from './store';
-import { Button, IconButton } from './ui';
+import { Button, DownloadGlyph, IconButton, MaterialIcon } from './ui';
 import { Pair, YouTube } from './youtube';
 import logoUrl from './logo.png';
 import './styles.css';
@@ -16,7 +16,7 @@ import './styles.css';
 const links = [
   ['home', 'Home', House], ['live', 'Live TV', Tv], ['movies', 'Movies', Film],
   ['series', 'TV Shows', Clapperboard], ['youtube', 'YouTube', Play], ['search', 'Search', Search],
-  ['favorites', 'Favorites', Heart], ['history', 'Watch History', Clock], ['downloads', 'Downloads', ArrowDown],
+  ['favorites', 'Favorites', Heart], ['history', 'Watch History', Clock], ['downloads', 'Downloads', House],
   ['settings', 'Settings', Settings],
 ] as const;
 
@@ -73,8 +73,8 @@ function Sidebar({ active }: { active: string }) {
         }}>{state.profiles.map((entry, index) => <Button key={index} primary={state.active === index} onClick={() => { setState(current => ({ ...current, active: index })); setExpanded(false); }}>{entry.name}</Button>)}
         <Button onClick={() => visit('settings/Profile Management')}><Users />Manage profiles</Button></dialog>}
     </div><nav aria-label="Main navigation">{links.map(([id, label, Icon]) =>
-      <a key={id} data-feature={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={event => { event.preventDefault(); visit(id); }}><Icon /><span>{label}</span></a>)}
-    </nav><div className="connection"><span className={state.portal >= 0 ? 'good' : 'muted'}>●</span>{state.portal >= 0 ? 'Portal connected' : 'Portal disconnected'}</div></div>
+      <a key={id} data-feature={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={event => { event.preventDefault(); visit(id); }}>{id === 'downloads' ? <DownloadGlyph /> : <Icon />}<span>{label}</span></a>)}
+    </nav><div className="connection"><MaterialIcon name="circle" className={`status-dot ${state.portal >= 0 ? 'good' : 'muted'}`} />{state.portal >= 0 ? 'Portal connected' : 'Portal disconnected'}</div></div>
   </aside>;
 }
 

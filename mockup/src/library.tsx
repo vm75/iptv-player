@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { BrowseOrderControls, type BrowseSort } from './browse-order';
-import { ArrowDown, Check, Clapperboard, Eye, EyeOff, Film, Grid2X2, Heart, List, ListVideo, MoreHorizontal, Play, Plus, RefreshCw, Settings, Tv } from 'lucide-react';
+import { Check, Clapperboard, Eye, EyeOff, Film, Grid2X2, Heart, List, ListVideo, MoreHorizontal, Play, RefreshCw, Settings, Tv } from 'lucide-react';
 import { channels, episodes, getMedia, groups, media, movies, recentChannels, series, titleDetails, type Media, type Section } from './catalog';
 import { matches, useSession } from './session';
-import { ActionDialog, Artwork, browsePageSize, Button, Card, Dialog, Empty, Favorite, Filter, Heading, IconButton, Row, Shelf, BrowseLoadMarker, Tabs } from './ui';
+import { ActionDialog, Artwork, browsePageSize, Button, Card, Dialog, DownloadGlyph, Empty, Favorite, Filter, Heading, IconButton, Row, Shelf, BrowseLoadMarker, Tabs, WatchNextGlyph } from './ui';
 
 const defaultWatchNext = ['westworld', 'calculus', 'succession', 'mandalorian', 'slow', 'expanse', 'thrones'];
 
@@ -173,6 +173,7 @@ export function Details({ item }: { item: Media }) {
   const isMovie = item.kind === 'Movies';
   const [season, setSeason] = useState(item.id === 'stranger' ? 3 : 1);
   const [refreshing, setRefreshing] = useState(false);
+  const [synopsisExpanded, setSynopsisExpanded] = useState(false);
   const count = Number.parseInt(item.meta) || 1;
   function episodeIds(seasonNumber: number) {
     const length = item.id === 'stranger' && seasonNumber === 3 ? episodes.length : seasonNumber % 2 ? 8 : 9;
@@ -212,30 +213,31 @@ export function Details({ item }: { item: Media }) {
   const details = titleDetails[item.id];
   const year = isMovie ? item.meta : details?.year;
   const information = <section className="title-details" aria-label="Title details">
-    {details?.synopsis && <><h3>Synopsis</h3><p className="synopsis">{details.synopsis}</p></>}
-    <dl className="credits">
+    {details?.synopsis && <><h3>Synopsis</h3><p id="series-synopsis" className={`synopsis${!isMovie && !synopsisExpanded ? ' synopsis-collapsed' : ''}`}>{details.synopsis}</p>
+      {!isMovie && <button className="synopsis-toggle" aria-expanded={synopsisExpanded} aria-controls="series-synopsis" onClick={() => setSynopsisExpanded(value => !value)}>{synopsisExpanded ? 'Show less' : 'Show more'}</button>}</>}
+    {(isMovie || synopsisExpanded || !details?.synopsis) && <dl className="credits">
       {year && <><dt>Year</dt><dd>{year}</dd></>}
       {details?.director && <><dt>Director</dt><dd>{details.director}</dd></>}
       {details?.cast && <><dt>Cast</dt><dd>{details.cast}</dd></>}
       {item.id === 'oppenheimer' && <><dt>Audio</dt><dd>English, AC3 5.1</dd><dt>Subtitles</dt><dd>English, Spanish, French</dd></>}
       {!year && !details?.cast && <><dt>Genre</dt><dd>{item.category}</dd></>}
-    </dl>
+    </dl>}
   </section>;
   return <><Heading title={item.title} back={() => go(catalogPath)} /><section className={`detail-hero ${isMovie ? 'movie-hero' : ''}`}>
     <Artwork item={item} /><div><h2>{item.title}</h2><p className="muted">{item.id === 'oppenheimer' ? '2023 · 3h 0m · Drama, History' : item.id === 'stranger' ? '2016 · 4 Seasons · Sci-Fi, Drama' : `${isMovie ? item.category : item.meta + ' · ' + item.category}`}</p>
       <div className="actions detail-actions">
-        <IconButton className="detail-icon-action" label={isMovie ? (profile.progress[item.id] > 0 && profile.progress[item.id] < 1 ? 'Resume movie' : 'Play movie') : `Resume S${resumeSeason} E${resumeEpisode}`} onClick={() => isMovie ? start(item) : start(item, `S${resumeSeason} E${resumeEpisode} · ${item.id === 'stranger' && resumeSeason === 3 ? episodes[resumeEpisode - 1] ?? `Episode ${resumeEpisode}` : `Episode ${resumeEpisode}`}`)}><Play fill="currentColor" /></IconButton>
+        <IconButton autoFocus={isMovie} className="detail-icon-action" label={isMovie ? (profile.progress[item.id] > 0 && profile.progress[item.id] < 1 ? 'Resume movie' : 'Play movie') : `Resume S${resumeSeason} E${resumeEpisode}`} onClick={() => isMovie ? start(item) : start(item, `S${resumeSeason} E${resumeEpisode} · ${item.id === 'stranger' && resumeSeason === 3 ? episodes[resumeEpisode - 1] ?? `Episode ${resumeEpisode}` : `Episode ${resumeEpisode}`}`)}><Play fill="currentColor" /></IconButton>
         <IconButton label={active ? `Remove ${item.title} from favorites` : `Add ${item.title} to favorites`} aria-pressed={active} className={`favorite detail-icon-action ${active ? 'is-favorite' : ''}`} onClick={() => favorite(item.id)}><Heart fill={active ? 'currentColor' : 'none'} /></IconButton>
-        <IconButton className="detail-icon-action" label={`Download ${isMovie ? 'movie' : 'series'}`} onClick={() => isMovie ? download(item) : setModal({ type: 'download', id: item.id, scope: 'series' })}><ArrowDown /></IconButton>
+        <IconButton className="detail-icon-action" label={`Download ${isMovie ? 'movie' : 'series'}`} onClick={() => isMovie ? download(item) : setModal({ type: 'download', id: item.id, scope: 'series' })}><DownloadGlyph /></IconButton>
         <IconButton className={`detail-icon-action ${isMovie ? (isWatched(item.id) ? 'selected' : '') : (allWatched ? 'selected' : '')}`} label={isMovie ? (isWatched(item.id) ? 'Mark movie unwatched' : 'Mark movie watched') : (allWatched ? 'Mark series unwatched' : 'Mark series watched')} aria-pressed={isMovie ? isWatched(item.id) : allWatched} disabled={!isMovie && !seriesIds.length} onClick={() => isMovie ? updateProfile(current => ({ ...current, progress: { ...current.progress, [item.id]: isWatched(item.id) ? 0 : 1 } })) : toggleWatched(seriesIds)}>{isMovie ? isWatched(item.id) ? <Eye /> : <EyeOff /> : allWatched ? <Eye /> : <EyeOff />}</IconButton>
-        {!isMovie && !watchNext.includes(item.id) && <IconButton className="detail-icon-action" label={`Add ${item.title} to Watch Next`} onClick={() => updateProfile(current => ({ ...current, watchNext: [...(current.watchNext ?? []), item.id] }))}><Plus size={24} strokeWidth={3} /></IconButton>}
+        {!isMovie && !watchNext.includes(item.id) && <IconButton className="detail-icon-action" label={`Add ${item.title} to Watch Next`} onClick={() => updateProfile(current => ({ ...current, watchNext: [...(current.watchNext ?? []), item.id] }))}><WatchNextGlyph /></IconButton>}
       </div>
       {information}
     </div>
   </section>
   {!isMovie && <div className="episode-layout">
-      <div className="panel season-list"><header><h4>Seasons</h4><IconButton className="detail-icon-action" label={refreshing ? 'Refreshing episodes' : 'Refresh episodes'} disabled={refreshing} onClick={() => { setRefreshing(true); window.setTimeout(() => setRefreshing(false), 650); }}><RefreshCw /></IconButton></header>{Array.from({ length: count }, (_, index) => <Button key={index} primary={season === index + 1} onClick={() => setSeason(index + 1)}>Season {index + 1}<span>{index % 2 ? 9 : 8} Episodes</span></Button>)}</div>
-      <div className="panel episode-list"><header><h4>Season {season} · Episodes</h4><div className="season-actions"><IconButton className={`detail-icon-action ${seasonWatched ? 'selected' : ''}`} label={seasonWatched ? 'Mark season unwatched' : 'Mark season watched'} aria-pressed={seasonWatched} onClick={() => toggleWatched(seasonIds)}>{seasonWatched ? <Eye /> : <EyeOff />}</IconButton><IconButton className="detail-icon-action" label={`Download season ${season}`} onClick={() => setModal({ type: 'download', id: item.id, scope: 'season', season })}><ArrowDown /></IconButton></div></header>
+      <div className="panel season-list"><header><h4>Seasons</h4><IconButton className="detail-icon-action" label={refreshing ? 'Refreshing episodes' : 'Refresh episodes'} disabled={refreshing} onClick={() => { setRefreshing(true); window.setTimeout(() => setRefreshing(false), 650); }}><RefreshCw /></IconButton></header>{Array.from({ length: count }, (_, index) => <Button key={index} primary={season === index + 1} aria-pressed={season === index + 1} autoFocus={season === index + 1} onClick={() => setSeason(index + 1)}>Season {index + 1}<span>{index % 2 ? 9 : 8} Episodes</span></Button>)}</div>
+      <div className="panel episode-list"><header><h4>Season {season} · Episodes</h4><div className="season-actions"><IconButton className={`detail-icon-action ${seasonWatched ? 'selected' : ''}`} label={seasonWatched ? 'Mark season unwatched' : 'Mark season watched'} aria-pressed={seasonWatched} onClick={() => toggleWatched(seasonIds)}>{seasonWatched ? <Eye /> : <EyeOff />}</IconButton><IconButton className="detail-icon-action" label={`Download season ${season}`} onClick={() => setModal({ type: 'download', id: item.id, scope: 'season', season })}><DownloadGlyph /></IconButton></div></header>
       {seasonIds.map((id, index) => {
         const label = item.id === 'stranger' && season === 3 ? episodes[index] : `Episode ${index + 1}`;
         const saved = state.downloads.some(entry => entry.id === id) || (item.id === 'stranger' && season === 3 && index === 0);
@@ -243,7 +245,7 @@ export function Details({ item }: { item: Media }) {
         return <div className={`episode ${current ? 'selected' : ''}`} key={id}>
           <button onClick={() => start(item, `S${season} E${index + 1} · ${label}`)}>{index + 1}. {label} <span>· {index === 2 ? '49' : index === 3 ? '52' : '50'}m</span>{current && <Play size={13} fill="currentColor" />}{saved && <Check size={13} />}</button>
           <IconButton className={`detail-icon-action ${isWatched(id) ? 'selected' : ''}`} label={isWatched(id) ? `Mark ${label} unwatched` : `Mark ${label} watched`} aria-pressed={isWatched(id)} onClick={() => toggleWatched([id])}>{isWatched(id) ? <Eye /> : <EyeOff />}</IconButton>
-          <IconButton className="detail-icon-action" label={saved ? `Open ${label} in Downloads` : `Download ${label}`} onClick={() => saved ? go('downloads') : download(item, id, `S${season} E${index + 1} · Episode`)}><ArrowDown /></IconButton>
+          <IconButton className="detail-icon-action" label={saved ? `Open ${label} in Downloads` : `Download ${label}`} onClick={() => saved ? go('downloads') : download(item, id, `S${season} E${index + 1} · Episode`)}><DownloadGlyph /></IconButton>
         </div>;
       })}
       </div>

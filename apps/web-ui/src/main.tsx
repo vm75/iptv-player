@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown, ChevronDown, Clapperboard, Clock, Film, Heart, House, Menu, Play, Search, Settings, Tv, Users, X } from 'lucide-react';
+import { ChevronDown, Clapperboard, Clock, Film, Heart, House, Menu, Play, Search, Settings, Tv, Users, X } from 'lucide-react';
 import { createRoot } from 'react-dom/client';
 import { ServerApp } from './server-app';
 import { BrowserServer } from './browser-server';
@@ -12,7 +12,7 @@ import { Catchup, Live, Player } from './playback';
 import { SessionContext, useSession, type Modal } from './session';
 import { Downloads, ManageCategories, ModalView, SettingsPage } from './settings';
 import { toggle, useStore, type Profile } from './store';
-import { Button, IconButton } from './ui';
+import { Button, DownloadGlyph, IconButton, MaterialIcon } from './ui';
 import { Pair, YouTube } from './youtube';
 import logoUrl from './logo.png';
 import './styles.css';
@@ -21,7 +21,7 @@ import './tv.css';
 const links = [
   ['home', 'Home', House], ['live', 'Live TV', Tv], ['movies', 'Movies', Film],
   ['series', 'TV Series', Clapperboard], ['youtube', 'YouTube', Play], ['search', 'Search', Search],
-  ['favorites', 'Favorites', Heart], ['history', 'Watch History', Clock], ['downloads', 'Downloads', ArrowDown],
+  ['favorites', 'Favorites', Heart], ['history', 'Watch History', Clock], ['downloads', 'Downloads', House],
   ['settings', 'Settings', Settings],
 ] as const;
 
@@ -49,14 +49,14 @@ function Sidebar({ page, libraryOpen, setLibraryOpen }: { page: string; libraryO
       <IconButton label={mobile ? 'Close navigation' : 'Open navigation'} className="mobile-menu" aria-expanded={mobile} onClick={() => setMobile(!mobile)}>{mobile ? <X /> : <Menu />}</IconButton>
     </div>
     <div className="sidebar-body"><div className="profile-control">
-      <Button ref={profileButton} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><span className="avatar">●</span><strong>{profile.name}</strong><ChevronDown /></Button>
+      <Button ref={profileButton} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><span className="avatar"><MaterialIcon name="person" /></span><strong>{profile.name}</strong><ChevronDown /></Button>
       {expanded && <div className="profile-popover panel">{state.profiles.map((entry, index) => <Button key={index} primary={state.active === index} onClick={() => { setState(current => ({ ...current, active: index })); setExpanded(false); }}>{entry.name}</Button>)}
         <Button onClick={() => visit('settings/Profile Management')}><Users />Manage profiles</Button></div>}
     </div><nav aria-label="Main navigation">{links.filter(([id]) => !compact || !['search', 'favorites', 'history'].includes(id)).map(([id, label, Icon]) =>
-      <a key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={event => { event.preventDefault(); visit(id); }}><Icon /><span>{label}</span></a>)}
+      <a key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={event => { event.preventDefault(); visit(id); }}>{id === 'downloads' ? <DownloadGlyph /> : <Icon />}<span>{label}</span></a>)}
       {compact && <details className="library-nav" open={libraryOpen} onToggle={event => setLibraryOpen(event.currentTarget.open)}><summary>Library</summary>{links.filter(([id]) => ['search', 'favorites', 'history'].includes(id)).map(([id, label, Icon]) =>
         <a key={id} href={`#${id}`} onClick={event => { event.preventDefault(); visit(id); }}><Icon />{label}</a>)}</details>}
-    </nav><div className="connection"><span className={state.portal >= 0 ? 'good' : 'muted'}>●</span>{state.portal >= 0 ? 'Portal connected' : 'Portal disconnected'}</div></div>
+    </nav><div className="connection"><MaterialIcon name="circle" className={`status-dot ${state.portal >= 0 ? 'good' : 'muted'}`} />{state.portal >= 0 ? 'Portal connected' : 'Portal disconnected'}</div></div>
   </aside>;
 }
 

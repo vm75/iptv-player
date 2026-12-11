@@ -3,7 +3,7 @@ import { Circle, ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, 
 import { channels, clock, getMedia, recorded, times, type Media } from './catalog';
 import { Categories, useBrowse } from './library';
 import { useSession } from './session';
-import { ActionDialog, Artwork, Button, Empty, Favorite, Heading, HoldButton, IconButton, Meter, Row } from './ui';
+import { ActionDialog, Artwork, Button, Empty, Favorite, Heading, HoldButton, IconButton, MaterialIcon, Meter, Row } from './ui';
 
 function isTvLayout() {
   return new URLSearchParams(window.location.search).get('layout') === 'tv';
@@ -200,7 +200,7 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
       <section ref={channelList} data-browse-pane="channels" className={`panel channel-list ${list ? 'compact-channels' : ''}`}><h3>{category} {category === 'All Channels' && '(684)'}</h3>
         {available.length ? available.map(item => <div key={item.id} className={`channel-row ${channel.id === item.id ? 'selected' : ''}`}>
           <HoldButton onHold={() => setActionChannel(item)} onClick={() => open(item)}>
-            <small>{String(channels.indexOf(item) + 1).padStart(3, '0')}</small><b>{item.logo}</b><span>{item.title}{item.catchup && <small className="accent">⌁ Catch-up</small>}</span>
+            <small>{String(channels.indexOf(item) + 1).padStart(3, '0')}</small><b>{item.logo || <MaterialIcon name="crop_16_9" />}</b><span>{item.title}{item.catchup && <small className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up</small>}</span>
           </HoldButton><Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />
         </div>) : <Empty />}
         {more}
@@ -259,7 +259,7 @@ export function Catchup() {
   return <><Heading title="Live TV / Catch-up" browseToolbar="heading" back={() => go(`live/${channel.id}`)} />
     <div className="catch-layout"><aside ref={channelList} className="panel catch-channels" data-browse-pane="categories"><h3>Catch-up channels</h3><small>Only channels with recordings</small>
       {available.length ? available.map(item => <div className={item.id === channel.id ? 'selected' : ''} key={item.id}><Row title={item.title} detail="Catch-up available" open={() => go(`catchup/${item.id}`)} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} /></div>) : <Empty />}
-    </aside><section className="panel guide" data-browse-pane="results"><h2>{channel.title}</h2><p className="accent">⌁ Catch-up available · Up to 7 days (example)</p>
+    </aside><section className="panel guide" data-browse-pane="results"><h2>{channel.title}</h2><p className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up available · Up to 7 days (example)</p>
       <div className="dates" data-browse-toolbar="results"><IconButton label="Previous day" disabled={day === 0} onClick={() => setDay(day - 1)}><ChevronLeft /></IconButton>
         {dates.map((date, index) => <Button key={date} primary={index === day} aria-pressed={index === day} onClick={() => setDay(index)}>{date}</Button>)}
         <IconButton label="Next day" disabled={day === dates.length - 1} onClick={() => setDay(day + 1)}><ChevronRight /></IconButton>
@@ -323,7 +323,7 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
       <PlaybackOverlay
         title={item.title}
         episode={episode}
-        subtitle={catchup ? <small className="accent">⌁ CATCH-UP · {Number(route[3] ?? 5) === 5 ? 'Mon Dec 7' : dates[Number(route[3])]} · {times[index]}</small> : undefined}
+        subtitle={catchup ? <small className="accent"><MaterialIcon name="history" className="inline-icon" />CATCH-UP · {Number(route[3] ?? 5) === 5 ? 'Mon Dec 7' : dates[Number(route[3])]} · {times[index]}</small> : undefined}
         headerRight={catchup ? <Button onClick={() => go(`live/${item.id}`)}>Go live</Button> : undefined}
         footerTitle={catchup ? title : undefined}
         surfaceColor={catchup ? item.color : '#3c263a'}
@@ -352,7 +352,7 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
   return <div ref={frame} className={`player ${mode} ${showQueue ? 'with-queue' : ''}`}>
     <header><div><h1><IconButton label="Back" onClick={back}><ChevronLeft /></IconButton>{item.title}</h1>
       <small>YouTube · {item.category}</small></div>
-      {showQueue && <small className="good">● Phone connected · Living Room TV</small>}
+      {showQueue && <small className="good"><MaterialIcon name="circle" className="status-dot" />Phone connected · Living Room TV</small>}
     </header>
     <div className="player-content"><div className="video-surface" style={{ backgroundColor: item.color }}>
       {captions && <span className="caption">[Simulated playback]</span>}

@@ -47,9 +47,13 @@ Use icon-only controls for the title actions. Size any remaining text buttons to
 
 Movie details provide Play or Resume, Watched, Download, and Favorite. Resume continues the movie from its saved position. Watched toggles the movie's watched state. A movie download queues the selected movie.
 
+When movie details open, focus Play or Resume. Up from the title action toolbar moves to Back; Down from Back returns to the toolbar. Left from the toolbar moves to Movies in the sidebar. Left from Back does not move focus.
+
 Series details provide Resume, Watched, Download series, Add to Watch Next, and Favorite. Hide Add to Watch Next once the series is already tracked; removal is available from Watch Next. Resume chooses the last incomplete episode in season and episode order, including its saved position when present. If there is no incomplete episode, choose the next unwatched episode. If every episode is watched, restart the first episode. For watched-state controls, a series or season is unwatched if at least one of its episodes is unwatched. Activating the control marks every episode at that level watched when any are unwatched; otherwise it marks every episode unwatched. Keep the same toggle at series, season, and episode levels. Disable series and season watched toggles until the episode list is complete, so an incomplete catalog is not mistaken for a fully watched series or season.
 
 Provide downloads at series, season, and episode levels. Series and season download controls queue the corresponding scope; episode controls queue that episode. Confirm before queuing a whole series or season, and allow an episode download to queue directly. Always show the Refresh episodes icon at the top right of the Seasons panel. While a refresh is running, indicate progress and prevent duplicate requests; on failure, expose Retry.
+
+When a series opens, focus its selected season. Left from the Seasons panel returns focus to TV Shows in the sidebar; Right enters the selected season's episode list, and Left from an episode row returns to that season. Up from a season row moves to Refresh episodes, then Show more when available, the title action controls, and Back to TV Shows. Up from the episode list starts at Show more when available, then moves through the title actions to Back to TV Shows.
 
 Live TV details keep channel selection as an inset preview. Provide Play, Record, Favorite, and Catch-up when the selected channel supports it. Do not show series watched or resume controls for live channels.
 

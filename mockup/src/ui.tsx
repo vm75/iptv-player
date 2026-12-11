@@ -33,6 +33,34 @@ export function IconButton({ label, children, ...props }: ButtonHTMLAttributes<H
   return <Button {...props} className={`icon-button ${props.className ?? ''}`} aria-label={label} title={label}>{children}</Button>;
 }
 
+const materialPaths = {
+  download: 'M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z',
+  playlist_add: 'M14 10H2v2h12v-2zm0-4H2v2h12V6zm0 8H2v2h12v-2zm8-1v2h-4v4h-2v-4h-4v-2h4V7h2v4h4z',
+  history: 'M13 3a9 9 0 0 0-9 9H1l4 4 4-4H6a7 7 0 1 1 2.05 4.95l-1.42 1.42A9 9 0 1 0 13 3zm-1 5v5l4.25 2.52.77-1.28-3.52-2.09V8z',
+  person: 'M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z',
+  check_box: 'M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-9 14-5-5 1.41-1.41L10 14.17l7.59-7.58L19 8l-9 9z',
+  check_box_outline_blank: 'M19 5v14H5V5h14m0-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z',
+  pause: 'M6 5h4v14H6zm8 0h4v14h-4z',
+  play_arrow: 'M8 5v14l11-7z',
+  close: 'M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z',
+  refresh: 'M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.93 9h-2.02A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z',
+  crop_16_9: 'M3 5v14h18V5H3zm16 12H5V7h14v10z',
+  arrow_upward: 'M4 12l1.41 1.41L11 7.83V20h2V7.83l5.59 5.58L20 12l-8-8-8 8z',
+  arrow_downward: 'M20 12l-1.41-1.41L13 16.17V4h-2v12.17l-5.59-5.58L4 12l8 8 8-8z',
+  radio_button_checked: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 15a5 5 0 1 1 0-10 5 5 0 0 1 0 10z',
+  radio_button_unchecked: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16z',
+} as const;
+export type MaterialIconName = keyof typeof materialPaths | 'circle';
+
+export function MaterialIcon({ name, className = '' }: { name: MaterialIconName; className?: string }) {
+  return <svg className={`material-icon ${className}`} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    {name === 'circle' ? <circle cx="12" cy="12" r="6" /> : <path d={materialPaths[name]} />}
+  </svg>;
+}
+
+export function DownloadGlyph() { return <MaterialIcon name="download" />; }
+export function WatchNextGlyph() { return <MaterialIcon name="playlist_add" />; }
+
 export function Filter({ label, value, change }: { label: string; value: string; change: (value: string) => void }) {
   return <label className="filter"><Search size={16} /><input aria-label={label.replace(/…|\.\.\./g, '')} type="search" placeholder={label} value={value} onChange={event => change(event.target.value)} /></label>;
 }

@@ -191,6 +191,10 @@ export function useDirectionalFocus() {
               const firstCard = [...home.querySelectorAll('.rail')].flatMap(rail => controls(rail))[0];
               return move(firstCard);
             }
+            const selectedSeason = main?.querySelector<HTMLElement>('.season-list [aria-pressed="true"]');
+            if (selectedSeason) return move(selectedSeason);
+            const moviePlay = main?.querySelector<HTMLElement>('.detail-hero.movie-hero .actions button:not(:disabled)');
+            if (moviePlay) return move(moviePlay);
             if (category || result) return enterPane(category ?? result);
             const mainControls = main ? controls(main) : [];
             const activeTab = mainControls.find(item => item.matches('.settings-nav [aria-pressed="true"], .tabs [aria-pressed="true"]'));
@@ -345,31 +349,81 @@ export function useDirectionalFocus() {
       }
 
       const detailActions = active.closest('.detail-hero .actions');
+      const movieDetails = document.querySelector('.detail-hero.movie-hero');
       if (dx && detailActions) {
         const actions = candidates.filter(element => detailActions.contains(element));
-        const next = actions[actions.indexOf(active) + dx];
+        const index = actions.indexOf(active);
+        const next = movieDetails && dx < 0 && index === 0
+          ? document.querySelector<HTMLElement>('.sidebar nav [aria-current="page"]')
+          : actions[index + dx];
         if (next) focus(next);
         event.preventDefault();
         return;
       }
 
-      const seasonList = active.closest('.season-list');
       const episodeLayout = active.closest('.episode-layout');
-      if (dx > 0 && seasonList && episodeLayout) {
-        const first = candidates.find(element => episodeLayout.contains(element) && element.matches('.episode-list :is(.row-main, .episode > button:first-child)'));
-        if (first) focus(first);
+      const seasonList = active.closest('.season-list');
+      const episodeList = active.closest('.episode-list');
+      const episodeRow = active.closest('.episode-list :is(.row, .episode)');
+      const activeSidebarEntry = document.querySelector<HTMLElement>('.sidebar nav [aria-current="page"]');
+      const season = episodeLayout && candidates.find(element => episodeLayout.contains(element) && element.matches('.season-list [aria-pressed="true"]'));
+      const firstEpisode = episodeLayout && candidates.find(element => episodeLayout.contains(element) && element.matches('.episode-list :is(.row-main, .episode > button:first-child)'));
+      const showMore = candidates.find(element => element.matches('.detail-hero .synopsis-toggle'));
+      const detailsToolbar = active.closest('.detail-hero .actions');
+      const actionBar = document.querySelector('.detail-hero .actions');
+      const detailActionButtons = actionBar ? candidates.filter(element => actionBar.contains(element)) : [];
+      const showEpisodeLayout = document.querySelector('.episode-layout');
+      const backToShows = candidates.find(element => element.matches('.heading.with-back .icon-button'));
+      if ((showEpisodeLayout || movieDetails) && active === backToShows && dy > 0) {
+        if (detailActionButtons[0]) focus(detailActionButtons[0]);
         event.preventDefault();
         return;
       }
-      const episodeRow = active.closest('.episode-list :is(.row, .episode)');
+      if (movieDetails && active === backToShows && dx < 0) {
+        event.preventDefault();
+        return;
+      }
+      if (episodeLayout && dy < 0 && seasonList) {
+        const refresh = candidates.find(element => element.matches('.season-list header .icon-button'));
+        const target = active === refresh ? showMore ?? detailActionButtons[0] ?? backToShows : refresh ?? showMore ?? detailActionButtons[0] ?? backToShows;
+        if (target) focus(target);
+        event.preventDefault();
+        return;
+      }
+      if (episodeLayout && dy < 0 && episodeList) {
+        const target = showMore ?? detailActionButtons[0] ?? backToShows;
+        if (target) focus(target);
+        event.preventDefault();
+        return;
+      }
+      if (showMore && active === showMore && dy < 0) {
+        const target = detailActionButtons[0] ?? backToShows;
+        if (target) focus(target);
+        event.preventDefault();
+        return;
+      }
+      if (detailsToolbar && dy < 0) {
+        if (backToShows) focus(backToShows);
+        event.preventDefault();
+        return;
+      }
+      if (dx && seasonList) {
+        const target = dx < 0 ? activeSidebarEntry : firstEpisode;
+        if (target) focus(target);
+        event.preventDefault();
+        return;
+      }
+      if (episodeLayout && dx && episodeList && !episodeRow) {
+        const target = dx < 0 ? season : firstEpisode;
+        if (target) focus(target);
+        event.preventDefault();
+        return;
+      }
       if (dx && episodeRow && episodeLayout) {
         const rowControls = candidates.filter(element => episodeRow.contains(element));
         const next = rowControls[rowControls.indexOf(active) + dx];
         if (next) focus(next);
-        else if (dx < 0) {
-          const season = candidates.find(element => episodeLayout.contains(element) && element.matches('.season-list [aria-pressed="true"]'));
-          if (season) focus(season);
-        }
+        else if (dx < 0 && season) focus(season);
         event.preventDefault();
         return;
       }

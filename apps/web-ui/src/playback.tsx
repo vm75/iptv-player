@@ -7,7 +7,7 @@ import { isTv, usePlayback } from './platform';
 import { createSegmentSkipper, normalizeSegments } from './segments';
 import { Categories, useBrowse } from './library';
 import { matches, useSession } from './session';
-import { Artwork, Button, Empty, Favorite, Filter, Heading, IconButton, Meter, Row } from './ui';
+import { Artwork, Button, Empty, Favorite, Filter, Heading, IconButton, MaterialIcon, Meter, Row } from './ui';
 
 function fullscreen(element: HTMLElement | null) {
   if (document.fullscreenElement) void document.exitFullscreen()?.catch(() => {});
@@ -93,7 +93,7 @@ export function Live() {
       <section className={`panel channel-list ${list ? 'compact-channels' : ''}`}><h3>{category} {category === 'All Channels' && '(684)'}</h3>
         {available.length ? available.map(item => <div key={item.id} className={`channel-row ${channel.id === item.id ? 'selected' : ''}`}>
           <button onFocus={() => { if (!native) open(item); }} onClick={event => { open(item); setPlaying(true); if (!native) toggleTvFullscreen(event.currentTarget); }}>
-            <small>{String(channels.indexOf(item) + 1).padStart(3, '0')}</small><b>{item.logo}</b><span>{item.title}{item.catchup && <small className="accent">⌁ Catch-up</small>}</span>
+            <small>{String(channels.indexOf(item) + 1).padStart(3, '0')}</small><b>{item.logo || <MaterialIcon name="crop_16_9" />}</b><span>{item.title}{item.catchup && <small className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up</small>}</span>
           </button><Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />
         </div>) : <Empty />}
       </section>
@@ -130,7 +130,7 @@ export function Catchup() {
     <div className="catch-layout"><aside className="panel catch-channels"><h3>Catch-up channels</h3><small>Only channels with recordings</small>
       <Filter label="Filter channels..." value={text} change={setText} />
       {available.length ? available.map(item => <div className={item.id === channel.id ? 'selected' : ''} key={item.id}><Row title={item.title} detail="Catch-up available" open={() => go(`catchup/${item.id}`)} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} /></div>) : <Empty />}
-    </aside><section className="panel guide"><h2>{channel.title}</h2><p className="accent">⌁ Catch-up available · Up to 7 days (example)</p>
+    </aside><section className="panel guide"><h2>{channel.title}</h2><p className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up available · Up to 7 days (example)</p>
       <div className="dates"><IconButton label="Previous day" disabled={day === 0} onClick={() => setDay(day - 1)}><ChevronLeft /></IconButton>
         {dates.map((date, index) => <Button key={date} primary={index === day} onClick={() => setDay(index)}>{date}</Button>)}
         <IconButton label="Next day" disabled={day === dates.length - 1} onClick={() => setDay(day + 1)}><ChevronRight /></IconButton>
@@ -279,9 +279,9 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
   const navigatePlayback = usePlaybackFocus();
   return <div ref={frame} onKeyDown={navigatePlayback} className={`player ${mode} ${showQueue ? 'with-queue' : ''} ${full ? 'tv-fullscreen' : ''}`}>
     <header><div><h1><IconButton label="Back" onClick={leave}><ChevronLeft /></IconButton>{item.title}{episode && <span>{episode}</span>}</h1>
-      {catchup && <small className="accent">⌁ CATCH-UP · {Number(route[3] ?? 5) === 5 ? 'Mon Dec 7' : dates[Number(route[3])]} · {times[index]}</small>}
+      {catchup && <small className="accent"><MaterialIcon name="history" className="inline-icon" />CATCH-UP · {Number(route[3] ?? 5) === 5 ? 'Mon Dec 7' : dates[Number(route[3])]} · {times[index]}</small>}
       {youtube && <small>YouTube · {item.category}</small>}</div>
-      {catchup ? <Button onClick={() => go(`live/${item.id}`)}>Go live</Button> : youtube ? (showQueue && <small className="good">● Phone connected · Living Room TV</small>) : <div className="tools">
+      {catchup ? <Button onClick={() => go(`live/${item.id}`)}>Go live</Button> : youtube ? (showQueue && <small className="good"><MaterialIcon name="circle" className="status-dot" />Phone connected · Living Room TV</small>) : <div className="tools">
         <IconButton label="Captions" disabled={!!actual && !actual.subtitles.length} aria-pressed={captionOn} onClick={toggleCaptions}><Captions /></IconButton>
         <IconButton label={isMuted ? 'Unmute' : 'Mute'} onClick={() => native ? native.send({ type: 'setMute', value: !isMuted }) : setMuted(!muted)}>{isMuted ? <VolumeX /> : <Volume2 />}</IconButton>
         <IconButton label={full ? 'Exit fullscreen' : 'Fullscreen'} onClick={toggleFullscreen}>{full ? <Minimize /> : <Maximize />}</IconButton>
