@@ -161,6 +161,39 @@ export function useDirectionalFocus() {
           move(target);
         }
 
+        if (axis && category?.matches('.catch-channels') && result?.matches('.guide')) {
+          const [horizontal, vertical] = axis;
+          const dates = result.querySelector('.dates');
+          const selectedChannel = category.querySelector<HTMLElement>('.selected .row-main')
+            ?? category.querySelector<HTMLElement>('.row-main');
+          const firstRecordingControl = result.querySelector<HTMLElement>('.program, [role="alert"] button');
+
+          if (toolbar && toolbar === top) {
+            const origin = toolbarOrigins.get(toolbar);
+            return move(vertical > 0 ? (origin?.isConnected ? origin : selectedChannel) : undefined);
+          }
+          if (category.contains(active) && horizontal > 0) {
+            if (firstRecordingControl) return enterPane(result);
+            paneOrigins.set(result, active);
+            return enterToolbar(dates);
+          }
+          if (dates && toolbar === dates && vertical > 0) {
+            const origin = toolbarOrigins.get(dates);
+            if (firstRecordingControl) return move(origin && result.contains(origin) ? origin : firstRecordingControl);
+            const channelOrigin = paneOrigins.get(result);
+            return move(channelOrigin?.isConnected ? channelOrigin : selectedChannel);
+          }
+          if (result.contains(active) && !toolbar) {
+            const row = active.closest('.catchup-program');
+            if (vertical < 0 && !row?.previousElementSibling?.matches('.catchup-program')) return enterToolbar(dates);
+            if (horizontal < 0) {
+              const origin = paneOrigins.get(result);
+              return move(origin?.isConnected ? origin : selectedChannel);
+            }
+            if (horizontal > 0) return move(row ? directionalTarget(active, controls(row), axis, true) : undefined);
+          }
+        }
+
         if (toolbar) {
           const items = controls(toolbar);
           const index = items.indexOf(active);

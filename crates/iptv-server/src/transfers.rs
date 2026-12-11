@@ -17,7 +17,11 @@ fn row(job: Transfer) -> Value {
         TransferState::Queued => "queued", TransferState::Running => "running", TransferState::Stopping => "stopping",
         TransferState::Complete => "complete", TransferState::Failed => "failed", TransferState::Canceled => "canceled",
     };
-    json!({"id":job.id,"title":job.title,"kind":job.target.kind(),"state":state,"bytes":job.bytes,"error":job.error})
+    let mut value = json!({"id":job.id,"title":job.title,"kind":job.target.kind(),"state":state,"bytes":job.bytes,"error":job.error});
+    if let TransferTarget::Catchup { channel, channel_title, start, .. } = &job.target {
+        value["archive"] = json!({"channel":channel,"channel_title":channel_title,"start":start});
+    }
+    value
 }
 
 pub async fn maintain(app: Shared, grant: Grant) {
@@ -42,9 +46,9 @@ pub(crate) async fn allow_saved(app:&App,grant:&Grant,id:i64)->Result<()> {
     let (account,profile)=(app.portal(grant).key.clone(),grant.profile);
     let allowed=app.reads.run(move|db|{
         let job=db.transfer(&account,id)?;
-        match job.target {
-            TransferTarget::Live(channel)=>db.adult_channel(profile,&channel).map(|adult|!adult),
-            _=>Ok(true),
+        match job.target.channel_id() {
+            Some(channel)=>db.adult_channel(profile,channel).map(|adult|!adult),
+            None=>Ok(true),
         }
     }).await.map_err(|_|Error::missing())?;
     if allowed { Ok(()) } else { Err(Error::missing()) }
@@ -58,7 +62,7 @@ pub async fn list(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<
         app.reads.run(move|db|{
             let mut visible=Vec::new();
             for job in jobs {
-                if let TransferTarget::Live(ref channel)=job.target {
+                if let Some(channel)=job.target.channel_id() {
                     if db.adult_channel(profile,channel)? { continue; }
                 }
                 visible.push(job);
@@ -71,20 +75,37 @@ pub async fn list(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Enqueue { kind: String, id: String, season: Option<String>, episode: Option<String> }
+pub struct Enqueue {
+    kind: String, id: String, season: Option<String>, episode: Option<String>,
+    date: Option<String>, program: Option<String>,
+}
 
 pub async fn enqueue(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<Enqueue>) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
     let worker = worker(&app,&grant)?;
-    if !matches!(q.kind.as_str(),"movie"|"series"|"live") || (q.kind != "series" && (q.season.is_some() || q.episode.is_some()))
+    if !matches!(q.kind.as_str(),"movie"|"series"|"live"|"catchup") || (q.kind != "series" && (q.season.is_some() || q.episode.is_some()))
+        || (q.kind == "catchup" && (q.date.is_none() || q.program.is_none()))
+        || (q.kind != "catchup" && (q.date.is_some() || q.program.is_some()))
         || (q.episode.is_some() && q.season.is_none())
         || q.season.as_deref().is_some_and(|id| !api::identifier(id))
         || q.episode.as_deref().is_some_and(|id| !api::identifier(id)) { return Err(Error::invalid()); }
-    let mut entry = media::visible(&app,&grant,&q.kind,&q.id).await?;
+    let mut entry = if q.kind == "catchup" {
+        media::archive_channel(&app, &grant, &q.id).await?
+    } else {
+        media::visible(&app, &grant, &q.kind, &q.id).await?
+    };
     let portal = app.portal(&grant);
     let mut connection = tokio::time::timeout(Duration::from_secs(10),portal.lock()).await.map_err(|_|Error::busy())?;
     portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
     worker.connected(portal.key.clone());
+    if let (Some(date), Some(program)) = (q.date, q.program) {
+        let archive = media::archive_guide(&portal, grant.profile, q.id, date.clone()).await?;
+        let programme = archive.into_iter().find(|row| row.id == program).ok_or_else(Error::missing)?;
+        let id = worker.enqueue_catchup(portal.key.clone(), entry.item, date, programme)
+            .await.map_err(|_|Error::internal())?;
+        app.events.publish(grant.account, None, "transfers");
+        return Ok(Json(json!({"id":id})));
+    }
     let episode = if q.kind == "series" {
         let movie = media::series_id(&entry);
         if let (Some(season),Some(id)) = (q.season.as_ref(),q.episode.as_ref()) {

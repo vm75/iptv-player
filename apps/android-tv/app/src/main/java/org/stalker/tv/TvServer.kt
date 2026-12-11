@@ -391,6 +391,7 @@ internal class TvServer(private val context: Context) {
     }
 
     fun close() {
+        if (closed) return
         closed = true
         disconnect()
         releaseAll()

@@ -196,10 +196,17 @@ class TvActivity : ComponentActivity() {
         view.destroy()
     }
 
+    private fun exitApp() {
+        if (::player.isInitialized) player.close()
+        if (::server.isInitialized) server.close()
+        destroyWebView()
+        finishAndRemoveTask()
+    }
+
     private fun goBack() {
         val view = web
         if (view == null) {
-            finish()
+            exitApp()
             return
         }
         if (handlingBack) return
@@ -207,7 +214,7 @@ class TvActivity : ComponentActivity() {
         view.evaluateJavascript("window.stalkerBack ? window.stalkerBack() : false") { handled ->
             if (web === view) {
                 handlingBack = false
-                if (handled != "true") finish()
+                if (handled != "true") exitApp()
             }
         }
     }

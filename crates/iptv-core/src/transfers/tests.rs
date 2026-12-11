@@ -357,6 +357,20 @@ async fn captures_http_movie_hls_episode_and_live_recording() {
         )
         .unwrap()
         .id;
+    let catchup = queue
+        .enqueue_catchup(
+            "fixture".into(),
+            item("live", "20"),
+            "2023-11-14".into(),
+            iptv_providers::stalker::ArchiveProgram {
+                id: "101".into(),
+                title: "Archived show".into(),
+                start: 1700000000,
+                end: 1700001800,
+            },
+        )
+        .await
+        .unwrap();
     queue.connected("fixture".into());
     let live = queue
         .enqueue("fixture".into(), select(item("live", "20")))
@@ -367,7 +381,7 @@ async fn captures_http_movie_hls_episode_and_live_recording() {
     assert!(competing
         .iter()
         .any(|job| job.id == movie && job.state == TransferState::Running));
-    for id in [movie, episode, group_episode] {
+    for id in [movie, episode, group_episode, catchup] {
         wait_for(&queue, "fixture", id, TransferState::Complete).await;
     }
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -395,7 +409,7 @@ async fn captures_http_movie_hls_episode_and_live_recording() {
     stop_server.store(true, Ordering::Relaxed);
     http.join().unwrap();
     let mut recording_path = None;
-    for id in [movie, episode, group_episode, live] {
+    for id in [movie, episode, group_episode, catchup, live] {
         let (_, path) = queue.offline("fixture".into(), id).await.unwrap();
         let filename = path.file_name().unwrap().to_str().unwrap();
         if id == movie {
@@ -404,6 +418,8 @@ async fn captures_http_movie_hls_episode_and_live_recording() {
             assert_eq!(filename, "Fixture Show-S07E02.mkv");
         } else if id == group_episode {
             assert_eq!(filename, "Fixture Show-S07E03.mkv");
+        } else if id == catchup {
+            assert_eq!(filename, "live 20 - Archived show-2023-11-14.mkv");
         } else {
             let timestamp = filename
                 .strip_prefix("live 20-")
@@ -441,6 +457,7 @@ async fn captures_http_movie_hls_episode_and_live_recording() {
     assert!(requests
         .iter()
         .any(|url| url.contains("action=create_link") && url.contains("series=2")));
+    assert!(requests.iter().any(|url| url.contains("action=create_link") && url.contains("type=tv_archive")));
     assert!(!requests
         .iter()
         .any(|url| url.contains("action=set_last_id")));
@@ -500,6 +517,9 @@ fn serve(
             serde_json::json!({"token":"test-token"})
         } else if url.contains("action=get_profile") {
             serde_json::json!({"id":"fixture"})
+        } else if url.contains("action=get_simple_data_table") {
+            serde_json::json!({"data":[{"id":"101","ch_id":"20","name":"Archived show","mark_archive":1,
+                "start_timestamp":1700000000_i64,"stop_timestamp":1700001800_i64}]})
         } else if url.contains("action=get_ordered_list") {
             if url.contains("movie_id=40&season_id=0&episode_id=0") {
                 serde_json::json!({"data":[{"id":"50","is_season":true,"season_number":"7","name":"Season 7"}]})
@@ -514,6 +534,8 @@ fn serve(
         } else if url.contains("action=create_link") {
             let path = if url.contains("type=itv") {
                 "/live"
+            } else if url.contains("type=tv_archive") {
+                "/episode.m3u8"
             } else if url.contains("series=2") || url.contains("series=3") {
                 "/episode.m3u8"
             } else {

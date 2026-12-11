@@ -201,10 +201,33 @@ export function Row({ title, detail, open, trailing, leading, onFocus, onHold }:
   const timer = useRef<number | undefined>(undefined);
   const held = useRef(false);
   const clear = () => { window.clearTimeout(timer.current); timer.current = undefined; };
+  const startHold = () => {
+    if (!onHold) return;
+    held.current = false;
+    clear();
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined;
+      held.current = true;
+      onHold();
+    }, 550);
+  };
   const holdHandlers = onHold ? {
-    onPointerDown: () => { held.current = false; clear(); timer.current = window.setTimeout(() => { held.current = true; onHold(); }, 550); },
+    onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      if (!event.repeat) startHold();
+    },
+    onKeyUp: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (event.key !== 'Enter' || timer.current === undefined) return;
+      event.preventDefault();
+      clear();
+      event.currentTarget.click();
+    },
+    onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => { if (event.button === 0) startHold(); },
     onPointerUp: clear,
     onPointerLeave: clear,
+    onPointerCancel: clear,
+    onBlur: clear,
     onContextMenu: (event: React.MouseEvent) => { event.preventDefault(); held.current = true; clear(); onHold(); },
   } : {};
   const activate = (event: MouseEvent<HTMLButtonElement>) => {

@@ -11,6 +11,13 @@ pub enum TransferTarget {
         number: Option<String>,
     },
     Live(String),
+    Catchup {
+        channel: String,
+        date: String,
+        program: String,
+        channel_title: String,
+        start: i64,
+    },
 }
 
 impl TransferTarget {
@@ -19,18 +26,32 @@ impl TransferTarget {
             Self::Movie(_) => "movie",
             Self::Episode { .. } => "episode",
             Self::Live(_) => "live",
+            Self::Catchup { .. } => "catchup",
         }
     }
 
     pub fn media_id(&self) -> String {
         match self {
             Self::Movie(id) | Self::Live(id) => id.clone(),
+            Self::Catchup {
+                channel,
+                date,
+                program,
+                ..
+            } => serde_json::json!([channel, date, program]).to_string(),
             Self::Episode {
                 movie,
                 season,
                 episode,
                 ..
             } => serde_json::json!([movie, season, episode]).to_string(),
+        }
+    }
+
+    pub fn channel_id(&self) -> Option<&str> {
+        match self {
+            Self::Live(channel) | Self::Catchup { channel, .. } => Some(channel),
+            _ => None,
         }
     }
 }
@@ -56,7 +77,7 @@ pub struct Transfer {
     pub filename: Option<String>,
 }
 
-const FIELDS: &str = "id,title,kind,media_id,episode_number,state,bytes,error,filename";
+const FIELDS: &str = "id,title,kind,media_id,episode_number,state,bytes,error,filename,archive_channel_title,archive_start";
 
 fn insert_transfer(
     db: &Connection,
@@ -68,26 +89,40 @@ fn insert_transfer(
         TransferTarget::Episode { number, .. } => number.as_deref(),
         _ => None,
     };
+    let (channel_title, start) = match target {
+        TransferTarget::Catchup { channel_title, start, .. } => (Some(channel_title), Some(start)),
+        _ => (None, None),
+    };
     db.execute(
-        "INSERT OR IGNORE INTO transfers(account,kind,media_id,episode_number,title) VALUES(?1,?2,?3,?4,?5)",
-        params![account, target.kind(), target.media_id(), number, title],
+        "INSERT OR IGNORE INTO transfers(account,kind,media_id,episode_number,title,archive_channel_title,archive_start)
+         VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![account, target.kind(), target.media_id(), number, title, channel_title, start],
     )
 }
 
 fn row(r: &Row<'_>) -> Result<Transfer> {
     let kind: String = r.get(2)?;
     let media_id: String = r.get(3)?;
+    let identity = || {
+        serde_json::from_str(&media_id).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
+        })
+    };
     let target = match kind.as_str() {
         "movie" => TransferTarget::Movie(media_id),
         "live" => TransferTarget::Live(media_id),
+        "catchup" => {
+            let [channel, date, program] = identity()?;
+            TransferTarget::Catchup {
+                channel,
+                date,
+                program,
+                channel_title: r.get(9)?,
+                start: r.get(10)?,
+            }
+        }
         "episode" => {
-            let [movie, season, episode] = serde_json::from_str(&media_id).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    3,
-                    rusqlite::types::Type::Text,
-                    Box::new(e),
-                )
-            })?;
+            let [movie, season, episode] = identity()?;
             TransferTarget::Episode {
                 movie,
                 season,
@@ -291,7 +326,7 @@ impl Library {
         let sql =
             format!("SELECT {FIELDS},account FROM transfers WHERE state IN ('running','stopping')");
         let mut stmt = self.db.prepare(&sql)?;
-        let rows = stmt.query_map([], |r| Ok((r.get(9)?, row(r)?)))?;
+        let rows = stmt.query_map([], |r| Ok((r.get("account")?, row(r)?)))?;
         rows.collect()
     }
 

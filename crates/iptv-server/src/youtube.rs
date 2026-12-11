@@ -526,7 +526,7 @@ async fn set_flag(app: Shared, headers: HeaderMap, input: FlagChange, key: &'sta
             queue.retain(|row| row.id != input.id);
             db.set_preference(grant.profile,QUEUE_KEY,&queue_json(&queue))?;
         }
-        events.publish(grant.account,Some(grant.profile),"watch");
+        events.publish(grant.account,Some(grant.profile),"youtube");
         Ok::<_,rusqlite::Error>(())
     }).await.map_err(|_| Error::internal())?;
     Ok(Json(json!({"updated":true})))
@@ -749,7 +749,7 @@ pub async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(i
         let mut hidden=read_ids(db.preference(grant.profile,HIDDEN_KEY)?);
         if input.action=="hide"{hidden.insert(input.id);}else{hidden.remove(&input.id);}
         db.set_preference(grant.profile,HIDDEN_KEY,&serde_json::to_string(&hidden).expect("serializable IDs"))?;
-        events.publish(grant.account,Some(grant.profile),"watch");
+        events.publish(grant.account,Some(grant.profile),"youtube");
         Ok::<_,rusqlite::Error>(())
     }).await.map_err(|_|Error::internal())?;
     Ok(Json(json!({"updated":true})))
@@ -781,7 +781,7 @@ pub async fn set_queue(State(app): State<Shared>, headers: HeaderMap, Json(input
             rows.push(Queued{id:input.id,added:epoch()});
         } else if !input.add { rows.retain(|row| row.id!=input.id); }
         db.set_preference(profile,QUEUE_KEY,&queue_json(&rows))?;
-        events.publish(account_id,Some(profile),"watch");
+        events.publish(account_id,Some(profile),"youtube");
         Ok(false)
     }).await.map_err(|_| Error::internal())?;
     if full { return Err(Error::conflict()); }

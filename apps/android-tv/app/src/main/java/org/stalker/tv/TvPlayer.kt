@@ -57,6 +57,7 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     private var aspect = "fit"
     private var bounds: JSONObject? = null
     private var surfaceClipPending = false
+    private var closed = false
     private var lastState: String? = null
     private val tick = object : Runnable {
         override fun run() {
@@ -365,6 +366,8 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     }
 
     fun close() {
+        if (closed) return
+        closed = true
         reply = null
         handler.removeCallbacksAndMessages(null)
         if (engine.isInitialized()) {

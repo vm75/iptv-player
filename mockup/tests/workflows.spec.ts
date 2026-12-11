@@ -96,7 +96,7 @@ test('live guide, replay and media watch progress survive reload', async ({ page
   }
 
   await page.goto('/#live/sky');
-  const playChannel = page.getByRole('button', { name: 'Play', exact: true });
+  const playChannel = page.getByRole('button', { name: 'Play channel', exact: true });
   await playChannel.click();
   await expect(page.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
   await expect(page.locator('.overlay-header .live-badge')).toHaveText('LIVE');
@@ -104,12 +104,12 @@ test('live guide, replay and media watch progress survive reload', async ({ page
   await expect(page.getByRole('button', { name: 'Fullscreen', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(playChannel).toBeFocused();
-  await page.getByRole('button', { name: 'Catch-up', exact: true }).click();
+  await page.getByRole('button', { name: 'Open catch-up', exact: true }).click();
   await expect(page.getByRole('button', { name: /^Sky Sports Main Event HD/ })).toBeFocused();
   await expect(page.getByRole('button', { name: 'Go to live TV' })).toHaveCount(0);
   await expect(page.getByRole('searchbox')).toHaveCount(0);
   await page.getByRole('button', { name: 'Sun 6' }).click();
-  await page.getByRole('button', { name: /Classic Match/ }).click();
+  await page.getByRole('button', { name: 'Watch Premier League: Classic Match', exact: true }).click();
   await expect(page.getByText(/CATCH-UP.*Sun 6/)).toBeVisible();
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
   await seekAndWaitForCheckpoint('catch-sky-3-4', 1234);
@@ -159,6 +159,20 @@ test('browse toolbar sorts both favorite groups and restores focus when closed',
   await expect(titles.nth(2)).toHaveText('All Pass');
   await pin.uncheck();
   await expect(titles.nth(0)).toHaveText('All Pass');
+});
+
+test('catch-up icon actions allow queuing a programme with the remote', async ({ page }) => {
+  await page.goto('/?layout=tv#catchup/sky');
+  const watch = page.getByRole('button', { name: 'Watch Premier League: Classic Match', exact: true });
+  const download = page.getByRole('button', { name: 'Download Premier League: Classic Match', exact: true });
+  await expect(watch).toHaveText(/Classic Match$/);
+  await expect(download).toBeEmpty();
+  await watch.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(download).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.getByRole('link', { name: 'Downloads' }).click();
+  await expect(page.locator('.download-row').filter({ hasText: 'Premier League: Classic Match' })).toContainText('Sky Sports Main Event HD');
 });
 
 test('download confirmation, queue changes and persistence', async ({ page }) => {
@@ -262,45 +276,55 @@ test('mobile layouts and TV directional focus', async ({ page }) => {
 
   await page.goto('/?layout=tv#catchup/sky');
   const liveLink = page.getByRole('link', { name: 'Live TV' });
-  await expect(page.getByRole('button', { name: /^Sky Sports Main Event HD/ })).toBeFocused();
-  await page.keyboard.press('ArrowUp');
-  await page.keyboard.press('ArrowUp');
-  await page.keyboard.press('ArrowUp');
-  await expect(page.getByRole('button', { name: /^BBC One HD/ })).toBeFocused();
-  await page.keyboard.press('ArrowUp');
-  await expect(page.getByRole('button', { name: 'Back', exact: true })).toBeFocused();
-  await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('button', { name: /^BBC One HD/ })).toBeFocused();
-  await page.keyboard.press('ArrowRight');
-  await expect(page.getByRole('button', { name: /Classic Match/ })).toBeFocused();
+  const sky = page.getByRole('button', { name: /^Sky Sports Main Event HD/ });
+  const classic = page.getByRole('button', { name: 'Watch Premier League: Classic Match', exact: true });
+  const back = page.getByRole('button', { name: 'Back', exact: true });
+  await expect(sky).toBeFocused();
   await page.keyboard.press('ArrowLeft');
-  await expect(page.getByRole('button', { name: /^BBC One HD/ })).toBeFocused();
+  await expect(liveLink).toBeFocused();
   await page.keyboard.press('ArrowRight');
-  await expect(page.getByRole('button', { name: /Classic Match/ })).toBeFocused();
-  await page.keyboard.press('ArrowUp');
-  await page.keyboard.press('ArrowUp');
-  await page.keyboard.press('ArrowUp');
-  await expect(page.getByRole('button', { name: /Sports News/ })).toBeFocused();
+  await expect(sky).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(classic).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(sky).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Download Premier League: Classic Match', exact: true })).toBeFocused();
+  for (const title of ['Football Today', 'Premier League Highlights', 'Sports News']) {
+    await page.keyboard.press('ArrowUp');
+    await expect(page.getByRole('button', { name: `Download ${title}`, exact: true })).toBeFocused();
+  }
   await page.keyboard.press('ArrowUp');
   await expect(page.getByRole('button', { name: 'Mon 7' })).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(page.getByRole('button', { name: 'Sun 6' })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Mon 7' })).toBeFocused();
   await page.keyboard.press('ArrowUp');
-  await expect(page.getByRole('button', { name: 'Back', exact: true })).toBeFocused();
+  await expect(back).toBeFocused();
+  for (const direction of ['Left', 'Right', 'Up']) {
+    await page.keyboard.press(`Arrow${direction}`);
+    await expect(back).toBeFocused();
+  }
   await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('button', { name: 'Sun 6' })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Mon 7' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('button', { name: /Sports News/ })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Download Sports News', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(sky).toBeFocused();
+  for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowUp');
+  await expect(back).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('button', { name: /^BBC One HD/ })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(classic).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(page.getByRole('button', { name: /^BBC One HD/ })).toBeFocused();
-  await page.keyboard.press('ArrowLeft');
-  await expect(liveLink).toBeFocused();
-  await page.keyboard.press('ArrowRight');
-  await expect(page.getByRole('button', { name: /^Sky Sports Main Event HD/ })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Live TV', exact: true })).toBeVisible();
   await expect(page.locator('.channel-list .channel-row > button:not(.favorite)').filter({ hasText: 'Sky Sports Main Event HD' })).toBeFocused();
-  await page.getByRole('button', { name: 'Catch-up', exact: true }).click();
+  await page.getByRole('button', { name: 'Open catch-up', exact: true }).click();
   await expect(page.getByRole('button', { name: /^Sky Sports Main Event HD/ })).toBeFocused();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Live TV', exact: true })).toBeVisible();

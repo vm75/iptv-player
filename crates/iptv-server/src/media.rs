@@ -93,16 +93,27 @@ pub struct ArchiveQuery { id: String, date: String }
 
 pub async fn archive(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<ArchiveQuery>) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
-    let row = visible(&app,&grant,"live",&q.id).await?;
-    let raw: Value = serde_json::from_str(&row.item.raw).unwrap_or_default();
-    if !iptv_providers::stalker::archive_enabled(&raw) { return Err(Error::missing()); }
+    archive_channel(&app, &grant, &q.id).await?;
     let portal = app.portal(&grant);
     let mut connection = tokio::time::timeout(std::time::Duration::from_secs(10),portal.lock()).await.map_err(|_|Error::busy())?;
     portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
+    let rows = archive_guide(&portal, grant.profile, q.id, q.date).await?;
+    Ok(Json(json!({"items":rows.into_iter().map(|p|json!({"id":p.id,"title":p.title,"start":p.start,"end":p.end})).collect::<Vec<_>>() })))
+}
+
+pub(crate) async fn archive_channel(app: &Shared, grant: &Grant, id: &str) -> Result<Entry> {
+    let row = visible(app, grant, "live", id).await?;
+    let raw: Value = serde_json::from_str(&row.item.raw).unwrap_or_default();
+    if !iptv_providers::stalker::archive_enabled(&raw) { return Err(Error::missing()); }
+    Ok(row)
+}
+
+pub(crate) async fn archive_guide(
+    portal: &crate::portals::Portal, profile: i64, channel: String, date: String,
+) -> Result<Vec<iptv_providers::stalker::ArchiveProgram>> {
     let (reply, done) = oneshot::channel();
-    portal.commands.send(Command::ArchiveGuide { profile:grant.profile, channel:q.id, date:q.date, reply }).map_err(|_|Error::portal())?;
-    let rows = done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
-    Ok(Json(json!({"items":rows.into_iter().map(|p|json!({"id":p.id,"title":p.title,"start":p.start,"end":p.end})).collect::<Vec<_>>()})))
+    portal.commands.send(Command::ArchiveGuide { profile, channel, date, reply }).map_err(|_|Error::portal())?;
+    done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())
 }
 
 #[derive(Deserialize)]

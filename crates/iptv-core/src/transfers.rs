@@ -194,6 +194,26 @@ impl Transfers {
             .ok_or_else(|| "A different channel is already queued or recording.".into())
     }
 
+    pub async fn enqueue_catchup(
+        &self,
+        account: String,
+        channel: Item,
+        date: String,
+        program: iptv_providers::stalker::ArchiveProgram,
+    ) -> Result<i64, String> {
+        let target = TransferTarget::Catchup {
+            channel: channel.id,
+            date,
+            program: program.id,
+            channel_title: channel.title,
+            start: program.start,
+        };
+        self.store
+            .run(move |db| db.enqueue_transfer(&account, &target, &program.title))
+            .await?
+            .ok_or_else(|| "Could not queue the catch-up download.".into())
+    }
+
     pub async fn list(&self, account: String) -> Result<Vec<Transfer>, String> {
         self.store.run(move |db| db.transfers(&account)).await
     }
@@ -280,7 +300,7 @@ fn selection(job: &Transfer, item: Option<Item>) -> Selection {
         _ => None,
     };
     let item = item.unwrap_or_else(|| {
-        let (kind, id) = if job.target.kind() == "live" {
+        let (kind, id) = if job.target.channel_id().is_some() {
             ("recording", job.id.to_string())
         } else {
             (job.target.kind(), job.target.media_id())
@@ -565,6 +585,14 @@ impl Worker {
                         .await?,
                 )
             }
+            TransferTarget::Catchup { channel, date, program, .. } => Some(Item {
+                id: channel.clone(),
+                kind: "catchup".into(),
+                title: job.title.clone(),
+                raw: serde_json::json!({ "date": date, "program": program }).to_string(),
+                added: None,
+                parent: None,
+            }),
             TransferTarget::Episode { .. } => None,
         };
         let (reply, result) = oneshot::channel();

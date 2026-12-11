@@ -73,8 +73,8 @@ export type Guide = { fetched: number; refresh_failed: boolean; programs: { star
 export type Series = { complete: boolean; caught_up: boolean; episodes: { season: string; id: string; watch_id: string; title: string; watched: boolean; position: number; favorite: boolean }[] };
 export type Selection = { kind: 'live' | 'movie' | 'saved'; id: string } | { kind: 'series'; id: string; season: string; episode: string } | { kind: 'catchup'; id: string; date: string; program: string };
 export type ArchiveProgram = { id: string; title: string; start: number; end: number };
-export type Transfer = { id: number; title: string; kind: 'live' | 'movie' | 'episode'; state: 'queued' | 'running' | 'stopping' | 'complete' | 'failed' | 'canceled'; bytes: number; error?: string | null };
-export type TransferSelection = { kind: ServerKind; id: string; season?: string; episode?: string };
+export type Transfer = { id: number; title: string; kind: 'live' | 'movie' | 'episode' | 'catchup'; archive?: { channel: string; channel_title: string; start: number }; state: 'queued' | 'running' | 'stopping' | 'complete' | 'failed' | 'canceled'; bytes: number; error?: string | null };
+export type TransferSelection = { kind: ServerKind; id: string; season?: string; episode?: string } | Extract<Selection, { kind: 'catchup' }>;
 export type Lease = { id: number; url: string; user_agent?: string; resume: number; lease_seconds: number; hls?: boolean };
 export type Checkpoint = { position: number; duration: number; played: number; finished: boolean };
 export type ServerEvent = { topic: string; account?: string; profile?: number; revision?: number };
@@ -114,12 +114,19 @@ export class ServerApi {
   private readonly reads = new Map<string, { expires: number; promise: Promise<unknown> }>();
 
   invalidate(topic = 'resync') {
+    if (topic === 'youtube' || topic === 'transfers' || topic === 'profiles' || topic === 'epg' || topic === 'offline' || topic === 'unauthorized') return;
     const affected = topic === 'favorites' ? ['counts', 'favorites', 'catalog', 'search', 'watch', 'history']
       : topic === 'watch' ? ['history', 'watch', 'series', 'catalog', 'search', 'favorites']
       : topic === 'series' ? ['series', 'history', 'catalog', 'watch', 'search']
       : topic === 'catalog' ? ['categories', 'counts', 'catalog', 'search', 'favorites', 'history', 'watch', 'series']
       : [...cacheable];
-    for (const path of this.reads.keys()) if (affected.includes(endpointName(path))) this.reads.delete(path);
+    for (const path of [...this.reads.keys()]) {
+      const name = endpointName(path);
+      if (!affected.includes(name)) continue;
+      if ((topic === 'watch' || topic === 'series') && name === 'catalog' && path.includes('kind=live')) continue;
+      if (topic === 'series' && name === 'catalog' && path.includes('kind=movie')) continue;
+      this.reads.delete(path);
+    }
   }
 
   constructor(private readonly transport: Transport) {}

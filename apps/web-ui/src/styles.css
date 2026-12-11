@@ -284,11 +284,13 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .dates { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 15px; }
 .dates .button { min-height: 38px; background: var(--bg); font-size: 14px; }
 .dates .selected { background: var(--selected); }
-.program { width: 100%; min-height: 61px; display: grid; grid-template-columns: 126px 1fr 115px; align-items: center; gap: 12px; padding: 6px 12px; border-bottom: 1px solid var(--line); }
+.catchup-program { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
+.program { flex: 1; min-width: 0; min-height: 61px; display: grid; grid-template-columns: 126px minmax(0, 1fr) 24px; align-items: center; gap: 12px; padding: 6px 12px; }
+.catchup-program > .icon-button { flex: none; width: 44px; min-height: 44px; margin-inline-end: 4px; color: var(--accent); }
 .program.selected { border-radius: 6px; }
 .program > span { font-size: 15px; color: var(--muted); }
-.program > span.accent { color: var(--accent); }
-.program svg { width: 13px; height: 13px; margin-right: 8px; }
+.program > span.accent { justify-self: center; color: var(--accent); }
+.program svg { width: 20px; height: 20px; }
 .guide > small { display: block; margin: 10px 0 0; }
 
 .settings-layout { display: grid; grid-template-columns: 228px minmax(0, 1fr); gap: 16px; }
@@ -493,7 +495,7 @@ dialog::backdrop { background: #080a10a8; }
   .live-title h2 { font-size: 22px; }
   .youtube-layout { grid-template-columns: 215px minmax(0, 1fr); }
   .catch-layout { grid-template-columns: 240px minmax(0, 1fr); }
-  .program { grid-template-columns: 100px 1fr 65px; }
+  .program { grid-template-columns: 100px minmax(0, 1fr) 24px; }
   .actions .button { min-width: auto; }
   .movie-hero { grid-template-columns: 240px 1fr; gap: 22px; }
   .movie-hero .artwork { height: 360px; }
@@ -573,7 +575,7 @@ dialog::backdrop { background: #080a10a8; }
   .subscriptions > h3, .subscriptions > small, .subscriptions .button small { display: none; }
   .subscriptions .button strong { max-width: 155px; }
   .feed-title .button { min-width: 0; }
-  .program { grid-template-columns: 85px 1fr 52px; gap: 6px; padding-inline: 4px; }
+  .program { grid-template-columns: 85px minmax(0, 1fr) 24px; gap: 6px; padding-inline: 4px; }
   .program > span { font-size: 12px; }
   .pair-main { padding-inline: 14px; }
   .code-box strong { font-size: 29px; }

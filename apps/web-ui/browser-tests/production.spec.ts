@@ -239,14 +239,19 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
     await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width);
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   }
-  await page.getByText(video.title, { exact: true }).click();
+  const videoCard = page.getByText(video.title, { exact: true });
+  await videoCard.click({ button: 'right' });
   const dialog = page.getByRole('dialog', { name: video.title });
   await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Play on YouTube', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Add to favorites', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
   const [target, watchedUpdate] = await Promise.all([
     page.waitForEvent('popup'),
     page.waitForResponse(response =>
       response.request().method() === 'PUT' && new URL(response.url()).pathname === '/api/v1/youtube/watched'),
-    dialog.getByRole('button', { name: 'Play on YouTube' }).click(),
+    videoCard.click(),
   ]);
   await expect(target).toHaveURL('https://www.youtube.com/watch?v=abcdefghijk');
   // Return to the IPTV tab before checking its refreshed UI in Firefox.

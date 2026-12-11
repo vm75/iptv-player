@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 15 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 16 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -158,6 +158,35 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch("CREATE INDEX episode_identity_by_watch ON episode_identity(account,watch_id);
             PRAGMA user_version=15;")?;
+        tx.commit()?;
+    }
+    if version < 16 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch("ALTER TABLE transfers RENAME TO transfers_v15;
+            CREATE TABLE transfers(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('movie','episode','live','catchup')),
+                media_id TEXT NOT NULL,
+                episode_number TEXT,
+                title TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','running','stopping','complete','failed','canceled')),
+                bytes INTEGER NOT NULL DEFAULT 0,
+                error TEXT,
+                filename TEXT,
+                archive_channel_title TEXT,
+                archive_start INTEGER
+            );
+            INSERT INTO transfers(id,account,kind,media_id,episode_number,title,state,bytes,error,filename)
+                SELECT id,account,kind,media_id,episode_number,title,state,bytes,error,filename FROM transfers_v15;
+            DELETE FROM sqlite_sequence WHERE name='transfers';
+            UPDATE sqlite_sequence SET name='transfers' WHERE name='transfers_v15';
+            DROP TABLE transfers_v15;
+            CREATE UNIQUE INDEX transfer_vod ON transfers(account,kind,media_id) WHERE kind!='live';
+            CREATE UNIQUE INDEX transfer_live ON transfers(account) WHERE kind='live' AND state IN ('queued','running','stopping');
+            CREATE INDEX transfer_queue ON transfers(account,state,id);
+            CREATE UNIQUE INDEX transfer_filename ON transfers(filename COLLATE NOCASE);
+            PRAGMA user_version=16;")?;
         tx.commit()?;
     }
     Ok(())
@@ -395,7 +424,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db, server_favorites:false, adult_locked:false };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),15);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),16);
     }
     #[test]
     fn v2_episode_cache_and_legacy_watch_upgrade_without_losing_state() {

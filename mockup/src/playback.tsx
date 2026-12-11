@@ -3,7 +3,7 @@ import { Circle, ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, 
 import { channels, clock, getMedia, recorded, times, type Media } from './catalog';
 import { Categories, useBrowse } from './library';
 import { useSession } from './session';
-import { ActionDialog, Artwork, Button, Empty, Favorite, Heading, HoldButton, IconButton, MaterialIcon, Meter, Row } from './ui';
+import { ActionDialog, Artwork, Button, DownloadGlyph, Empty, Favorite, Heading, HoldButton, IconButton, MaterialIcon, Meter, Row } from './ui';
 
 function isTvLayout() {
   return new URLSearchParams(window.location.search).get('layout') === 'tv';
@@ -245,7 +245,7 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
 
 const dates = ['Wed 2', 'Thu 3', 'Fri 4', 'Sat 5', 'Sun 6', 'Mon 7', 'Today'];
 export function Catchup() {
-  const { route, go, visible, profile, favorite } = useSession();
+  const { route, go, visible, profile, favorite, download } = useSession();
   const channel = getMedia(route[1] ?? 'sky');
   const [day, setDay] = useState(5);
   const channelList = useRef<HTMLElement>(null);
@@ -265,7 +265,16 @@ export function Catchup() {
         <IconButton label="Next day" disabled={day === dates.length - 1} onClick={() => setDay(day + 1)}><ChevronRight /></IconButton>
       </div>
       <h3>{['Wednesday, Dec 2', 'Thursday, Dec 3', 'Friday, Dec 4', 'Saturday, Dec 5', 'Sunday, Dec 6', 'Monday, Dec 7', 'Today'][day]} · Recorded programs</h3>
-      {recorded.map((title, index) => <button className={`program ${index === 3 && day === 5 ? 'selected' : ''}`} key={title} onClick={() => go(`catch-player/${channel.id}/${index}/${day}`)}><span>{times[index]}</span><strong>{title}</strong><span className="accent"><Play fill="currentColor" />Watch</span></button>)}
+      {recorded.map((title, index) => <div className="catchup-program" key={title}>
+        <button className={`program ${index === 3 && day === 5 ? 'selected' : ''}`} aria-label={`Watch ${title}`} title={`Watch ${title}`}
+          onClick={() => go(`catch-player/${channel.id}/${index}/${day}`)}>
+          <span>{times[index]}</span><strong>{title}</strong><span className="accent"><Play fill="currentColor" aria-hidden="true" /></span>
+        </button>
+        <IconButton className="detail-icon-action" label={`Download ${title}`} onClick={() =>
+          download({ ...channel, title }, `catch-${channel.id}-${index}-${day}`, `Catch-up · ${title} · ${dates[day]} · ${times[index]}`)}>
+          <DownloadGlyph />
+        </IconButton>
+      </div>)}
       <small>Recording availability and retention are provided by your portal.</small>
     </section></div></>;
 }

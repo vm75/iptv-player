@@ -24,9 +24,9 @@ Episode watch keys remain JSON arrays of portal series ID, season ID and episode
 
 ## Implemented schema v5
 
-`transfers` stores the portal account, title, media kind and identity, transfer state, bytes written and an optional error. Episode identities use the same series, season and episode tuple as watch state. A saved episode uses the same profile resume state as a streamed episode. A live recording uses its transfer ID for local playback progress.
+`transfers` stores the portal account, title, media kind and identity, transfer state, bytes written and an optional error. Episode identities use the same series, season and episode tuple as watch state. A saved episode uses the same profile resume state as a streamed episode. Live recordings and catch-up downloads use their transfer IDs for local playback progress. Schema v16 adds catch-up transfer identities (channel ID, archive date and programme ID), a snapshot of the channel title, and the original start time as Unix seconds.
 
-The queue resolves media links when a job starts. SQLite stores no signed transfer URLs or media headers. Temporary files use numeric transfer IDs. Startup reconciles files published before a database commit and requeues interrupted movie and episode downloads. Interrupted live recordings are marked failed.
+The queue resolves media links when a job starts. SQLite stores no signed transfer URLs or media headers. Temporary files use numeric transfer IDs. Startup reconciles files published before a database commit and requeues interrupted movie, episode and catch-up downloads. Interrupted live recordings are marked failed.
 
 ## Implemented schema v6
 

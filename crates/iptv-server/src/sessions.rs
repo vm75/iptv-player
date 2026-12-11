@@ -19,6 +19,7 @@ pub struct Active {
     grant: Grant,
     last: Instant,
     progress: Progress,
+    last_published: Option<Progress>,
     _account_slot: Option<tokio::sync::OwnedSemaphorePermit>,
     request_key: Option<String>,
     selection: Start,
@@ -107,7 +108,7 @@ pub async fn saved_stream(app: &App, client: &str, ticket: &str) -> Result<(std:
     Ok((path.clone(),relay.closed.subscribe(),permit))
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Progress {
     position: i64,
@@ -176,18 +177,18 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
             let response = json!({"id":id,"url":relay.saved_path(&grant.client),"hls":false,
                 "user_agent":"IPTV-Server","resume":resume,"lease_seconds":LEASE.as_secs()});
             *slot = Some(Active { id,portal,link:None,saved:Some(path),grant:grant.clone(),last:Instant::now(),
-                progress:Progress { position:resume,..Progress::default() },_account_slot:None,
+                progress:Progress { position:resume,..Progress::default() },last_published:None,_account_slot:None,
                 request_key:key,selection,descriptor:response.clone(),browser,relay:Some(relay) });
             return Ok(response);
         }
-        let catalog_kind = if q.kind == "catchup" { "live" } else { q.kind.as_str() };
-        let mut row = media::visible(&app,&grant,catalog_kind,&q.id).await?;
-        if q.kind == "catchup" {
-            let raw: Value = serde_json::from_str(&row.item.raw).unwrap_or_default();
-            if !iptv_providers::stalker::archive_enabled(&raw) { return Err(Error::missing()); }
+        let row = if q.kind == "catchup" {
+            let mut row = media::archive_channel(&app, &grant, &q.id).await?;
             row.item.kind = "catchup".into();
             row.item.raw = json!({"date":q.date,"program":q.program}).to_string();
-        }
+            row
+        } else {
+            media::visible(&app, &grant, &q.kind, &q.id).await?
+        };
         // Do not assume the provider supports simultaneous streams for one device identity.
         let account_slot = portal.playback_slot.clone().try_acquire_owned().map_err(|_|occupied())?;
         // Metadata and guide requests can already be running when Play is pressed.
@@ -255,27 +256,48 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         // Accept only after the durable watch session exists. Otherwise core releases the link.
         accept.send(()).map_err(|_|Error::portal())?;
         drop(connection);
-        *slot = Some(Active{id,portal,link:Some(link),saved:None,grant:grant.clone(),last:Instant::now(),progress:Progress { position: resume, ..Progress::default() },_account_slot:Some(account_slot),request_key:key,selection,descriptor:response.clone(),browser,relay});
+        *slot = Some(Active{id,portal,link:Some(link),saved:None,grant:grant.clone(),last:Instant::now(),progress:Progress { position: resume, ..Progress::default() },last_published:None,_account_slot:Some(account_slot),request_key:key,selection,descriptor:response.clone(),browser,relay});
         Ok::<_,Error>(response)
     }).await.map_err(|_|Error::internal())??;
     Ok(([(header::CACHE_CONTROL,"no-store")],Json(result)))
 }
 
-async fn persist(app:&App, active:&Active, end:bool) -> Result<()> {
+fn checkpoint_watch_changed(live: bool, current: Progress, previous: Option<Progress>, end: bool) -> bool {
+    if end {
+        return live || current.played > 0 || current.finished;
+    }
+    if live || (current.played == 0 && !current.finished) {
+        return false;
+    }
+    previous.is_none_or(|prev| {
+        current.position != prev.position
+            || current.finished != prev.finished
+            || (current.played >= 30) != (prev.played >= 30)
+            || (prev.played == 0 && current.played > 0)
+    })
+}
+
+async fn persist(app:&App, active:&mut Active, end:bool) -> Result<()> {
     let id=active.id;
     let p=active.progress;
     let grant=active.grant.clone();
     let events=app.events.clone();
+    let publish = checkpoint_watch_changed(active.selection.kind == "live", p, active.last_published, end);
+    if publish {
+        active.last_published = Some(p);
+    }
     app.store.run(move |db| {
         db.checkpoint_session(id,p.position,p.duration,p.played,p.finished,end)?;
-        events.publish(grant.account,Some(grant.profile),"watch");
+        if publish {
+            events.publish(grant.account,Some(grant.profile),"watch");
+        }
         Ok::<_,rusqlite::Error>(())
     }).await.map_err(|_|Error::internal())
 }
 
 async fn release(app:&App, mut active:Active) -> Result<()> {
     drop(active.relay.take());
-    let result=persist(app,&active,true).await;
+    let result=persist(app,&mut active,true).await;
     // Always release, including on database errors, via the originating portal worker.
     let sent = active.link.take().map(|link| active.portal.commands.send(Command::Finish(link,Some(active.progress.position as u64))));
     result?;
@@ -355,4 +377,25 @@ pub async fn describe(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<i
     let active=slot.as_ref().filter(|a|a.id==id && a.grant.profile==grant.profile && a.grant.session_key==grant.session_key && a.grant.adult_session==grant.adult_session).ok_or_else(Error::missing)?;
     if !selection_allowed(&app,&active.grant,&active.selection).await { return Err(Error::missing()); }
     Ok(([(header::CACHE_CONTROL,"no-store")],Json(active.descriptor.clone())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_heartbeats_and_paused_checkpoints_do_not_publish_watch_events() {
+        let paused = Progress { position: 42, duration: 100, played: 0, finished: false };
+        assert!(!checkpoint_watch_changed(true, paused, None, false));
+        assert!(checkpoint_watch_changed(true, paused, None, true));
+        assert!(!checkpoint_watch_changed(false, paused, None, false));
+
+        let playing = Progress { position: 45, duration: 100, played: 20, finished: false };
+        assert!(checkpoint_watch_changed(false, playing, None, false));
+        assert!(!checkpoint_watch_changed(false, playing, Some(playing), false));
+
+        let milestone = Progress { position: 45, duration: 100, played: 30, finished: false };
+        assert!(checkpoint_watch_changed(false, milestone, Some(playing), false));
+        assert!(checkpoint_watch_changed(false, playing, Some(playing), true));
+    }
 }

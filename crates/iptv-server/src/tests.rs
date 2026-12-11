@@ -248,7 +248,7 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, fixture_router).await.unwrap(); });
     let fixture = Fixture::new();
-    let app = App::new_for_test(fixture.config(&url),None).unwrap();
+    let app = App::new_for_test(fixture.config(&url),Some(fixture.dir.join("downloads"))).unwrap();
     let router = api::router(app.clone());
     for category in [Value::Null, json!("4")] {
         assert_eq!(request(&router, "POST", "/api/v1/catalog/refresh", Some(A),
@@ -359,10 +359,24 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert!(!programs.to_string().contains("cmd"));
     let valid = json!({"kind":"catchup","id":"10","date":"2023-11-14","program":"101"});
     let invalid = json!({"kind":"catchup","id":"10","date":"2023-11-14","program":"102"});
+    let transfers = "/api/v1/transfers";
+    assert_eq!(request(&router,"POST",transfers,Some(A),Some(invalid.clone())).await.0,StatusCode::NOT_FOUND);
+    assert_eq!(request(&router,"POST",transfers,Some(C),Some(valid.clone())).await.0,StatusCode::NOT_FOUND);
     assert_eq!(request(&router,"POST","/api/v1/playback",Some(A),Some(invalid)).await.0,StatusCode::BAD_GATEWAY);
-    let (status,lease) = request(&router,"POST","/api/v1/playback",Some(A),Some(valid)).await;
+    let (status,lease) = request(&router,"POST","/api/v1/playback",Some(A),Some(valid.clone())).await;
     assert_eq!(status,StatusCode::OK);
     assert_eq!(lease["url"],"https://media.invalid/archive?token=fixture");
+    let (status, queued) = request(&router,"POST",transfers,Some(A),Some(valid.clone())).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(request(&router,"POST",transfers,Some(A),Some(valid)).await.1,queued);
+    let (_,jobs) = request(&router,"GET",transfers,Some(A),None).await;
+    assert_eq!(jobs["items"],json!([{
+        "id":queued["id"],"title":"Archived show","kind":"catchup","state":"queued","bytes":0,"error":null,
+        "archive":{"channel":"10","channel_title":"Channel","start":1700000000}
+    }]));
+    let transfer = format!("{transfers}/{}",queued["id"]);
+    assert_eq!(request(&router,"PUT",&transfer,Some(A),Some(json!({"action":"stop"}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"DELETE",&transfer,Some(A),None).await.0,StatusCode::OK);
     let path = format!("/api/v1/playback/{}",lease["id"].as_i64().unwrap());
     assert_eq!(request(&router,"DELETE",&path,Some(A),None).await.0,StatusCode::OK);
     app.stop().await;

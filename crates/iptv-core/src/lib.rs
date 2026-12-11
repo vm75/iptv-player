@@ -743,7 +743,7 @@ async fn resolve_playback(
     let raw: Value = serde_json::from_str(&item.raw).map_err(|_| "Invalid item")?;
     let cmd = raw["cmd"].as_str().filter(|cmd| !cmd.trim().is_empty());
     match item.kind.as_str() {
-        "catchup" if !capture => {
+        "catchup" => {
             let date = raw["date"].as_str().ok_or("Missing archive date")?;
             let program = raw["program"].as_str().ok_or("Missing archive program")?;
             portal.resolve_archive(&item.id,date,program).await
