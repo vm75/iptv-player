@@ -197,9 +197,6 @@ export class ServerApi {
   }
   clearAdultSession() { this.transport.setAdultSession?.(); this.invalidate(); }
   isAdultUnlocked() { return !!this.transport.getAdultSession?.(); }
-  adultOverride(target: 'category' | 'channel', id: string, protectedValue: boolean | null) {
-    return this.call<{updated: boolean}>('PUT', endpoint('parental/override'), {target, id, protected: protectedValue});
-  }
   passwordStatus() { return this.call<{ configured: boolean; can_reset: boolean }>('GET', endpoint('password')); }
   setPassword(password: string, token: string) { return this.call<{ configured: boolean; can_reset: boolean }>('PUT', endpoint('password'), { password, token }); }
   health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }

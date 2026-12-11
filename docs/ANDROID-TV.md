@@ -144,3 +144,7 @@ Right from a subscription enters the video grid/list. Up from its first row reac
 ### YouTube playback handoff
 
 Android TV tries installed SmartTube variants first, followed by PipePipe (F-Droid, package `InfinityLoop1309.NewPipeEnhanced`), then official YouTube (TV/mobile). An unavailable app or failed intent launch falls through to the next candidate. Media Hub marks the video watched only after a successful external handoff, not after confirming playback completion. Browser playback still opens official YouTube. To check the PipePipe package on an emulator/device, run `adb shell pm list packages | grep -i newpipe`. Verify handoff with SmartTube installed, with only PipePipe installed, and with only official YouTube installed.
+
+### Adult channel visibility
+
+Live TV adult-content classification is automatic, using provider flags and category names. Manage visibility through Settings → Profile Management → Enable adult channels, protected by the global parental PIN. Edit categories only manages ordinary category visibility, independent of parental access. No manual classification overrides are supported.

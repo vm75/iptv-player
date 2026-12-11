@@ -116,22 +116,3 @@ pub async fn lock(State(app):State<Shared>,headers:HeaderMap)->Result<Json<Value
     crate::sessions::close_revoked(&app).await;
     Ok(Json(json!({"unlocked":false})))
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Override{target:String,id:String,protected:Option<bool>}
-pub async fn set_override(State(app):State<Shared>,headers:HeaderMap,Json(input):Json<Override>)->Result<Json<Value>>{
-    login::check_origin(&headers)?;
-    let grant=api::auth(&app,&headers).await?;
-    if !app.parental.current(&grant){return Err(Error::forbidden());}
-    if !matches!(input.target.as_str(),"category"|"channel") || !api::identifier(&input.id){return Err(Error::invalid());}
-    let state=app.clone();
-    let changed=app.store.run(move|db|{
-        if !state.parental.current(&grant){return Ok::<_,rusqlite::Error>(false);}
-        let changed=db.set_adult_override(grant.profile,&input.target,&input.id,input.protected)?;
-        if changed{state.events.publish(grant.account,None,"parental_rules");}
-        Ok(changed)
-    }).await.map_err(|_|Error::internal())?;
-    if !changed{return Err(Error::missing());}
-    crate::sessions::close_revoked(&app).await;
-    Ok(Json(json!({"updated":true})))
-}

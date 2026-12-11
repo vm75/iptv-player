@@ -138,7 +138,7 @@ function bumpAllRevisions(current: Revisions): Revisions {
 
 function applyEventTopics(current: Revisions, topics: Set<string>): Revisions {
   if (topics.has('resync') || topics.has('portals')) return bumpAllRevisions(current);
-  const bumpCatalog = topics.has('catalog') || topics.has('parental') || topics.has('parental_rules');
+  const bumpCatalog = topics.has('catalog') || topics.has('parental');
   const bumpFavorites = topics.has('favorites');
   const bumpWatch = topics.has('watch');
   const bumpSeries = topics.has('series');
@@ -154,7 +154,7 @@ function applyEventTopics(current: Revisions, topics: Set<string>): Revisions {
     history: current.history + (bumpCatalog || bumpFavorites || bumpWatch || bumpSeries ? 1 : 0),
     youtube: current.youtube + (topics.has('youtube') ? 1 : 0),
     transfers: current.transfers + (topics.has('transfers') ? 1 : 0),
-    parental: current.parental + (topics.has('parental') || topics.has('parental_rules') ? 1 : 0),
+    parental: current.parental + (topics.has('parental') ? 1 : 0),
     portals: current.portals,
   };
 }
@@ -449,7 +449,6 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
         if (api.isAdultUnlocked()) { api.clearAdultSession(); parentalChanged(false); return; }
       }
       if (event.topic === 'portals') { setIdentityRevision(value => value + 1); }
-      if (event.topic === 'parental_rules' && !api.isAdultUnlocked()) { parentalChanged(false); return; }
       if (event.topic === 'profiles') { setIdentityRevision(value => value + 1); return; }
       api.invalidate(event.topic);
       pendingTopics.add(event.topic);
@@ -889,7 +888,6 @@ function LivePreviewPanel({ api, channel, playback, full, openFullscreen, exitFu
         {capabilities.value?.transfers === true && <TransferButton api={api} selection={{ kind: 'live', id: channel.id }}
           label="Record" notice={notice} after={openDownloads} />}
         <Favorite keyboard title={channel.title} active={channel.favorite} action={() => favorite(channel)} />
-        <AdultRule key={channel.id} api={api} target="channel" id={channel.id} retry={retry} />
       </>,
     }} />;
 }
@@ -1162,7 +1160,7 @@ function CategoryEditor({ api, kind, categories, close, retry, onHidden }: {
     <div className="checkbox-list">{categories.value?.map(row => {
       const hidden = Object.hasOwn(updated, row.id) ? updated[row.id] : row.hidden;
       return <div key={row.id}><label><input type="checkbox" checked={!hidden} onChange={() => void change(row.id, !hidden)} />
-        {row.name}<small className={hidden ? 'muted' : 'good'}>{saving === row.id ? 'Saving…' : hidden ? 'Excluded' : 'Visible'}</small></label>{kind==='live'&&<AdultRule api={api} target="category" id={row.id} retry={retry}/>}</div>;
+        {row.name}<small className={hidden ? 'muted' : 'good'}>{saving === row.id ? 'Saving…' : hidden ? 'Excluded' : 'Visible'}</small></label></div>;
     })}</div>
     <footer><Button primary onClick={close}>Done</Button></footer>
   </Dialog>;
@@ -1804,20 +1802,6 @@ function ParentalSettings({api,changed,revision}: {api:ServerApi; changed:(unloc
       </form>
     </Dialog>}
   </section>;
-}
-
-function AdultRule({api,target,id,retry}: {api:ServerApi;target:'category'|'channel';id:string;retry:()=>void}) {
-  const [busy,setBusy]=useState(false);
-  const [message,setMessage]=useState('');
-  if(!api.isAdultUnlocked())return null;
-  async function change(value:string){
-    setBusy(true);setMessage('');
-    try{await api.adultOverride(target,id,value==='auto'?null:value==='protect');setMessage('Saved');retry();}
-    catch(e){setMessage(errorText(e));}finally{setBusy(false);}
-  }
-  return <div><select aria-label={target+' parental protection'} value="" disabled={busy} onChange={e=>void change(e.target.value)}>
-    <option value="" disabled>Parental protection…</option><option value="protect">Always protect</option><option value="allow">Always allow</option><option value="auto">Automatic detection</option>
-  </select>{message&&<small role="status">{message}</small>}</div>;
 }
 
 const homeColorPresets = [

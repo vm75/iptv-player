@@ -1836,3 +1836,12 @@ test('catalog headers retrace to the originating pane and focused control', asyn
     await expect(content).toBeFocused();
   }
 });
+
+test('category editor does not offer parental classification overrides', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('link',{name:'Live TV',exact:true}).click();
+  await page.getByRole('button',{name:'Edit categories',exact:true}).click();
+  const editor=page.getByRole('dialog',{name:'Edit categories',exact:true});
+  await expect(editor.getByRole('checkbox').first()).toBeVisible();
+  await expect(editor.getByRole('combobox')).toHaveCount(0);
+});

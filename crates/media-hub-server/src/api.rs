@@ -21,7 +21,6 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/password", get(crate::login::password_status).put(crate::login::set_password))
         .route("/api/v1/parental", get(crate::parental::status).put(crate::parental::set_pin))
         .route("/api/v1/parental/unlock", post(crate::parental::unlock).delete(crate::parental::lock))
-        .route("/api/v1/parental/override", put(crate::parental::set_override))
         .route("/api/v1/youtube/status", get(crate::youtube::status))
         .route("/api/v1/youtube/connect", post(crate::youtube::connect).delete(crate::youtube::disconnect))
         .route("/api/v1/youtube/subscriptions", get(crate::youtube::subscriptions))
