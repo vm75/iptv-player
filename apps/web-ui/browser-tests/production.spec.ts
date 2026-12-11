@@ -603,7 +603,26 @@ test('browser YouTube grid scrolls row by row while Down is held', async ({ page
   const cards = feed.locator('.card-link');
   await expect(cards).toHaveCount(48);
   await expect(feed).toHaveCSS('overflow-y', 'auto');
-  await expect(feed).toHaveCSS('scrollbar-width', 'auto');
+  await expect(page.locator('html')).toHaveClass(/\bbrowser-client\b/);
+  await expect(page.locator('html')).not.toHaveClass(/\btv\b/);
+  // Playwright's headless Firefox can force scrollbars hidden even when
+  // the page requests auto. Compare with an independent native scrollport
+  // so a browser-wide override does not masquerade as an application bug.
+  const nativeWidth = await page.evaluate(() => {
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;left:-200px;top:0;width:100px;height:100px;overflow-y:scroll;scrollbar-width:auto;scrollbar-gutter:stable';
+    const child = document.createElement('div');
+    child.style.height = '300px';
+    probe.append(child);
+    document.body.append(probe);
+    try { return getComputedStyle(probe).getPropertyValue('scrollbar-width'); }
+    finally { probe.remove(); }
+  });
+  expect(['auto', 'none']).toContain(nativeWidth);
+  await expect(feed).toHaveCSS('scrollbar-width', nativeWidth);
+  // This app-specific gutter policy remains testable even when the engine
+  // suppresses native scrollbar painting. TV uses the default auto gutter.
+  await expect(feed).toHaveCSS('scrollbar-gutter', 'stable');
   await cards.first().focus();
   const position = () => feed.evaluate(el => document.activeElement!.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop);
   let previous = await position();
