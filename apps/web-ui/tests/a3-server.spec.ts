@@ -1685,3 +1685,28 @@ test('directional menu selection keeps focus and does not activate actions', asy
   const requests = await page.evaluate(() => (window as any).a3Test.requests);
   expect(requests.some((r: { method: string; path: string }) => r.method === 'POST' && r.path === '/api/v1/playback')).toBe(false);
 });
+
+test('live categories preview the first channel and remember the last selection without focus lag', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-second-catchup-channel', '1'));
+  await page.goto('/');
+  const live = page.getByRole('link', { name: 'Live TV', exact: true });
+  await live.click();
+  const channels = page.locator('.channel-list');
+  const first = channels.getByRole('button', { name: 'Authorized test channel', exact: true });
+  const second = channels.getByRole('button', { name: 'Second archived channel', exact: true });
+  const preview = page.locator('.live-preview');
+  await expect(first).toHaveAttribute('aria-current', 'true');
+  await expect(preview.getByText('Authorized test channel', { exact: true })).toBeVisible();
+  await first.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(second).toBeFocused();
+  await expect(second).toHaveAttribute('aria-current', 'true');
+  await expect(first).not.toHaveAttribute('aria-current', 'true');
+  await expect(preview.getByText('Second archived channel', { exact: true })).toBeVisible();
+  await page.locator('.categories').getByRole('button', { name: 'Test category', exact: true }).click();
+  await expect(first).toHaveAttribute('aria-current', 'true');
+  await expect(preview.getByText('Authorized test channel', { exact: true })).toBeVisible();
+  await page.locator('.categories').getByRole('button', { name: 'All Channels', exact: true }).click();
+  await expect(second).toHaveAttribute('aria-current', 'true');
+  await expect(preview.getByText('Second archived channel', { exact: true })).toBeVisible();
+});

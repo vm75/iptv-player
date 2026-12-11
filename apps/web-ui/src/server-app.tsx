@@ -678,7 +678,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     case 'Home': content = <ServerHome {...action} bridge={bridge} grant={grant} />; break;
     case 'YouTube': content = <ServerYouTube key={entry} initialChannel={route.youtubeChannel} api={api} grant={grant} bridge={bridge} revision={revisions.youtube} prefKey={`media-hub-browse:${prefScope}:youtube`} settings={() => go({ page: 'Settings', settingsTab: 'YouTube' })} />; break;
     case 'Live TV': case 'Movies': case 'TV Shows': content = <ServerBrowse key={route.page} {...action} kind={kinds[route.page]} prefKey={`media-hub-browse:${prefScope}:${kinds[route.page]}`} selected={route.item} initialCategory={route.liveCategory}
-      returnFromFullscreen={route.returnFromLive ? back : undefined} initialPreview={!directionalRoute.current} openCatchup={channel => go({ page: 'Catch-up', item: channel })} />; break;
+      returnFromFullscreen={route.returnFromLive ? back : undefined} openCatchup={channel => go({ page: 'Catch-up', item: channel })} />; break;
     case 'Catch-up': content = <ServerCatchup {...action} initialChannel={route.item} />; break;
     case 'Details': content = route.item && <ServerDetails key={itemKey(route.item.kind, route.item.id)} {...action} item={route.item} />; break;
     case 'Player': content = route.item && route.selection && <ServerVideo key={route.selection.kind} playback={playback} selection={route.selection} title={route.item.title} episode={route.episode} subtitle={route.subtitle} footerTitle={route.footerTitle}
@@ -894,12 +894,15 @@ function LivePreviewPanel({ api, channel, playback, full, openFullscreen, exitFu
     }} />;
 }
 
-function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback, kind, prefKey, selected, initialPreview, initialCategory = '', returnFromFullscreen, notice, play, openDownloads, openCatchup }: Actions & {
-  kind: ServerKind; prefKey: string; selected?: ServerItem; initialPreview: boolean; initialCategory?: string; returnFromFullscreen?: () => boolean; openCatchup: (channel: ServerItem) => void;
+// Keep category navigation history scoped to the server/profile browse preference key.
+const lastLiveChannels = new Map<string, { id: string; limit: number }>();
+function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback, kind, prefKey, selected, initialCategory = '', returnFromFullscreen, notice, play, openDownloads, openCatchup }: Actions & {
+  kind: ServerKind; prefKey: string; selected?: ServerItem; initialCategory?: string; returnFromFullscreen?: () => boolean; openCatchup: (channel: ServerItem) => void;
 }) {
   const [category, setCategory] = useViewState('server-category', initialCategory);
   const [text, setText] = useViewState('server-filter', '');
-  const [limit, setLimit] = useViewState('server-limit', 100);
+  const memoryKey = (id: string) => JSON.stringify([prefKey, id]);
+  const [limit, setLimit] = useViewState('server-limit', kind === 'live' ? lastLiveChannels.get(memoryKey(category))?.limit ?? 100 : 100);
   const [refreshing, setRefreshing] = useState(false);
   const [editing, setEditing] = useState(false);
   const [{ sort, pinFavorites, list }, updatePrefs] = useBrowsePreferences(prefKey, kind);
@@ -921,6 +924,8 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   }, [focused, full, editing, heldItem]);
   function enterFullscreen(item: ServerItem, button?: HTMLElement | null) {
     if (button) opener.current = button;
+    lastLiveChannels.set(memoryKey(category), { id: item.id, limit });
+    setFocused(undefined);
     setPreview(item);
     setFull(true);
   }
@@ -959,7 +964,16 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
     const list = result.value ?? [];
     return needle ? list.filter(item => item.title.toLowerCase().includes(needle)) : list;
   }, [result.value, text]);
-  const channel = preview ?? items[0];
+  const remembered = lastLiveChannels.get(memoryKey(category));
+  const fallbackChannel = items.find(item => item.id === remembered?.id) ?? items[0];
+  const channel = preview ?? fallbackChannel;
+  const selectedChannelId = focused?.id ?? channel?.id;
+  function selectChannel(item: ServerItem) {
+    // Highlight now; debounce only the actual stream/EPG switch.
+    setPreview(old => old ?? channel);
+    lastLiveChannels.set(memoryKey(category), { id: item.id, limit });
+    setFocused(item);
+  }
   useLayoutEffect(() => {
     if (!full || !cycleFocus.current) return;
     document.querySelector<HTMLElement>(`[data-focus-id="cycle-channel:${cycleFocus.current}"]`)?.focus({ preventScroll: true });
@@ -982,6 +996,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
     if (!next || next.id === channel.id) return;
     cycleFocus.current = preserveButton ? direction : undefined;
     setFocused(undefined);
+    lastLiveChannels.set(memoryKey(category), { id: next.id, limit });
     setPreview(next);
   }
   async function refresh() {
@@ -999,9 +1014,9 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   const count = counts.value && (category === 'favorites' ? counts.value.favorites
     : category ? counts.value.categories[category] ?? 0 : counts.value.all);
   const more = (result.value?.length ?? 0) >= limit && (count === undefined || count > limit);
-  const change = (id: string) => { if (id === category) return; setCategory(id); setLimit(100); setText(''); setFocused(undefined); setPreview(undefined); };
+  const change = (id: string) => { if (id === category) return; if (kind === 'live' && selectedChannelId) lastLiveChannels.set(memoryKey(category), { id: selectedChannelId, limit }); setCategory(id); setLimit(kind === 'live' ? lastLiveChannels.get(memoryKey(id))?.limit ?? 100 : 100); setText(''); setFocused(undefined); setPreview(undefined); };
   const filterLabel = live ? 'Filter channels...' : kind === 'series' ? 'Filter TV shows...' : 'Filter movies...';
-  return <><Heading title={title} browseToolbar><Filter label={filterLabel} value={text} change={setText} />
+  return <><Heading title={title} browseToolbar><Filter label={filterLabel} value={text} change={value => { setText(value); if (live) { setFocused(undefined); setPreview(undefined); } }} />
     <div className="browse-actions" role="group" aria-label="Browse actions">
     <IconButton label={refreshing ? 'Refreshing…' : category === 'favorites' ? 'Refresh favorites' : category ? 'Refresh category' : 'Refresh categories'} aria-busy={refreshing} disabled={refreshing} onClick={() => void refresh()}><RefreshCw /></IconButton>
     <IconButton label="List view" aria-pressed={list} onClick={() => updatePrefs({ list: true })}><List /></IconButton>
@@ -1030,7 +1045,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
         {!items.length && !result.loading && <Empty>{category === 'favorites' ? 'No favorites found' : 'Empty catalog. Refresh categories, select one, then refresh that category.'}</Empty>}
         {live ? items.map(item => {
           const number = item.channel_number == null ? undefined : String(item.channel_number).padStart(3, '0');
-          const selected = channel?.id === item.id;
+          const selected = selectedChannelId === item.id;
           const mark = item.title.trim().split(/\s+/u).slice(0, 3).map(word => Array.from(word)[0]).join('').toUpperCase();
           return <div key={item.id} className={`channel-row${selected ? ' selected' : ''}`}>
           <button aria-label={item.title} aria-description={number && `Channel ${number}`} aria-current={selected || undefined}
@@ -1038,8 +1053,8 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
               onPointerUp={() => window.clearTimeout(holdTimer.current)} onPointerLeave={() => window.clearTimeout(holdTimer.current)}
               onContextMenu={event => { event.preventDefault(); heldClick.current = true; setHeldItem(item); }}
               data-focus-id={'live:' + item.id} data-navigation="preview-on-focus"
-              onFocus={() => { if (isDirectionalSelection()) setFocused(item); }}
-              onBlur={() => { setFocused(undefined); window.clearTimeout(holdTimer.current); holdTimer.current = undefined; }}
+              onFocus={() => { if (isDirectionalSelection()) selectChannel(item); }}
+              onBlur={() => { window.clearTimeout(holdTimer.current); holdTimer.current = undefined; }}
               onKeyDown={event => {
                 if (event.key !== 'Enter') return;
                 event.preventDefault();
@@ -1052,7 +1067,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
                 if (event.key !== 'Enter' || holdTimer.current === undefined) return;
                 event.preventDefault(); window.clearTimeout(holdTimer.current); holdTimer.current = undefined;
                 enterFullscreen(item, event.currentTarget);
-              }} onClick={() => { if (heldClick.current) { heldClick.current = false; return; } setFocused(item); setPreview(item); }}>
+              }} onClick={() => { if (heldClick.current) { heldClick.current = false; return; } selectChannel(item); setPreview(item); }}>
               <small className="channel-number" aria-hidden="true">{number ?? '—'}</small>
               <b className="channel-mark" aria-hidden="true"><Thumbnail src={artwork(grantId, item)} fallback={logoArtwork(item)} /><span>{mark}</span></b>
               <span>{item.title}{item.catchup && <small className="accent">⌁ Catch-up</small>}</span>
@@ -1073,7 +1088,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
           })}</div>}
         {more && <BrowseLoadMarker shown={result.value?.length ?? 0} loadMore={() => setLimit(value => value + 100)} />}
       </section>
-      {live && <section className="live-preview" data-browse-pane="preview">{channel && (initialPreview || preview) ? <LivePreviewPanel api={api} channel={channel} playback={playback} full={full} openFullscreen={button => enterFullscreen(channel, button)} exitFullscreen={exitFullscreen} cycle={(direction, preserveButton) => void cycle(direction, preserveButton)} revisions={revisions} retry={retry} capabilities={capabilities} notice={notice} openDownloads={openDownloads} openCatchup={openCatchup} favorite={favorite} /> : <Empty>Select a channel to play.</Empty>}</section>}
+      {live && <section className="live-preview" data-browse-pane="preview">{channel ? <LivePreviewPanel api={api} channel={channel} playback={playback} full={full} openFullscreen={button => enterFullscreen(channel, button)} exitFullscreen={exitFullscreen} cycle={(direction, preserveButton) => void cycle(direction, preserveButton)} revisions={revisions} retry={retry} capabilities={capabilities} notice={notice} openDownloads={openDownloads} openCatchup={openCatchup} favorite={favorite} /> : <Empty>{result.loading ? 'Loading channels…' : 'No channels available.'}</Empty>}</section>}
     </div>{heldItem && <ActionDialog title={heldItem.title} subtitle={heldItem.kind === 'live' ? 'Live TV' : heldItem.kind === 'movie' ? 'Movie' : 'TV show'} close={() => setHeldItem(undefined)} actions={[
       { label: heldItem.favorite ? 'Remove from favorites' : 'Add to favorites', primary: true, run: () => { const item = heldItem; setHeldItem(undefined); favorite(item); } },
     ]} />}{editing && <CategoryEditor api={api} kind={kind} categories={categories} close={() => setEditing(false)} retry={retry}
@@ -1461,9 +1476,9 @@ function ServerDetails({ api, grantId, revisions, retry, play, favorite, back, i
           {currentSeason && <Button aria-pressed={reverseEpisodes} onClick={() => setReverseEpisodes(value => !value)}>{reverseEpisodes ? 'Oldest first' : 'Newest first'}</Button>}
         </div></header>
         {series.value && !series.value.complete && <p className="muted">Refresh episodes to enable season and series watch actions.</p>}
-        {(reverseEpisodes ? [...episodes].reverse() : episodes).map(episode => <div className={`episode ${episode.position > 0 && !episode.watched ? 'selected' : ''}`} key={episode.id}>
+        {(reverseEpisodes ? [...episodes].reverse() : episodes).map(episode => <div className="episode" key={episode.id}>
           <button onClick={() => play(item, { kind: 'series', id: item.id, season: episode.season, episode: episode.id }, playerEpisodeLabel(episode))}>
-            {episode.title}{episode.position > 0 && !episode.watched && <span>· Resume at {clock(episode.position)}</span>}
+            {episode.title}{episode.position > 0 && !episode.watched && <span className="episode-progress" title={`Partially watched · Resume at ${clock(episode.position)}`}><Clock size={16} aria-label="Partially watched" role="img" /> <small>Resume at {clock(episode.position)}</small></span>}
           </button>
           <IconButton className={`detail-icon-action ${episode.watched ? 'selected' : ''}`} label={episode.watched ? `Mark ${episode.title} unwatched` : `Mark ${episode.title} watched`} aria-pressed={episode.watched} disabled={busy}
             onClick={() => void mark(() => api.markEpisode(item.id, episode.season, episode.id, !episode.watched))}>{episode.watched ? <Eye /> : <EyeOff />}</IconButton>

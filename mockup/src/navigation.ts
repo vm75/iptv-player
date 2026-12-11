@@ -21,6 +21,39 @@ function focusForDirection(element: HTMLElement, select = true) {
   } finally { directionalSelection = false; }
 }
 
+function visualRows(elements: HTMLElement[]): HTMLElement[][] {
+  const measured = elements.map(element => ({ element, rect: element.getBoundingClientRect() }));
+  measured.sort((a, b) => a.rect.top - b.rect.top || a.rect.left - b.rect.left);
+  const rows: { bottom: number; items: typeof measured }[] = [];
+  for (const item of measured) {
+    const last = rows.at(-1);
+    if (last && item.rect.top < last.bottom - 4) {
+      last.items.push(item);
+      last.bottom = Math.max(last.bottom, item.rect.bottom);
+    } else {
+      rows.push({ bottom: item.rect.bottom, items: [item] });
+    }
+  }
+  return rows.map(row => row.items.sort((a, b) => a.rect.left - b.rect.left).map(entry => entry.element));
+}
+
+function nearestByX(active: HTMLElement, row: HTMLElement[]): HTMLElement | undefined {
+  if (row.length <= 1) return row[0];
+  const source = active.getBoundingClientRect();
+  const center = source.left + source.width / 2;
+  let best = row[0];
+  let bestDistance = Infinity;
+  for (const candidate of row) {
+    const rect = candidate.getBoundingClientRect();
+    const distance = Math.abs(rect.left + rect.width / 2 - center);
+    if (distance < bestDistance) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
 function directionalTarget(active: HTMLElement, candidates: HTMLElement[], [dx, dy]: number[], sameRow = false) {
   const source = active.getBoundingClientRect();
   const x = source.x + source.width / 2;
@@ -374,6 +407,16 @@ export function useDirectionalFocus() {
             return move(items[index + vertical]);
           }
 
+          // A grid advances by actual rows, never to another card in the same row.
+          const grid = active.closest('.poster-grid');
+          if (vertical && grid) {
+            const rows = visualRows(items.filter(item => grid.contains(item)));
+            const index = rows.findIndex(row => row.includes(active));
+            const nextRow = rows[index + vertical];
+            if (index >= 0 && nextRow) return move(nearestByX(active, nextRow));
+            if (index >= 0 && vertical > 0) return move();
+            if (index >= 0 && vertical < 0) return enterToolbar(pane.querySelector('[data-browse-toolbar]') ?? top);
+          }
           const next = directionalTarget(active, items, axis, !!horizontal);
           if (next) return move(next);
           if (horizontal < 0) {

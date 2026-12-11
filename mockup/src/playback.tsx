@@ -166,14 +166,19 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
   const { route, go, open, profile, favorite, download } = useSession();
   const { tools, category, setCategory, items: available, list, more } = useBrowse('Live TV');
   const selected = getMedia(route[1] ?? 'sky');
-  const channel = selected.kind === 'Live TV' ? selected : getMedia('sky');
+  const lastChannels = useRef(new Map<string, string>());
+  const channel = available.find(item => item.id === route[1]) ?? available.find(item => item.id === lastChannels.current.get(category)) ?? available[0] ?? selected;
+  function changeCategory(next: string) {
+    if (next === category) return;
+    lastChannels.current.set(category, channel.id);
+    setCategory(next);
+    go(`live/${lastChannels.current.get(next) ?? ''}`.replace(/\/$/, ''), true);
+  }
   const [playing, setPlaying] = useState(true);
   const [muted, setMuted] = useState(false);
   const [captions, setCaptions] = useState(false);
   const [full, setFull] = useState(false);
   const [actionChannel, setActionChannel] = useState<Media | null>(null);
-  const previewTimer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(previewTimer.current), []);
   const opener = useRef<HTMLButtonElement>(null);
   const restoring = useRef(false);
   const channelList = useRef<HTMLElement>(null);
@@ -199,17 +204,17 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
   }, [focusChannels]);
   return <div className="live-page"><Heading title="Live TV" browseToolbar>{tools}</Heading>
     <div className="live-layout">
-      <Categories section="Live TV" value={category} change={setCategory} />
+      <Categories section="Live TV" value={category} change={changeCategory} />
       <section ref={channelList} data-browse-pane="channels" className={`panel channel-list ${list ? 'compact-channels' : ''}`}><h3>{category} {category === 'All Channels' && '(684)'}</h3>
         {available.length ? available.map(item => <div key={item.id} className={`channel-row ${channel.id === item.id ? 'selected' : ''}`}>
           <HoldButton data-navigation="preview-on-focus" aria-current={channel.id === item.id || undefined}
             onFocus={() => {
-              window.clearTimeout(previewTimer.current);
               if (!isDirectionalSelection() || item.id === channel.id || full || actionChannel) return;
-              previewTimer.current = window.setTimeout(() => go(`live/${item.id}`, true), 350);
-            }} onBlur={() => window.clearTimeout(previewTimer.current)}
-            onHold={() => { window.clearTimeout(previewTimer.current); setActionChannel(item); }}
-            onClick={() => { window.clearTimeout(previewTimer.current); open(item); }}>
+              lastChannels.current.set(category, item.id);
+              go(`live/${item.id}`, true);
+            }}
+            onHold={() => setActionChannel(item)}
+            onClick={() => { lastChannels.current.set(category, item.id); open(item); }}>
             <small>{String(channels.indexOf(item) + 1).padStart(3, '0')}</small><b>{item.logo || <MaterialIcon name="crop_16_9" />}</b><span>{item.title}{item.catchup && <small className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up</small>}</span>
           </HoldButton><Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />
         </div>) : <Empty />}

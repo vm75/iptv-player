@@ -218,7 +218,7 @@ export function useDirectionalFocus() {
         function move(target?: HTMLElement | null) {
           event.preventDefault();
           if (!target) return;
-          (axis ? focusForDirection : focus)(target, event.repeat ? 'instant' : isTv ? 'smooth' : 'instant');
+          (axis ? focusForDirection : focus)(target, 'instant');
         }
 
         function enterPane(destination?: Element | null) {
@@ -414,6 +414,16 @@ export function useDirectionalFocus() {
             return move(items[index + vertical]);
           }
 
+          // A grid advances by actual rows, never to another card in the same row.
+          const grid = active.closest('.poster-grid');
+          if (vertical && grid) {
+            const rows = visualRows(items.filter(item => grid.contains(item)));
+            const index = rows.findIndex(row => row.includes(active));
+            const nextRow = rows[index + vertical];
+            if (index >= 0 && nextRow) return move(nearestByX(active, nextRow));
+            if (index >= 0 && vertical > 0) return move();
+            if (index >= 0 && vertical < 0) return enterToolbar(pane.querySelector('[data-browse-toolbar]') ?? top);
+          }
           const next = directionalTarget(active, items, axis, !!horizontal);
           if (next) return move(next);
           if (horizontal < 0) {
@@ -590,7 +600,7 @@ export function useDirectionalFocus() {
       }
 
       const best = directionalTarget(active, candidates, axis);
-      if (best) focusForDirection(best, event.repeat ? 'instant' : isTv ? 'smooth' : 'instant');
+      if (best) focusForDirection(best, 'instant');
       if (best || dx || isTv) event.preventDefault();
     }
     window.addEventListener('keydown', navigate);

@@ -227,8 +227,6 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .season-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .episode-list header .button { font-size: 14px; min-height: 35px; }
 .episode { display: flex; justify-content: space-between; gap: 6px; padding: 6px 14px; min-height: 59px; border-radius: 6px; align-items: center; }
-.episode:has(> :focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 10px; }
-.episode > :focus-visible { outline: none; }
 .episode > button:first-child { flex: 1; font-size: 15px; text-align: start; }
 .episode > button > span, .episode > button > svg { margin-left: 12px; }
 .episode > .button:not(.selected):not(.icon-button) { background: var(--bg); min-height: 28px; font-size: 13px; }
@@ -959,4 +957,64 @@ dialog::backdrop { background: #080a10a8; }
   .shell:where(.server-shell).page-youtube { grid-template-rows: minmax(0, 1fr); }
   :where(.server-shell).page-youtube > main { height: 100%; }
   :where(.server-shell).page-youtube .youtube-browse > .youtube-subscriptions { height: 100%; min-height: 0; max-height: none; align-self: stretch; overflow-y: auto; }
+}
+
+
+/* Navigation: show a clear focused fill/leading accent without nested rings.
+   Selected but inactive automatic menus retain their quieter selected color. */
+[data-navigation="select-on-focus"]:is([aria-current="page"], [aria-pressed="true"]):focus-visible,
+[data-navigation="preview-on-focus"][aria-current="true"]:focus-visible {
+  outline: none;
+  filter: none;
+  background: color-mix(in srgb, var(--accent) 46%, var(--panel));
+  box-shadow: inset 4px 0 0 var(--accent);
+  color: var(--text);
+}
+.row:has(> .row-main:focus-visible),
+.catchup-program:has(> .program:focus-visible),
+.episode:has(> button:first-child:focus-visible) {
+  background: color-mix(in srgb, var(--accent) 20%, var(--panel));
+  border-radius: 8px;
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+.row > .row-main:focus-visible,
+.catchup-program > .program:focus-visible,
+.episode > button:first-child:focus-visible {
+  outline: none;
+}
+:is(.row, .catchup-program, .episode) .icon-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel));
+}
+.episode-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.episode-progress svg { width: 16px; height: 16px; }
+@media (min-width: 651px) {
+  .shell.page-youtube .browse-layout > .youtube-feed {
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: auto;
+    scrollbar-color: var(--muted) var(--panel);
+    scrollbar-gutter: stable;
+  }
+  .shell.page-youtube .browse-layout > .youtube-feed::-webkit-scrollbar { width: 8px; }
+  .shell.page-youtube .browse-layout > .youtube-feed::-webkit-scrollbar-track { background: var(--panel); border-radius: 8px; }
+  .shell.page-youtube .browse-layout > .youtube-feed::-webkit-scrollbar-thumb { background: var(--muted); border-radius: 8px; }
+}
+@media (forced-colors: active) {
+  [data-navigation="select-on-focus"]:focus-visible,
+  [data-navigation="preview-on-focus"]:focus-visible,
+  .row > .row-main:focus-visible,
+  .catchup-program > .program:focus-visible,
+  .episode > button:first-child:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }

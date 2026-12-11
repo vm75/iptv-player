@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { BrowseOrderControls, type BrowseSort } from './browse-order';
-import { Check, Clapperboard, Eye, EyeOff, Film, Grid2X2, Heart, List, ListVideo, MoreHorizontal, Play, RefreshCw, Settings, Tv } from 'lucide-react';
+import { Check, Clapperboard, Clock, Eye, EyeOff, Film, Grid2X2, Heart, List, ListVideo, MoreHorizontal, Play, RefreshCw, Settings, Tv } from 'lucide-react';
 import { channels, episodes, getMedia, groups, media, movies, recentChannels, series, titleDetails, type Media, type Section } from './catalog';
 import { matches, useSession } from './session';
 import { ActionDialog, Artwork, browsePageSize, Button, Card, Dialog, DownloadGlyph, Empty, Favorite, Filter, Heading, IconButton, Row, Shelf, BrowseLoadMarker, Tabs, WatchNextGlyph } from './ui';
@@ -241,9 +241,10 @@ export function Details({ item }: { item: Media }) {
       {seasonIds.map((id, index) => {
         const label = item.id === 'stranger' && season === 3 ? episodes[index] : `Episode ${index + 1}`;
         const saved = state.downloads.some(entry => entry.id === id) || (item.id === 'stranger' && season === 3 && index === 0);
-        const current = item.id === 'stranger' && season === 3 && index === 1;
-        return <div className={`episode ${current ? 'selected' : ''}`} key={id}>
-          <button onClick={() => start(item, `S${season} E${index + 1} · ${label}`)}>{index + 1}. {label} <span>· {index === 2 ? '49' : index === 3 ? '52' : '50'}m</span>{current && <Play size={13} fill="currentColor" />}{saved && <Check size={13} />}</button>
+        const progress = episodeProgress(id) ?? 0;
+        const current = progress > 0 && progress < 1;
+        return <div className="episode" key={id}>
+          <button onClick={() => start(item, `S${season} E${index + 1} · ${label}`)}>{index + 1}. {label} <span>· {index === 2 ? '49' : index === 3 ? '52' : '50'}m</span>{current && <Clock className="episode-progress-icon" size={16} aria-label="Partially watched" role="img" />}{saved && <Check size={13} />}</button>
           <IconButton className={`detail-icon-action ${isWatched(id) ? 'selected' : ''}`} label={isWatched(id) ? `Mark ${label} unwatched` : `Mark ${label} watched`} aria-pressed={isWatched(id)} onClick={() => toggleWatched([id])}>{isWatched(id) ? <Eye /> : <EyeOff />}</IconButton>
           <IconButton className="detail-icon-action" label={saved ? `Open ${label} in Downloads` : `Download ${label}`} onClick={() => saved ? go('downloads') : download(item, id, `S${season} E${index + 1} · Episode`)}><DownloadGlyph /></IconButton>
         </div>;
