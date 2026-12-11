@@ -91,6 +91,10 @@ export function Artwork({ item, progress, badge, watched }: { item: Media; progr
   </div>;
 }
 
+export function FavoriteIndicator({ active }: { active: boolean }) {
+  return <span className={`favorite favorite-readonly ${active ? 'is-favorite' : ''}`} role="img" aria-label={active ? 'Favorite' : 'Not a favorite'}><Heart fill={active ? 'currentColor' : 'none'} /></span>;
+}
+
 export function Favorite({ title, active, action }: { title: string; active: boolean; action: () => void }) {
   return <IconButton tabIndex={-1} onMouseDown={event => event.preventDefault()} className={`favorite ${active ? 'is-favorite' : ''}`} label={`${active ? 'Remove' : 'Add'} ${title} ${active ? 'from' : 'to'} favorites`} aria-pressed={active} onClick={action}><Heart fill={active ? 'currentColor' : 'none'} /></IconButton>;
 }
@@ -196,20 +200,31 @@ export function ActionDialog({ title, subtitle, actions, close }: {
 
 export const browsePageSize = 8;
 
-export function BrowseLoadMarker({ shown, total, loadMore }: { shown: number; total: number; loadMore: () => void }) {
+export function BrowseLoadMarker({ shown, total, loadMore, batchSize, busy = false }: {
+  shown: number; total?: number; loadMore: () => void; batchSize?: number; busy?: boolean;
+}) {
   const marker = useRef<HTMLDivElement>(null);
+  const callback = useRef(loadMore);
+  callback.current = loadMore;
+  const triggered = useRef<number | undefined>(undefined);
   useEffect(() => {
     const element = marker.current;
-    if (!element) return;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return;
+    if (!element || busy || triggered.current === shown) return;
+    const pane = element.closest('[data-browse-pane]') ?? element.parentElement;
+    const cards = pane?.querySelectorAll('.poster-grid .card-link, .row-main, .channel-row > button:first-child');
+    const midpoint = batchSize && cards?.length
+      ? cards[Math.max(0, cards.length - Math.ceil(batchSize / 2) - 1)] : undefined;
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      triggered.current = shown;
       observer.disconnect();
-      loadMore();
-    });
+      callback.current();
+    }, { rootMargin: '0px' });
     observer.observe(element);
+    if (midpoint) observer.observe(midpoint);
     return () => observer.disconnect();
-  }, [shown, total, loadMore]);
-  return shown < total ? <div ref={marker} className="browse-load-marker" aria-hidden="true" /> : null;
+  }, [shown, total, batchSize, busy]);
+  return total === undefined || shown < total ? <div ref={marker} className="browse-load-marker" aria-hidden="true" /> : null;
 }
 
 export function Empty({ children = 'No matches found' }: { children?: ReactNode }) {

@@ -166,6 +166,10 @@ function ServerThumbnail({ src, load, onError }: {
   return url ? <ThumbnailImage src={url} onError={onError} /> : <span ref={marker} aria-hidden="true" className="thumbnail-observer" />;
 }
 
+export function FavoriteIndicator({ active }: { active: boolean }) {
+  return <span className={`favorite favorite-readonly ${active ? 'is-favorite' : ''}`} role="img" aria-label={active ? 'Favorite' : 'Not a favorite'}><Heart fill={active ? 'currentColor' : 'none'} /></span>;
+}
+
 export function Favorite({ title, active, portal, action, keyboard = false }: { title: string; active: boolean; portal?: boolean; action: () => void; keyboard?: boolean }) {
   const highlighted = active || portal;
   const label = `${active ? 'Remove' : 'Add'} ${title} ${active ? 'from' : 'to'} ${portal ? 'profile favorites (portal favorite)' : 'favorites'}`;
@@ -326,19 +330,31 @@ export function ActionDialog({ title, subtitle, actions, close, error, busy, not
 
 export const browsePageSize = 40;
 
-export function BrowseLoadMarker({ shown, total, loadMore }: { shown: number; total?: number; loadMore: () => void }) {
+export function BrowseLoadMarker({ shown, total, loadMore, batchSize, busy = false }: {
+  shown: number; total?: number; loadMore: () => void; batchSize?: number; busy?: boolean;
+}) {
   const marker = useRef<HTMLDivElement>(null);
+  const callback = useRef(loadMore);
+  callback.current = loadMore;
+  const triggered = useRef<number | undefined>(undefined);
   useEffect(() => {
     const element = marker.current;
-    if (!element) return;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return;
+    if (!element || busy || triggered.current === shown) return;
+    const pane = element.closest('[data-browse-pane]') ?? element.parentElement;
+    const cards = pane?.querySelectorAll('.poster-grid .card-link, .row-main, .channel-row > button:first-child');
+    // Halfway through the newest batch; end marker covers filtered lists.
+    const midpoint = batchSize && cards?.length
+      ? cards[Math.max(0, cards.length - Math.ceil(batchSize / 2) - 1)] : undefined;
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      triggered.current = shown;
       observer.disconnect();
-      loadMore();
-    }, { rootMargin: '120px' });
+      callback.current();
+    }, { rootMargin: batchSize ? '0px' : '120px' });
     observer.observe(element);
+    if (midpoint) observer.observe(midpoint);
     return () => observer.disconnect();
-  }, [shown, total, loadMore]);
+  }, [shown, total, batchSize, busy]);
   return total === undefined || shown < total ? <div ref={marker} className="browse-load-marker" aria-hidden="true" /> : null;
 }
 

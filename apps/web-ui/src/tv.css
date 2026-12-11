@@ -48,3 +48,10 @@
 .browser-client .player-overlay:has(.native-video) { background: #000; }
 .browser-client .native-video > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .browser-client .native-video > .live-badge { z-index: 1; }
+
+.tv .channel-row > button[data-navigation="preview-on-focus"]:focus-visible,
+.tv .episode > button:first-child:focus-visible { outline: none; }
+@media (forced-colors: active) {
+  .tv .channel-row > button[data-navigation="preview-on-focus"]:focus-visible,
+  .tv .episode > button:first-child:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}

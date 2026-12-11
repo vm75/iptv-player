@@ -1042,3 +1042,45 @@ dialog::backdrop { background: #080a10a8; }
     outline-offset: -2px;
   }
 }
+
+
+/* One full-width focus surface; no highlight inside another highlight. */
+.channel-row:has(> button:first-child:focus-visible),
+.episode:has(> button:first-child:focus-visible) {
+  background: color-mix(in srgb, var(--accent) 46%, var(--panel));
+  border-radius: 8px;
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+.channel-row > button[data-navigation="preview-on-focus"]:focus-visible {
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+.favorite-readonly {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  min-height: 32px;
+  flex: none;
+  color: var(--muted);
+  pointer-events: none;
+}
+.favorite-readonly.is-favorite { color: var(--accent); }
+@media (min-width: 651px) {
+  .shell .browse-layout > section[data-browse-pane="results"] {
+    scrollbar-width: auto;
+    scrollbar-color: var(--muted) var(--panel);
+    scrollbar-gutter: stable;
+  }
+  .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar { width: 8px; }
+  .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar-track { background: var(--panel); }
+  .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar-thumb { background: var(--muted); border-radius: 8px; }
+}
+.tv .shell .browse-layout > section[data-browse-pane="results"] {
+  scrollbar-width: none;
+  scrollbar-gutter: auto;
+}
+.tv .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar { display: none; }
+@media (forced-colors: active) {
+  .channel-row > button[data-navigation="preview-on-focus"]:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}

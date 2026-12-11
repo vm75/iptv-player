@@ -7,7 +7,7 @@ import { ServerPlayback } from './server-playback';
 import { browseSelectionDelay, captureFocus, deferBrowseRead, focusSection, isDirectionalSelection, selectionOrigin, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
 import { isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
-import { ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, Empty, Favorite, Filter, Heading, IconButton, Meter, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph } from './ui';
+import { ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph } from './ui';
 import { clock, type Media } from './catalog';
 import { launchYouTubeVideo, ServerYouTube, YouTubeSettings, VideoDetails, usePage } from './server-youtube';
 import logoUrl from './logo.png';
@@ -894,6 +894,50 @@ function LivePreviewPanel({ api, channel, playback, full, openFullscreen, exitFu
     }} />;
 }
 
+// Pagination is separate from catalog identity. Keep mounted cards while the
+// next page is fetched, and only request offsets not already loaded.
+const catalogPageSize = 100;
+type CatalogPages = { key: string; revision: number; value?: ServerItem[]; offset: number; done: boolean; loading: boolean; error?: string };
+function useCatalogPages(key: string, revision: number, limit: number, load: (offset: number) => Promise<ServerItem[]>) {
+  const [state, setState] = useState<CatalogPages>({ key, revision, offset: 0, done: false, loading: true });
+  const latest = useRef(state);
+  const loader = useRef(load);
+  latest.current = state;
+  loader.current = load;
+  useEffect(() => {
+    let active = true;
+    const previous = latest.current;
+    const sameKey = previous.key === key;
+    const append = sameKey && previous.revision === revision;
+    if (append && previous.value && (previous.done || previous.offset >= limit)) return;
+    const loadPage = loader.current;
+    let offset = append ? previous.offset : 0;
+    let items = append ? previous.value ?? [] : [];
+    let done = false;
+    setState({ key, revision, offset, value: sameKey ? previous.value : undefined, done: false, loading: true });
+    const run = async () => {
+      try {
+        while (active && offset < limit && !done) {
+          const page = await loadPage(offset);
+          if (!active) return;
+          const merged = new Map(items.map(item => [itemKey(item.kind, item.id), item]));
+          for (const item of page) merged.set(itemKey(item.kind, item.id), item);
+          items = [...merged.values()];
+          offset += catalogPageSize;
+          done = page.length < catalogPageSize;
+        }
+        if (active) setState({ key, revision, value: items, offset, done, loading: false });
+      } catch (error) {
+        if (active) setState({ key, revision, value: append ? items : sameKey ? previous.value : undefined,
+          offset: append ? offset : 0, done: false, loading: false, error: errorText(error) });
+      }
+    };
+    const cancel = deferBrowseRead(() => void run(), append && previous.value ? 0 : browseSelectionDelay);
+    return () => { active = false; cancel(); };
+  }, [key, revision, limit]);
+  return state.key === key ? state : { key, revision, offset: 0, done: false, loading: true } as CatalogPages;
+}
+
 // Keep category navigation history scoped to the server/profile browse preference key.
 const lastLiveChannels = new Map<string, { id: string; limit: number }>();
 function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback, kind, prefKey, selected, initialCategory = '', returnFromFullscreen, notice, play, openDownloads, openCatchup }: Actions & {
@@ -949,15 +993,9 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   const catalogRevision = kind === 'live' ? revisions.liveCatalog : kind === 'movie' ? revisions.movieCatalog : revisions.seriesCatalog;
   const categories = useLoad('categories-' + kind, revisions.catalog, () => api.categories(kind));
   const counts = useLoad('counts-' + kind, revisions.counts, () => api.catalogCounts(kind));
-  const result = useLoad(JSON.stringify(['catalog', kind, category, limit, sort, pinFavorites]), catalogRevision, async () => {
-    const offsets = Array.from({ length: Math.ceil(limit / 100) }, (_, index) => index * 100);
-    if (category === 'favorites') {
-      const pages = await Promise.all(offsets.map(offset => api.favorites(kind, offset, false, sort)));
-      return pages.flat();
-    }
-    const pages = await Promise.all(offsets.map(offset => api.catalog(kind, offset, category || undefined, '', 100, sort, pinFavorites)));
-    return pages.flatMap(page => page.items);
-  }, true, browseSelectionDelay);
+  const result = useCatalogPages(JSON.stringify([kind, category, sort, pinFavorites]), catalogRevision, limit, async offset =>
+    category === 'favorites' ? api.favorites(kind, offset, false, sort)
+      : (await api.catalog(kind, offset, category || undefined, '', 100, sort, pinFavorites)).items);
   const title = names[kind];
   const items = useMemo(() => {
     const needle = text.trim().toLowerCase();
@@ -1013,7 +1051,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   const categoryLabel = category === 'favorites' ? 'Favorites' : selectedCategory?.name ?? (live ? allLabel : title);
   const count = counts.value && (category === 'favorites' ? counts.value.favorites
     : category ? counts.value.categories[category] ?? 0 : counts.value.all);
-  const more = (result.value?.length ?? 0) >= limit && (count === undefined || count > limit);
+  const more = !result.done && !result.error && !!result.value && (count === undefined || count > result.offset);
   const change = (id: string) => { if (id === category) return; if (kind === 'live' && selectedChannelId) lastLiveChannels.set(memoryKey(category), { id: selectedChannelId, limit }); setCategory(id); setLimit(kind === 'live' ? lastLiveChannels.get(memoryKey(id))?.limit ?? 100 : 100); setText(''); setFocused(undefined); setPreview(undefined); };
   const filterLabel = live ? 'Filter channels...' : kind === 'series' ? 'Filter TV shows...' : 'Filter movies...';
   return <><Heading title={title} browseToolbar><Filter label={filterLabel} value={text} change={value => { setText(value); if (live) { setFocused(undefined); setPreview(undefined); } }} />
@@ -1086,7 +1124,8 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
               caption={seriesCaption} progress={movieProgress} watched={kind === 'series' && item.watched}
               open={() => open(item)} favorite={() => favorite(item)} />;
           })}</div>}
-        {more && <BrowseLoadMarker shown={result.value?.length ?? 0} loadMore={() => setLimit(value => value + 100)} />}
+        {more && <BrowseLoadMarker shown={result.value?.length ?? 0} batchSize={catalogPageSize} busy={result.loading} loadMore={() => setLimit(value => value + catalogPageSize)} />}
+        {result.loading && result.value && <p className="muted" role="status">Loading more…</p>}
       </section>
       {live && <section className="live-preview" data-browse-pane="preview">{channel ? <LivePreviewPanel api={api} channel={channel} playback={playback} full={full} openFullscreen={button => enterFullscreen(channel, button)} exitFullscreen={exitFullscreen} cycle={(direction, preserveButton) => void cycle(direction, preserveButton)} revisions={revisions} retry={retry} capabilities={capabilities} notice={notice} openDownloads={openDownloads} openCatchup={openCatchup} favorite={favorite} /> : <Empty>{result.loading ? 'Loading channels…' : 'No channels available.'}</Empty>}</section>}
     </div>{heldItem && <ActionDialog title={heldItem.title} subtitle={heldItem.kind === 'live' ? 'Live TV' : heldItem.kind === 'movie' ? 'Movie' : 'TV show'} close={() => setHeldItem(undefined)} actions={[
@@ -1557,7 +1596,7 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
           open={() => {
             if (item.kind === 'episode' && episode && catalog_id) play(item, { kind: 'series', id: catalog_id, season: episode[1], episode: episode[2] }, item.title);
             else open(item);
-          }} trailing={item.kind !== 'episode' && <Favorite keyboard title={item.title} active={item.favorite} action={() => favorite(item)} />} />;
+          }} trailing={item.kind !== 'episode' && (page === 'Watch History' ? <FavoriteIndicator active={item.favorite || !!item.portal_favorite} /> : <Favorite keyboard title={item.title} active={item.favorite} action={() => favorite(item)} />)} />;
       })}</div>
       {!rows.length && !result.loading && !result.error && <Empty>{isSearch&&!query?'Enter a title to search':type==='All'?'No IPTV matches found':'No matches found'}</Empty>}
     </>}
@@ -1572,7 +1611,7 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
             detail={row.kind==='channel'?'YouTube · Subscription':row.channel+' · YouTube'+(row.watched?' · Watched':'')+(page==='Watch History'&&row.watched_at?' · '+new Date(row.watched_at*1000).toLocaleDateString():'')}
             leading={<RowArtwork src={imageFor(row)} kind={row.kind} />}
             open={()=>row.kind==='channel'?openChannel(row):setSelected(row)}
-            trailing={<Favorite keyboard title={row.title} active={!!row.favorite} action={()=>void toggleYouTube(row)}/>}/>)}</div>
+            trailing={page === 'Watch History' ? <FavoriteIndicator active={!!row.favorite} /> : <Favorite keyboard title={row.title} active={!!row.favorite} action={()=>void toggleYouTube(row)}/>}/>)}</div>
           {!youtube.items.length&&!youtube.loading&&!youtube.error&&<Empty>No YouTube {page==='Favorites'?'favorites':page==='Watch History'?'watch history':'matches'} found</Empty>}
           {youtube.next&&<Button disabled={youtube.loading} onClick={()=>void youtube.fetchPage(true)}>More YouTube results</Button>}
         </>}

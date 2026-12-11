@@ -13,6 +13,8 @@ import { Pair, YouTube } from './youtube';
 import logoUrl from './logo.png';
 import './styles.css';
 
+if (new URLSearchParams(window.location.search).get('layout') === 'tv') document.documentElement.classList.add('tv');
+
 const links = [
   ['home', 'Home', House], ['live', 'Live TV', Tv], ['catchup', 'Catch-up', History], ['movies', 'Movies', Film],
   ['series', 'TV Shows', Clapperboard], ['youtube', 'YouTube', Play], ['search', 'Search', Search],

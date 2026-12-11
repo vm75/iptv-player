@@ -451,10 +451,10 @@ export function useDirectionalFocus() {
         if (tab) focusForDirection(tab);
         return;
       }
-      const best = candidates.includes(active) ? directionalTarget(active, candidates, axis) : candidates[0];
+      const best = candidates.includes(active) ? directionalTarget(active, candidates, axis) : document.querySelector<HTMLElement>('main .poster-grid .card-link') ?? candidates[0];
       if (best) {
         event.preventDefault();
-        focusForDirection(best);
+        focusForDirection(best, candidates.includes(active));
       }
     }
     window.addEventListener('keydown', navigate);

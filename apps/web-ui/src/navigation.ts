@@ -111,6 +111,13 @@ export function useDirectionalFocus() {
     const toolbarOrigins = new WeakMap<Element, HTMLElement>();
     const paneOrigins = new WeakMap<Element, HTMLElement>();
     const playbackOrigins = new WeakMap<Element, HTMLElement>();
+    let lastGridFocus: { pane: Element; id?: string } | undefined;
+    function rememberFocus(event: FocusEvent) {
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      const pane = target.closest('[data-browse-pane="results"]');
+      lastGridFocus = pane && target.closest('.poster-grid') ? { pane, id: target.dataset.focusId } : undefined;
+    }
     let paneObserver: MutationObserver | undefined;
     let paneTimer: number | undefined;
     function cancelPaneEntry() {
@@ -441,7 +448,13 @@ export function useDirectionalFocus() {
       if (!isTv && active instanceof HTMLSelectElement) return;
       const candidates = controls(surface());
       if (!candidates.includes(active)) {
-        if (candidates[0]) focusForDirection(candidates[0]);
+        // Never auto-activate a sidebar link when a card loses focus.
+        const remembered = lastGridFocus?.pane.isConnected ? lastGridFocus : undefined;
+        const pane = remembered?.pane ?? document.querySelector('main [data-browse-pane="results"]');
+        const cards = pane ? controls(pane).filter(item => item.matches('.card-link, .row-main')) : [];
+        const target = cards.find(item => item.dataset.focusId === remembered?.id) ?? cards[0];
+        if (target) focus(target);
+        else if (!pane && candidates[0]) focus(candidates[0]);
         event.preventDefault();
         return;
       }
@@ -604,8 +617,9 @@ export function useDirectionalFocus() {
       if (best || dx || isTv) event.preventDefault();
     }
     window.addEventListener('keydown', navigate);
+    window.addEventListener('focusin', rememberFocus);
     window.addEventListener('pointerdown', cancelPaneEntry);
-    return () => { cancelPaneEntry(); window.removeEventListener('keydown', navigate); window.removeEventListener('pointerdown', cancelPaneEntry); };
+    return () => { cancelPaneEntry(); window.removeEventListener('focusin', rememberFocus); window.removeEventListener('keydown', navigate); window.removeEventListener('pointerdown', cancelPaneEntry); };
   }, []);
 }
 

@@ -224,11 +224,19 @@ test.beforeEach(async ({ page }) => {
         if (request.method === 'PUT') { hidden = request.body.hidden; data = { updated: true }; }
         else data = [{ id: 'one', name: 'Test category', hidden }];
       }
-      else if (path === 'catalog/counts') data = { all: hidden ? 0 : 1, favorites: favorite && !hidden ? 1 : 0, categories: hidden ? {} : { one: 1 } };
+      else if (path === 'catalog/counts') {
+        const count = kind === 'movie' && localStorage.getItem('test-large-catalog') ? 2500 : 1;
+        data = { all: hidden ? 0 : count, favorites: favorite && !hidden ? 1 : 0, categories: hidden ? {} : { one: count } };
+      }
       else if (path === 'catalog') {
         const items = [kind === 'movie' ? movie() : kind === 'series' ? series : channel];
         if (kind === 'live' && localStorage.getItem('test-second-catchup-channel')) {
           items.push({ ...channel, id: 'l2', title: 'Second archived channel', channel_number: 248 });
+        }
+        if (kind === 'movie' && localStorage.getItem('test-large-catalog')) {
+          const offset = Number(url.searchParams.get('offset') || 0);
+          data = { items: Array.from({ length: Math.min(100, Math.max(0, 2500 - offset)) }, (_, i) => ({ ...movie(), id: 'm' + (offset + i), title: 'Movie ' + (offset + i) })), limit: 100 };
+          setTimeout(() => reply({ status, data }), 300); return;
         }
         data = { items, limit: 100 };
       }
@@ -1444,7 +1452,10 @@ test('global YouTube search, favorites and watch history share profile video act
   await page.getByRole('link',{name:'Watch History',exact:true}).click();
   await page.getByRole('button',{name:'YouTube',exact:true}).click();
   await expect(video).toBeVisible();
+  await expect(results.getByRole('button',{name:/favorites/i})).toHaveCount(0);
+  await expect(results.getByRole('img',{name:'Favorite',exact:true})).toBeVisible();
   await video.click();
+  await expect(dialog.getByRole('button',{name:/favorites/i})).toHaveCount(0);
   await dialog.getByRole('button',{name:'Mark as unwatched',exact:true}).click();
   await dialog.getByRole('button',{name:'Close',exact:true}).click();
   await expect(video).toHaveCount(0);
@@ -1709,4 +1720,27 @@ test('live categories preview the first channel and remember the last selection 
   await page.locator('.categories').getByRole('button', { name: 'All Channels', exact: true }).click();
   await expect(second).toHaveAttribute('aria-current', 'true');
   await expect(preview.getByText('Second archived channel', { exact: true })).toBeVisible();
+});
+
+test('large catalog prefetch appends only the next page and retains focus beyond 23 pages', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.addInitScript(() => localStorage.setItem('test-large-catalog', '1'));
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Movies', exact: true }).click();
+  const grid = page.locator('.poster-grid');
+  const cards = grid.locator('.card-link');
+  await expect(cards).toHaveCount(100);
+  for (let batch = 1; batch < 25; batch++) {
+    const target = grid.getByRole('button', { name: 'Movie ' + (batch * 100 - 51), exact: true });
+    await target.focus();
+    await target.scrollIntoViewIfNeeded();
+    await expect(target).toBeFocused();
+    await expect(cards).toHaveCount((batch + 1) * 100);
+    await expect(target).toBeFocused();
+    await expect(page.getByRole('link', { name: 'Movies', exact: true })).toHaveAttribute('aria-current', 'page');
+  }
+  const offsets = await page.evaluate(() => (window as any).a3Test.requests
+    .filter((r: any) => r.path?.startsWith('/api/v1/catalog?') && new URL(r.path, location.origin).searchParams.get('kind') === 'movie')
+    .map((r: any) => Number(new URL(r.path, location.origin).searchParams.get('offset'))));
+  expect(offsets).toEqual(Array.from({ length: 25 }, (_, i) => i * 100));
 });

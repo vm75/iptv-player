@@ -246,7 +246,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
           <Button className="youtube-channel-menu" aria-label="Channel actions" disabled={channelBusy} onClick={() => { setActionError(''); setChannelMenu(true); }}><MoreHorizontal size={18} />Channel actions</Button>
         </div>}
         {videos.loading && <p role="status">Loading videos…</p>}
-        {videos.error && <p role="alert">{videos.error} <Button onClick={() => void videos.fetchPage()}>Retry videos</Button></p>}
+        {videos.error && <p role="alert">{videos.error} <Button onClick={() => void videos.fetchPage(!!videos.next)}>Retry videos</Button></p>}
         {videos.partial && <p role="status">Some channel uploads could not be loaded. Refresh to retry.</p>}
         {filtered.length ? list ? <div className="list-results">{filtered.map(v => <Row key={v.id} title={v.title} detail={v.channel + (v.watched ? ' · Watched' : '')}
           leading={<RowArtwork src={v.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: v.artwork }) : v.artwork) : undefined} kind="video" />}
@@ -255,7 +255,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
           id: 'youtube:' + v.id, title: v.title, category: v.channel, kind: 'YouTube', color: '#374958',
           meta: v.channel, artwork: v.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: v.artwork }) : v.artwork) : undefined,
         }} open={() => openVideo(v)} onHold={() => setSelected(v)} active={v.favorite} favorite={() => void api.setYouTubeFavorite(v.id, !v.favorite).then(() => videos.fetchPage(), e => setActionError(message(e)))} caption={v.watched ? v.channel + ' · Watched' : v.channel} />)}</div> : !videos.loading && !videos.error && <Empty>No videos found</Empty>}
-        {videos.next && <BrowseLoadMarker shown={videos.items.length} loadMore={() => void videos.fetchPage(true)} />}
+        {videos.next && !videos.error && <BrowseLoadMarker shown={videos.items.length} batchSize={50} busy={videos.refreshing} loadMore={() => void videos.fetchPage(true)} />}
       </section></div>}
     {channelMenu && currentChannel && connected && <ActionDialog title={currentChannel.title} subtitle="YouTube subscription" close={() => setChannelMenu(false)} error={actionError} busy={channelBusy}
       actions={[

@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { BrowseOrderControls, type BrowseSort } from './browse-order';
-import { Check, Clapperboard, Clock, Eye, EyeOff, Film, Grid2X2, Heart, List, ListVideo, MoreHorizontal, Play, RefreshCw, Settings, Tv } from 'lucide-react';
+import { Check, Clapperboard, Clock, Eye, EyeOff, Film, Grid2X2, Heart, List, ListVideo, Play, RefreshCw, Settings, Tv } from 'lucide-react';
 import { channels, clock, episodes, getMedia, groups, media, movies, recentChannels, series, titleDetails, type Media, type Section } from './catalog';
 import { matches, useSession } from './session';
-import { ActionDialog, Artwork, browsePageSize, Button, Card, Dialog, DownloadGlyph, Empty, Favorite, Filter, Heading, IconButton, Row, Shelf, BrowseLoadMarker, Tabs, WatchNextGlyph } from './ui';
+import { ActionDialog, Artwork, browsePageSize, Button, Card, Dialog, DownloadGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Row, Shelf, BrowseLoadMarker, Tabs, WatchNextGlyph } from './ui';
 
 const defaultWatchNext = ['westworld', 'calculus', 'succession', 'mandalorian', 'slow', 'expanse', 'thrones'];
 
@@ -140,7 +140,7 @@ export function useBrowse(section: Section) {
     category: selected,
     setCategory: (value: string) => { setCategory(value); setLimit(browsePageSize); },
     items: items.slice(0, limit),
-    more: <BrowseLoadMarker shown={limit} total={items.length} loadMore={() => setLimit(current => current + browsePageSize)} />,
+    more: <BrowseLoadMarker shown={limit} total={items.length} batchSize={browsePageSize} loadMore={() => setLimit(current => current + browsePageSize)} />,
     list,
     tools,
   };
@@ -257,10 +257,9 @@ export function Details({ item }: { item: Media }) {
 const libraryArtworkIcon = { 'Live TV': Tv, Movies: Film, 'TV Series': Clapperboard, YouTube: Play };
 
 export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch History' }) {
-  const { route, state, profile, updateProfile, visible, favorite, open, start } = useSession();
+  const { route, state, profile, visible, favorite, open, start } = useSession();
   const [text, setText] = useState(route[1] ?? '');
   const [type, setType] = useState('All');
-  const [menu, setMenu] = useState('');
   const [showAll, setShowAll] = useState(false);
   const search = mode === 'Search';
   const history = mode === 'Watch History';
@@ -292,7 +291,7 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch Hi
       const ArtworkIcon = libraryArtworkIcon[item.kind];
       return <Row key={item.id} title={item.title} detail={details(item, index)}
       leading={<span className="library-artwork" aria-hidden="true"><ArtworkIcon /></span>} open={() => history ? start(item) : open(item)}
-      trailing={history ? <div className="row-actions">{menu === item.id && <Button onClick={() => { updateProfile(current => ({ ...current, history: current.history.filter(id => id !== item.id) })); setMenu(''); }}>Remove from history</Button>}<IconButton label={`Actions for ${item.title}`} onClick={() => setMenu(menu === item.id ? '' : item.id)}><MoreHorizontal /></IconButton></div>
+      trailing={history ? <FavoriteIndicator active={profile.favorites.includes(item.id)} />
         : <Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} />;
     }) : <Empty />}</div>}
     {showYouTubeHistory && <section className="youtube-history" aria-label="YouTube watch history">
@@ -303,7 +302,7 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch Hi
           detail={`${item.category} · YouTube · Watched`}
           leading={<span className="library-artwork" aria-hidden="true"><Play /></span>}
           open={() => open(item)}
-          trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} />)}</div>
+          trailing={<FavoriteIndicator active={profile.favorites.includes(item.id)} />} />)}</div>
           : <Empty>No YouTube watch history found</Empty>}
       </> : <Empty>Connect YouTube in Settings for this profile.</Empty>}
     </section>}

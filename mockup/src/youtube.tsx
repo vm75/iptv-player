@@ -48,7 +48,7 @@ export function YouTube() {
         {channel && channel !== 'Favorites' && <div className="youtube-feed-heading"><div className="youtube-feed-label"><h3>{channel}</h3><small>Channel uploads</small></div></div>}
         {filtered.length ? list ? filtered.slice(0, pageSize).map(item => <MediaActionRow key={item.id} item={item} detail={`${item.category} · ${item.meta}`} open={() => go(`youtube-player/${item.id}`)} subtitle={`YouTube · ${item.category}`} />)
           : <div className="poster-grid video-grid">{filtered.slice(0, pageSize).map(item => card(item, { favorite: true, caption: `${item.category} · ${item.meta}` }))}</div> : <Empty />}
-        <BrowseLoadMarker shown={pageSize} total={filtered.length} loadMore={() => setPageSize(current => current + browsePageSize)} />
+        <BrowseLoadMarker shown={pageSize} total={filtered.length} batchSize={browsePageSize} loadMore={() => setPageSize(current => current + browsePageSize)} />
         </section>
       </div>}
   </>;
