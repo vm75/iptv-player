@@ -211,6 +211,36 @@ The container runs as UID/GID `10001:10001`. Named volumes are recommended for b
 
 For Podman startup after host reboot, configure appropriate user-level systemd startup (for example, Quadlet or a user service) and lingering if needed; Compose restart policy alone is not a portable boot guarantee.
 
+### Rootless Podman bind mounts and log size
+
+For host-owned state/download directories rather than named volumes, add these service settings to your standalone Compose file, replacing the existing service `volumes` list and removing the now-unused top-level named volumes:
+
+```yaml
+    userns_mode: "keep-id:uid=10001,gid=10001"
+    user: "10001:10001"
+    volumes:
+      - ./data:/var/lib/media-hub:Z
+      - ./downloads:/media:Z
+    logging:
+      driver: k8s-file
+      options:
+        max-size: "10kb"
+```
+
+Create both directories as the host user (`mkdir -p data downloads`, with a private umask). For a new install copy the staged JSON into `data`; for a migration copy the existing state and media instead, while the server is stopped. Keep the files private and preserve the relative paths, credentials and encryption key. Skip the named-volume import in step 4. The keep-id mapping allows the non-root container user to read/write host-owned files; `:Z` sets private SELinux labels. Use a current Podman/Compose provider that supports these options. If using named volumes, add only the logging block.
+
+For Docker use this logging block instead:
+
+```yaml
+    logging:
+      driver: json-file
+      options:
+        max-size: "10k"
+        max-file: "1"
+```
+
+Apply logging or bind-mount changes by recreating the service with `podman compose up -d --force-recreate` (or the Docker equivalent). Do not delete existing volumes. Log limits affect container output, not all host logs. See the [rootless Podman deployment and troubleshooting guide](https://github.com/vm75/media-hub/blob/main/docs/DEPLOYMENT.md#rootless-podman-with-existing-host-directories).
+
 ## Backup and upgrade
 
 Run from the same Compose directory, preserving its project name. Stop the server before taking a consistent backup:
