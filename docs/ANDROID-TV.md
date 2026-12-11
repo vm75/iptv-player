@@ -140,3 +140,7 @@ See [release APK signing and Google OAuth production](ANDROID-RELEASE.md) for th
 ### YouTube channel actions
 
 Right from a subscription enters the video grid/list. Up from its first row reaches the channel's icon toolbar; Left/Right move among Favorite, Mark latest watched/unwatched, and Add to Watch Next (only for excluded subscriptions). The watched toggle applies to the latest upload, not the entire channel. Home's YouTube Watch Next long-press menu offers only Mark latest watched and Remove from Watch Next. Automatic subscription removal excludes that channel; a manually queued video is removed individually. Normal selection still plays the video.
+
+### YouTube playback handoff
+
+Android TV tries installed SmartTube variants first, followed by PipePipe (F-Droid, package `InfinityLoop1309.NewPipeEnhanced`), then official YouTube (TV/mobile). An unavailable app or failed intent launch falls through to the next candidate. Media Hub marks the video watched only after a successful external handoff, not after confirming playback completion. Browser playback still opens official YouTube. To check the PipePipe package on an emulator/device, run `adb shell pm list packages | grep -i newpipe`. Verify handoff with SmartTube installed, with only PipePipe installed, and with only official YouTube installed.

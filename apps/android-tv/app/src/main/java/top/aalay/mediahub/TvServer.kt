@@ -173,6 +173,7 @@ internal class TvServer(private val context: Context) {
                             .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         val packages = listOf("org.smarttube.stable", "org.smarttube.beta", "app.smarttube.fdroid",
                             "com.teamsmart.videomanager.tv", "com.liskovsoft.smarttubetv.beta",
+                            "InfinityLoop1309.NewPipeEnhanced", // PipePipe (F-Droid)
                             "com.google.android.youtube.tv", "com.google.android.youtube")
                         var launched = false
                         for (pkg in packages) {
