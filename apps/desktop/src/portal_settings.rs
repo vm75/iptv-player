@@ -1,5 +1,5 @@
 use gtk::{gio, glib, prelude::*};
-use iptv_providers::stalker::{ClientOptions, Config, Device, API_USER_AGENT, MEDIA_USER_AGENT};
+use media_hub_providers::stalker::{ClientOptions, Config, Device, API_USER_AGENT, MEDIA_USER_AGENT};
 use serde::{Deserialize, Serialize};
 use std::{
     error::Error,
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn saves_and_reloads_settings_with_an_invalid_endpoint() {
-        let (file, stream) = gio::File::new_tmp(Some("iptv-portal-XXXXXX")).unwrap();
+        let (file, stream) = gio::File::new_tmp(Some("media-hub-portal-XXXXXX")).unwrap();
         stream.close(gio::Cancellable::NONE).unwrap();
         let path = file.path().unwrap();
         let settings = PortalSettings {
@@ -409,7 +409,7 @@ mod tests {
     fn keyring_migration_keeps_settings_off_disk_and_preserves_the_old_entry_on_failure() {
         use std::{cell::RefCell, collections::HashMap};
 
-        let (file, stream) = gio::File::new_tmp(Some("iptv-portal-XXXXXX")).unwrap();
+        let (file, stream) = gio::File::new_tmp(Some("media-hub-portal-XXXXXX")).unwrap();
         stream.close(gio::Cancellable::NONE).unwrap();
         let path = file.path().unwrap();
         let mut settings = PortalSettings {

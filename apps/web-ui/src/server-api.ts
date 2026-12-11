@@ -9,19 +9,72 @@ export type ServerItem = {
   channel_number?: number | null;
   portal_favorite?: boolean;
   watch_next_hidden?: boolean;
+  watch_next_tracked?: boolean;
   catchup?: boolean;
+  progress?: number | null;
+  year?: string | null;
+  seasons?: number | null;
 };
 export type ServerCategory = { id: string; name: string; hidden: boolean };
 export type CatalogCounts = { all: number; favorites: number; categories: Record<string, number> };
-export type Portal = { id: string; label: string };
+export type Portal = {
+  id: string;
+  label: string;
+  url?: string;
+  active?: boolean;
+  connected?: boolean | null;
+  busy?: boolean;
+  can_manage?: boolean;
+};
+export type PortalDetails = {
+  id: string;
+  label: string;
+  url: string;
+  mac: string;
+  mag520: boolean;
+  timezone?: string | null;
+  user_agent?: string | null;
+  hw_version?: string | null;
+  image_version?: string | null;
+  portal_version?: string | null;
+  media_user_agent?: string | null;
+  configured: {
+    serial: boolean;
+    device_id: boolean;
+    device_id2: boolean;
+    signature: boolean;
+    prehash: boolean;
+    hw_version_2: boolean;
+    adid: boolean;
+  };
+};
+export type PortalInput = {
+  label: string;
+  url: string;
+  mac: string;
+  mag520: boolean;
+  serial?: string;
+  device_id?: string;
+  device_id2?: string;
+  signature?: string;
+  prehash?: string;
+  hw_version_2?: string;
+  adid?: string;
+  timezone?: string;
+  user_agent?: string;
+  hw_version?: string;
+  image_version?: string;
+  portal_version?: string;
+  media_user_agent?: string;
+};
 export type ServerProfile = { id: number; name: string; account: string; client: string; default?: boolean };
 export type Connection = { connected: boolean | null; busy?: boolean };
 export type Guide = { fetched: number; refresh_failed: boolean; programs: { start: number; end: number; title: string; description: string }[] };
 export type Series = { complete: boolean; caught_up: boolean; episodes: { season: string; id: string; watch_id: string; title: string; watched: boolean; position: number; favorite: boolean }[] };
 export type Selection = { kind: 'live' | 'movie' | 'saved'; id: string } | { kind: 'series'; id: string; season: string; episode: string } | { kind: 'catchup'; id: string; date: string; program: string };
 export type ArchiveProgram = { id: string; title: string; start: number; end: number };
-export type Transfer = { id: number; title: string; kind: 'live' | 'movie' | 'episode'; state: 'queued' | 'running' | 'stopping' | 'complete' | 'failed' | 'canceled'; bytes: number; error?: string | null };
-export type TransferSelection = { kind: ServerKind; id: string; season?: string; episode?: string };
+export type Transfer = { id: number; title: string; kind: 'live' | 'movie' | 'episode' | 'catchup'; archive?: { channel: string; channel_title: string; start: number }; state: 'queued' | 'running' | 'stopping' | 'complete' | 'failed' | 'canceled'; bytes: number; error?: string | null };
+export type TransferSelection = { kind: ServerKind; id: string; season?: string; episode?: string } | Extract<Selection, { kind: 'catchup' }>;
 export type Lease = { id: number; url: string; user_agent?: string; resume: number; lease_seconds: number; hls?: boolean };
 export type Checkpoint = { position: number; duration: number; played: number; finished: boolean };
 export type ServerEvent = { topic: string; account?: string; profile?: number; revision?: number };
@@ -41,8 +94,8 @@ export interface Transport {
 }
 
 export class ServerError extends Error {
-  constructor(readonly status: number, readonly code: string, readonly retryable: boolean) {
-    super(code === 'profile_unavailable' ? 'Profile name unavailable or profile limit reached' : code === 'browser_media_origin' ? 'This provider media address requires explicit approval in the server configuration' : code === 'browser_media_format' ? 'The provider returned an unsupported media format' : code === 'playback_active' ? 'This account already has a playback session. Stop the other player, or wait about two minutes if it disconnected.' : status === 401 ? 'Invalid server grant' : status === 403 ? 'Not authorized for this account' :
+  constructor(readonly status: number, readonly code: string, readonly retryable: boolean, message?: string) {
+    super(code === 'profile_unavailable' ? 'Profile name unavailable or profile limit reached' : code === 'invalid_portal' && message ? message : code === 'duplicate_portal' ? 'A portal with this URL and MAC address already exists.' : code === 'portal_limit' ? 'Portal limit reached.' : code === 'browser_media_origin' ? 'This provider media address requires explicit approval in the server configuration' : code === 'browser_media_format' ? 'The provider returned an unsupported media format' : code === 'playback_active' ? 'This account already has a playback session. Stop the other player, or wait about two minutes if it disconnected.' : status === 401 ? 'Invalid server grant' : status === 403 ? 'Not authorized for this account' :
       status === 429 ? 'Portal is busy; try again' : status === 404 ? 'Item or session no longer available' :
       'Server request failed');
   }
@@ -61,12 +114,19 @@ export class ServerApi {
   private readonly reads = new Map<string, { expires: number; promise: Promise<unknown> }>();
 
   invalidate(topic = 'resync') {
+    if (topic === 'youtube' || topic === 'transfers' || topic === 'profiles' || topic === 'epg' || topic === 'offline' || topic === 'unauthorized') return;
     const affected = topic === 'favorites' ? ['counts', 'favorites', 'catalog', 'search', 'watch', 'history']
       : topic === 'watch' ? ['history', 'watch', 'series', 'catalog', 'search', 'favorites']
       : topic === 'series' ? ['series', 'history', 'catalog', 'watch', 'search']
       : topic === 'catalog' ? ['categories', 'counts', 'catalog', 'search', 'favorites', 'history', 'watch', 'series']
       : [...cacheable];
-    for (const path of this.reads.keys()) if (affected.includes(endpointName(path))) this.reads.delete(path);
+    for (const path of [...this.reads.keys()]) {
+      const name = endpointName(path);
+      if (!affected.includes(name)) continue;
+      if ((topic === 'watch' || topic === 'series') && name === 'catalog' && path.includes('kind=live')) continue;
+      if (topic === 'series' && name === 'catalog' && path.includes('kind=movie')) continue;
+      this.reads.delete(path);
+    }
   }
 
   constructor(private readonly transport: Transport) {}
@@ -95,8 +155,8 @@ export class ServerApi {
   private async request<T>(method: Method, path: string, body?: object, key?: string): Promise<T> {
     const { status, data } = await this.transport.request(method, path, body, key);
     if (status < 200 || status >= 300) {
-      const envelope = data as { error?: { code?: string; retryable?: boolean } } | null;
-      throw new ServerError(status, envelope?.error?.code ?? 'request_failed', envelope?.error?.retryable ?? false);
+      const envelope = data as { error?: { code?: string; message?: string; retryable?: boolean } } | null;
+      throw new ServerError(status, envelope?.error?.code ?? 'request_failed', envelope?.error?.retryable ?? false, envelope?.error?.message);
     }
     return data as T;
   }
@@ -137,6 +197,11 @@ export class ServerApi {
   setPassword(password: string) { return this.call<{ configured: boolean; can_reset: boolean }>('PUT', endpoint('password'), { password }); }
   health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }
   portals() { return this.call<Portal[]>('GET', endpoint('portals')); }
+  portalDetails(id: string) { return this.call<PortalDetails>('GET', endpoint('portals/' + encodeURIComponent(id))); }
+  createPortal(input: PortalInput) { return this.call<Portal>('POST', endpoint('portals'), input); }
+  updatePortal(id: string, input: PortalInput) { return this.call<Portal>('PUT', endpoint('portals/' + encodeURIComponent(id)), input); }
+  removePortal(id: string) { return this.call<{ updated: boolean }>('DELETE', endpoint('portals/' + encodeURIComponent(id))); }
+  disconnectPortal(id: string) { return this.call<Connection>('DELETE', endpoint('portals/' + encodeURIComponent(id) + '/connection')); }
   profiles() { return this.call<ServerProfile[]>('GET', endpoint('profiles')); }
   createProfile(name: string) { return this.call<ServerProfile>('POST', endpoint('profiles'), { name }); }
   renameProfile(id: number, name: string) { return this.call<{ updated: boolean }>('PUT', endpoint('profiles/' + id), { name }); }
@@ -171,7 +236,7 @@ export class ServerApi {
   }
   history(view: 'recent' | 'live' | 'resume' | 'next' = 'recent') { return this.call<HistoryRow[]>('GET', endpoint('history', { view })); }
   watch(kind: ServerKind, id: string) { return this.call<ServerItem>('GET', endpoint('watch', { kind, id })); }
-  changeWatchNext(id: string, action: 'hide' | 'restore' | 'latest') { return this.call<{updated: boolean}>('PUT', endpoint('watch-next'), {id, action}); }
+  changeWatchNext(id: string, action: 'hide' | 'restore' | 'latest' | 'add') { return this.call<{updated: boolean}>('PUT', endpoint('watch-next'), {id, action}); }
   markMovie(id: string, watched: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'movie', id, watched }); }
   markEpisode(id: string, season: string, episode: string, watched: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'episode', id, season, episode, watched });

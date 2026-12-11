@@ -1,12 +1,12 @@
 use crate::{Command, PortalSender, Store};
 use gst::prelude::*;
 use gtk::glib;
-use iptv_core::playback::{
+use media_hub_core::playback::{
     validate_rate, Aspect, FailureKind, PlaybackEngine, PlaybackFailure, PlaybackPhase,
     PlaybackPreferences, PlaybackStatus, Track, TrackKind,
 };
-use iptv_core::PlaybackSession;
-use iptv_providers::stalker::MEDIA_USER_AGENT;
+use media_hub_core::PlaybackSession;
+use media_hub_providers::stalker::MEDIA_USER_AGENT;
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -15,7 +15,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-pub use iptv_core::{Episode, Selection};
+pub use media_hub_core::{Episode, Selection};
 type Started = Box<dyn Fn(i64, &Selection)>;
 
 #[derive(Clone)]
@@ -202,7 +202,7 @@ impl Player {
         let store = self.store.clone();
         let portal = self.portal.clone();
         let task = glib::MainContext::default().spawn_local(async move {
-            let preferences = iptv_core::playback::preferences(&store, profile)
+            let preferences = media_hub_core::playback::preferences(&store, profile)
                 .await
                 .unwrap_or_default();
             if !selection.is_live() {
@@ -985,7 +985,7 @@ impl Drop for Player {
 // Legacy playbin avoids the playbin3 stream-selection path implicated by
 // native playsink reconfiguration crashes. Keep an opt-in for comparison.
 fn playback_factory() -> &'static str {
-    if std::env::var("IPTV_PLAYBIN").as_deref() == Ok("playbin3") {
+    if std::env::var("MEDIA_HUB_PLAYBIN").as_deref() == Ok("playbin3") {
         "playbin3"
     } else {
         "playbin"

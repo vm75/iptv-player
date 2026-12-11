@@ -2,10 +2,10 @@ import { useState } from 'react';
 import { BrowseOrderControls } from './browse-order';
 import type { BrowseSort } from './server-api';
 import { useViewState } from './navigation';
-import { ArrowDown, Check, Grid2X2, Heart, List, MoreHorizontal, Play, Settings } from 'lucide-react';
+import { Check, Grid2X2, Heart, List, MoreHorizontal, Play, Settings } from 'lucide-react';
 import { channels, episodes, getMedia, groups, media, movies, recentChannels, series, type Media, type Section } from './catalog';
 import { matches, useSession } from './session';
-import { Artwork, Button, Card, Dialog, Empty, Favorite, Filter, Heading, IconButton, Row, Shelf, Tabs } from './ui';
+import { Artwork, Button, Card, Dialog, DownloadGlyph, Empty, Favorite, Filter, Heading, IconButton, Row, Shelf, Tabs } from './ui';
 
 export function useCards() {
   const { open, favorite, profile, start } = useSession();
@@ -50,7 +50,7 @@ export function Categories({ section, value, change }: { section: Section; value
   const rows: [string, string][] = [[group.all, group.total], ['Favorites', group.favorites], ...[...group.values, ...group.extra].filter(([key]) => !profile.excluded[section].includes(key))];
   return <aside className="panel categories">
     <header><h3>Categories ({count})</h3><IconButton label={`Manage ${section} categories`} onClick={() => setModal({ type: 'categories', section })}><Settings /></IconButton></header>
-    {rows.map(([label, total]) => <Button key={label} primary={value === label} aria-pressed={value === label} onClick={() => change(label)}>{label === 'Favorites' && <Heart size={14} />}{label}<small>{total}</small></Button>)}
+    {rows.map(([label, total]) => <Button selectOnFocus key={label} primary={value === label} aria-pressed={value === label} onClick={() => change(label)}>{label === 'Favorites' && <Heart size={14} />}{label}<small>{total}</small></Button>)}
   </aside>;
 }
 
@@ -115,7 +115,7 @@ export function Details({ item }: { item: Media }) {
       <div className="actions">
         <Button primary data-focus-id="details-play" onClick={() => start(item, !isMovie && item.id === 'stranger' ? 'S3 E2 · The Mall Rats' : undefined)}><Play fill="currentColor" />{item.id === 'stranger' ? 'Resume S3 E2' : profile.progress[item.id] > 0 && profile.progress[item.id] < 1 ? 'Resume' : 'Play'}</Button>
         <Button tabIndex={-1} onClick={() => favorite(item.id)} aria-pressed={active}><Heart fill={active ? 'currentColor' : 'none'} />{active ? 'Favorited' : 'Favorite'}</Button>
-        <Button onClick={() => download(item)}><ArrowDown />Download {isMovie ? 'movie' : 'series'}</Button>
+        <Button onClick={() => download(item)}><DownloadGlyph />Download {isMovie ? 'movie' : 'series'}</Button>
         <Button aria-label="More title actions" aria-expanded={more} onClick={() => setMore(!more)}><MoreHorizontal /></Button>
         {more && <Button onClick={() => go('downloads')}>Open downloads</Button>}
       </div>
@@ -125,8 +125,8 @@ export function Details({ item }: { item: Media }) {
   </section>
   {!isMovie && <><Tabs value={tab} change={setTab} options={['Seasons', 'Episodes', 'Details']} />
     {tab === 'Details' ? <p className="panel details-extra">{synopsis}</p> : <div className={`episode-layout ${tab === 'Episodes' ? 'episodes-only' : ''}`}>
-      {tab === 'Seasons' && <div className="panel season-list"><h4>Seasons</h4>{Array.from({ length: count }, (_, index) => <Button key={index} primary={season === index + 1} onClick={() => setSeason(index + 1)}>Season {index + 1}<span>{index % 2 ? 9 : 8} Episodes</span></Button>)}</div>}
-      <div className="panel episode-list"><header><h4>Season {season} · Episodes</h4><Button onClick={() => setModal({ type: 'download', id: item.id, season })}><ArrowDown /> Download season</Button></header>
+      {tab === 'Seasons' && <div className="panel season-list"><h4>Seasons</h4>{Array.from({ length: count }, (_, index) => <Button selectOnFocus key={index} aria-pressed={season === index + 1} primary={season === index + 1} onClick={() => setSeason(index + 1)}>Season {index + 1}<span>{index % 2 ? 9 : 8} Episodes</span></Button>)}</div>}
+      <div className="panel episode-list"><header><h4>Season {season} · Episodes</h4><Button onClick={() => setModal({ type: 'download', id: item.id, season })}><DownloadGlyph /> Download season</Button></header>
       {Array.from({ length: item.id === 'stranger' && season === 3 ? episodes.length : episodeCount }, (_, index) => {
         const label = item.id === 'stranger' && season === 3 ? episodes[index] : `Episode ${index + 1}`;
         const id = `${item.id}-s${season}e${index + 1}`;
@@ -134,7 +134,7 @@ export function Details({ item }: { item: Media }) {
         const current = item.id === 'stranger' && season === 3 && index === 1;
         return <div className={`episode ${current ? 'selected' : ''}`} key={id}>
           <button onClick={() => start(item, `S${season} E${index + 1} · ${label}`)}>{index + 1}. {label} <span>· {index === 2 ? '49' : index === 3 ? '52' : '50'}m</span>{current && <Play size={13} fill="currentColor" />}{saved && <Check size={13} />}</button>
-          <Button onClick={() => saved ? go('downloads') : download(item, id, `S${season} E${index + 1} · Episode`)}><ArrowDown />{saved ? 'Saved' : 'Download'}</Button>
+          <Button onClick={() => saved ? go('downloads') : download(item, id, `S${season} E${index + 1} · Episode`)}><DownloadGlyph />{saved ? 'Saved' : 'Download'}</Button>
         </div>;
       })}
       </div>

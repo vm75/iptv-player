@@ -1,21 +1,22 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ArrowDown, ChevronDown, Clapperboard, Clock, Film, Heart, House, Menu, Play, Search, Settings, Tv, Users, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronDown, Clapperboard, Clock, Film, Heart, History, House, Menu, Play, Search, Settings, Tv, User, Users, X } from 'lucide-react';
 import { createRoot } from 'react-dom/client';
 import { getMedia, recentChannels, type Media } from './catalog';
 import { Browse, Details, Home, LibraryList } from './library';
-import { useDirectionalFocus } from './navigation';
+import { isDirectionalSelection, useDirectionalFocus } from './navigation';
 import { Catchup, Live, Player } from './playback';
 import { SessionContext, useSession, type Modal } from './session';
 import { Downloads, ManageCategories, ModalView, SettingsPage } from './settings';
 import { toggle, useStore, type Profile } from './store';
-import { Button, IconButton } from './ui';
+import { Button, DownloadGlyph, IconButton, MaterialIcon } from './ui';
 import { Pair, YouTube } from './youtube';
+import logoUrl from './logo.png';
 import './styles.css';
 
 const links = [
-  ['home', 'Home', House], ['live', 'Live TV', Tv], ['movies', 'Movies', Film],
-  ['series', 'TV Series', Clapperboard], ['youtube', 'YouTube', Play], ['search', 'Search', Search],
-  ['favorites', 'Favorites', Heart], ['history', 'Watch History', Clock], ['downloads', 'Downloads', ArrowDown],
+  ['home', 'Home', House], ['live', 'Live TV', Tv], ['catchup', 'Catch-up', History], ['movies', 'Movies', Film],
+  ['series', 'TV Shows', Clapperboard], ['youtube', 'YouTube', Play], ['search', 'Search', Search],
+  ['favorites', 'Favorites', Heart], ['history', 'Watch History', Clock], ['downloads', 'Downloads', House],
   ['settings', 'Settings', Settings],
 ] as const;
 
@@ -25,26 +26,55 @@ function pathFromHash() {
   });
 }
 
-function Sidebar({ page }: { page: string }) {
+function Sidebar({ active }: { active: string }) {
   const { state, profile, setState, go } = useSession();
   const [expanded, setExpanded] = useState(false);
   const [mobile, setMobile] = useState(false);
-  const compact = ['home', 'live', 'catchup'].includes(page);
-  const active = ({ catchup: 'live', pair: 'youtube', profiles: 'settings', portals: 'settings', categories: 'settings' } as Record<string, string>)[page] ?? page;
+  const profileButton = useRef<HTMLButtonElement>(null);
+  const profileMenu = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    if (!expanded) return;
+    const trigger = profileButton.current!;
+    const menu = profileMenu.current!;
+    function position() {
+      const bounds = trigger.getBoundingClientRect();
+      menu.style.left = `${bounds.left}px`;
+      menu.style.top = `${bounds.bottom}px`;
+      menu.style.width = `${bounds.width}px`;
+      menu.style.maxHeight = `${window.innerHeight - bounds.bottom - 8}px`;
+    }
+    position();
+    menu.showModal();
+    window.addEventListener('resize', position);
+    return () => {
+      window.removeEventListener('resize', position);
+      menu.close();
+      trigger.focus({ preventScroll: true });
+    };
+  }, [expanded]);
   const visit = (path: string) => { setMobile(false); setExpanded(false); go(path); };
-  return <aside className={`sidebar ${mobile ? 'mobile-open' : ''}`}>
-    <div className="sidebar-brand"><span><Play fill="currentColor" /></span><strong>IPTV Desktop</strong>
+  return <aside data-feature="home" className={`sidebar ${mobile ? 'mobile-open' : ''}`}>
+    <div className="sidebar-brand"><img className="brand-logo" src={logoUrl} alt="" /><strong>Media Hub</strong>
       <IconButton label={mobile ? 'Close navigation' : 'Open navigation'} className="mobile-menu" aria-expanded={mobile} onClick={() => setMobile(!mobile)}>{mobile ? <X /> : <Menu />}</IconButton>
     </div>
     <div className="sidebar-body"><div className="profile-control">
-      <Button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><span className="avatar">●</span><strong>{profile.name}</strong><ChevronDown /></Button>
-      {expanded && <div className="profile-popover panel">{state.profiles.map((entry, index) => <Button key={index} primary={state.active === index} onClick={() => { setState(current => ({ ...current, active: index })); setExpanded(false); }}>{entry.name}</Button>)}
-        <Button onClick={() => visit('settings/Profile Management')}><Users />Manage profiles</Button></div>}
-    </div><nav aria-label="Main navigation">{links.filter(([id]) => !compact || !['search', 'favorites', 'history'].includes(id)).map(([id, label, Icon]) =>
-      <a key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={event => { event.preventDefault(); visit(id); }}><Icon /><span>{label}</span></a>)}
-      {compact && <details className="library-nav"><summary>Library</summary>{links.filter(([id]) => ['search', 'favorites', 'history'].includes(id)).map(([id, label, Icon]) =>
-        <a key={id} href={`#${id}`} onClick={event => { event.preventDefault(); visit(id); }}><Icon />{label}</a>)}</details>}
-    </nav><div className="connection"><span className={state.portal >= 0 ? 'good' : 'muted'}>●</span>{state.portal >= 0 ? 'Portal connected' : 'Portal disconnected'}</div></div>
+      <Button ref={profileButton} aria-haspopup="dialog" aria-expanded={expanded} onClick={() => setExpanded(true)}><span className="avatar" aria-hidden="true"><User /></span><strong>{profile.name}</strong><ChevronDown /></Button>
+      {expanded && <dialog ref={profileMenu} className="profile-popover panel" aria-label="Profile menu"
+        onCancel={event => { event.preventDefault(); setExpanded(false); }}
+        onClick={event => { if (event.target === event.currentTarget) setExpanded(false); }}
+        onKeyDown={event => {
+          if (event.key !== 'Tab') return;
+          const buttons = event.currentTarget.querySelectorAll('button');
+          const first = buttons[0];
+          const last = buttons[buttons.length - 1];
+          if (document.activeElement !== (event.shiftKey ? first : last)) return;
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }}>{state.profiles.map((entry, index) => <Button key={index} primary={state.active === index} onClick={() => { setState(current => ({ ...current, active: index })); setExpanded(false); }}>{entry.name}</Button>)}
+        <Button onClick={() => visit('settings/Profile Management')}><Users />Manage profiles</Button></dialog>}
+    </div><nav aria-label="Main navigation">{links.map(([id, label, Icon]) =>
+      <a key={id} data-navigation="select-on-focus" data-nav-child={id === 'catchup' ? 'live' : undefined} data-feature={id === 'catchup' ? 'live' : id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={event => { event.preventDefault(); visit(id); }}>{id === 'downloads' ? <DownloadGlyph /> : <Icon />}<span>{label}</span></a>)}
+    </nav><div className="connection"><MaterialIcon name="circle" className={`status-dot ${state.portal >= 0 ? 'good' : 'muted'}`} />{state.portal >= 0 ? 'Portal connected' : 'Portal disconnected'}</div></div>
   </aside>;
 }
 
@@ -56,32 +86,58 @@ function App() {
   });
   const [modal, setModal] = useState<Modal | null>(null);
   const [notice, setNotice] = useState('');
+  const homeColor = state.homeColor ?? '#3b82f6';
+  useLayoutEffect(() => {
+    document.documentElement.style.setProperty('--home-accent', homeColor);
+  }, [homeColor]);
   const page = route[0] ?? 'home';
+  const previousPage = useRef(page);
   const profile = state.profiles[state.active] ?? state.profiles[0];
-  const go = useCallback((path: string) => {
-    const hash = path.split('/').map(encodeURIComponent).join('/');
-    if (window.location.hash.slice(1) !== hash) window.location.hash = hash;
+  const siblingRun = useRef(false);
+  useEffect(() => {
+    const leaveSidebar = (event: FocusEvent) => {
+      if (!(event.target instanceof HTMLElement) || !event.target.closest('.sidebar nav')) siblingRun.current = false;
+    };
+    document.addEventListener('focusin', leaveSidebar);
+    return () => document.removeEventListener('focusin', leaveSidebar);
+  }, []);
+  const go = useCallback((path: string, replace = false) => {
+    const segments = path.split('/');
+    const hash = segments.map(encodeURIComponent).join('/');
+    if (window.location.hash.slice(1) === hash) return;
+    const automatic = isDirectionalSelection();
+    const sidebar = automatic && !!document.activeElement?.closest('.sidebar nav');
+    const coalesce = sidebar && siblingRun.current;
+    siblingRun.current = sidebar;
+    if (replace || coalesce || (automatic && !sidebar)) history.replaceState(null, '', '#' + hash);
+    else history.pushState(null, '', '#' + hash);
+    setRoute(segments);
+    setModal(null);
   }, []);
   useDirectionalFocus();
 
   useEffect(() => {
-    const read = () => { setRoute(pathFromHash()); setModal(null); };
+    const read = () => { siblingRun.current = false; setRoute(pathFromHash()); setModal(null); };
     window.addEventListener('hashchange', read);
-    return () => window.removeEventListener('hashchange', read);
+    window.addEventListener('popstate', read);
+    return () => { window.removeEventListener('hashchange', read); window.removeEventListener('popstate', read); };
   }, []);
-  useEffect(() => { document.querySelector('main')?.scrollTo(0, 0); }, [page]);
+  useEffect(() => {
+    previousPage.current = page;
+    document.querySelector('main')?.scrollTo(0, 0);
+  }, [page]);
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog[open]') && page !== 'home') {
         if (page === 'video') go(`${getMedia(route[1]).kind === 'Movies' ? 'movies' : 'series'}/${route[1]}`);
         else if (page === 'catch-player') go(`catchup/${route[1]}`);
         else if (page === 'youtube-player' || page === 'pair') go('youtube');
-        else if (page === 'catchup') go(`live/${route[1]}`);
+        else if (page === 'catchup') go(route[1] ? `live/${route[1]}` : 'live');
         else if (page === 'profiles' || page === 'portals') go('settings');
         else if (route.length > 1) go(page);
         else go('home');
       }
-      if (!event.ctrlKey && !event.metaKey && event.key === '/' && !(event.target instanceof HTMLInputElement)) {
+      if (!event.ctrlKey && !event.metaKey && event.key === '/' && !document.querySelector('dialog[open]') && !(event.target instanceof HTMLInputElement)) {
         event.preventDefault();
         go('search');
       }
@@ -141,13 +197,13 @@ function App() {
       const entry = { id, mediaId: item.id, detail, status: 'Queued' as const, percent: 0, size: 'Waiting' };
       return { ...current, downloads: existing ? current.downloads.map(row => row.id === id ? entry : row) : [...current.downloads, entry] };
     });
-    setNotice(`${item.title} · Open Downloads to view transfer`);
+    setNotice(`${item.title} added to Downloads`);
   }
 
   let content;
   switch (page) {
     case 'home': content = <Home />; break;
-    case 'live': content = <Live />; break;
+    case 'live': content = <Live focusChannels={previousPage.current === 'catchup' && !document.activeElement?.closest('.sidebar nav')} />; break;
     case 'catchup': content = <Catchup />; break;
     case 'movies': case 'series': content = route[1] ? <Details key={route[1]} item={getMedia(route[1])} /> : <Browse key={page} section={page === 'movies' ? 'Movies' : 'TV Series'} />; break;
     case 'search': case 'favorites': case 'history': content = <LibraryList key={route.join('/')} mode={page === 'search' ? 'Search' : page === 'favorites' ? 'Favorites' : 'Watch History'} />; break;
@@ -160,10 +216,13 @@ function App() {
     default: content = <Home />;
   }
   const player = ['video', 'catch-player', 'youtube-player'].includes(page);
+  const active = ({ video: page === 'video' && getMedia(route[1]).kind === 'Movies' ? 'movies' : 'series', 'catch-player': 'live', 'youtube-player': 'youtube', pair: 'youtube', profiles: 'settings', portals: 'settings', categories: 'settings' } as Record<string, string>)[page] ?? page;
   return <SessionContext.Provider value={{ route, go, state, setState, profile, updateProfile, favorite, visible, open, start, download, setModal }}>
-    {player ? content : <div className={`shell page-${page}`}><Sidebar page={page} /><main id="content">{content}</main></div>}
+    <div data-feature={active === 'catchup' ? 'live' : active}>
+    {player ? content : <div className={`shell page-${page}`}><Sidebar active={active} /><main id="content">{content}</main></div>}
     {modal && <ModalView key={JSON.stringify(modal)} modal={modal} />}
     {notice && <div className="toast" role="status">{notice}<Button onClick={() => { setNotice(''); go('downloads'); }}>Downloads</Button></div>}
+    </div>
   </SessionContext.Provider>;
 }
 createRoot(document.getElementById('root')!).render(<App />);

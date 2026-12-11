@@ -1,5 +1,5 @@
 [project]
-name = "stalker-tui"
+name = "media-hub-tui"
 version = "0.1.0"
 description = "Terminal browser and downloader for Stalker-protocol IPTV portals"
 readme = "README.md"
@@ -14,14 +14,14 @@ dependencies = [
 ]
 
 [project.scripts]
-stalker-tui = "stalker_tui.main:run"
+media-hub-tui = "media_hub_tui.main:run"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/stalker_tui"]
+packages = ["src/media_hub_tui"]
 
 [dependency-groups]
 dev = []

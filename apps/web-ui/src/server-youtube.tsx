@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Heart, MoreHorizontal, Search } from 'lucide-react';
+import { Grid2X2, Heart, List, ListVideo, MoreHorizontal, RefreshCw } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import type { ServerApi, YouTubeChannel, YouTubeVideo, YouTubeStatus, YouTubePage } from './server-api';
 import type { SavedGrant, ServerBridge } from './server-bridge';
-import { ActionDialog, Button, Card, Empty, Favorite, Filter, Heading } from './ui';
-import { useBackLayer, useViewState } from './navigation';
+import { ActionDialog, BrowseLoadMarker, Button, Card, Empty, Filter, Heading, IconButton, Row, RowArtwork } from './ui';
+import { browseSelectionDelay, deferBrowseRead, useBackLayer, useViewState } from './navigation';
+import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 
 type Props = { api: ServerApi; bridge: ServerBridge; grant: SavedGrant };
 const message = (e: unknown) => e instanceof Error ? e.message : 'YouTube operation failed';
@@ -68,7 +69,8 @@ export function YouTubeSettings({ api }: Props) {
   return <>
     <p className="muted">Connect a Google account for the active IPTV profile. Read-only access to subscriptions and video metadata.</p>
     <div className="account-box"><span className="avatar">G</span><div><strong>Google account</strong>
-      <small>{status.value?.connected ? 'Connected' : status.value?.configured ? 'Not connected' : 'Not configured'}</small></div>
+      <small>{status.value?.connected ? 'Connected to Google' : status.value?.configured ? 'No account connected' : 'Server configuration required'}</small>
+      <small className={status.value?.connected ? 'good' : 'muted'}>● {status.value?.connected ? 'Connected' : status.value?.configured ? 'Disconnected' : 'Not configured'}</small></div>
       <Button disabled={busy || !status.value?.can_manage} onClick={() => status.value?.connected ? void disconnect() : void connect()}>{status.value?.connected ? 'Disconnect' : 'Connect Google'}</Button>
     </div>
     {authorization && <section className="youtube-auth" aria-label="Google device authorization">
@@ -90,145 +92,179 @@ export function YouTubeSettings({ api }: Props) {
     </section>}
     {status.error && <p role="alert">{status.error} <Button onClick={() => void status.refresh()}>Retry</Button></p>}
     {error && <p role="alert">{error}</p>}
-    <p className="muted">Playback and resume are handled by the external YouTube app. Media Player marks a video watched when launched, not when playback finishes.</p>
+    <p className="muted">Playback and resume are handled by the external YouTube app. Media Hub marks a video watched when launched, not when playback finishes.</p>
     <p className="footnote">Google credentials are encrypted on the server. No YouTube playback history is retrieved. Disconnect removes authorization for this profile only. To revoke Google access for the application across profiles, manage access at security.google.com/settings/security/permissions. YouTube Terms: youtube.com/t/terms. Google Privacy Policy: policies.google.com/privacy.</p>
   </>;
 }
 
-export function usePage<T extends { id: string }>(key: string, enabled: boolean, load: (page?: string) => Promise<YouTubePage<T>>) {
-  const [state, setState] = useState<{ key: string; items: T[]; next?: string | null; loading: boolean; error?: string; partial?: boolean; total?: number | null }>({ key, items: [], loading: enabled });
+export function usePage<T extends { id: string }>(key: string, enabled: boolean, load: (page?: string) => Promise<YouTubePage<T>>, revision = 0, delay = 0) {
+  const [state, setState] = useState<{ key: string; items: T[]; next?: string | null; loading: boolean; refreshing: boolean; error?: string; partial?: boolean; total?: number | null }>({ key, items: [], loading: enabled, refreshing: enabled });
   const generation = useRef(0);
   const latest = useRef({ key, enabled, load, state });
   latest.current = { key, enabled, load, state };
   const fetchPage = useCallback(async (more = false) => {
     const { key: activeKey, enabled: isEnabled, load: activeLoad, state: activeState } = latest.current;
-    if (!isEnabled || (more && (activeState.key !== activeKey || !activeState.next || activeState.loading))) return;
+    if (!isEnabled || (more && (activeState.key !== activeKey || !activeState.next || activeState.refreshing))) return;
     const id = ++generation.current;
     const token = more ? activeState.next ?? undefined : undefined;
-    setState(old => ({ key: activeKey, items: more && old.key === activeKey ? old.items : [], loading: true }));
+    setState(old => {
+      const keep = old.key === activeKey;
+      const items = keep ? old.items : [];
+      return { ...old, key: activeKey, items, total: keep ? old.total : undefined, loading: items.length === 0, refreshing: true, error: undefined };
+    });
     try {
       const result = await activeLoad(token);
       if (generation.current !== id) return;
       setState(old => {
         const merged = new Map((more && old.key === activeKey ? old.items : []).map(item => [item.id, item]));
         for (const item of result.items) merged.set(item.id, item);
-        return { key: activeKey, items: [...merged.values()], next: result.next, total: result.total ?? (more ? old.total : undefined), loading: false, partial: result.partial || (more && old.partial) };
+        return { key: activeKey, items: [...merged.values()], next: result.next, total: result.total ?? (more ? old.total : undefined), loading: false, refreshing: false, partial: result.partial || (more && old.partial) };
       });
     } catch (e) {
       if (generation.current === id) {
-        setState(old => ({ key: activeKey, items: more && old.key === activeKey ? old.items : [], next: token, loading: false, error: message(e) }));
+        setState(old => {
+          const items = more && old.key === activeKey ? old.items : [];
+          return { key: activeKey, items, next: token, loading: false, refreshing: false, error: message(e) };
+        });
       }
     }
   }, []);
   useEffect(() => {
-    if (enabled) void fetchPage();
-    else setState({ key, items: [], loading: false });
-    return () => { generation.current++; };
-  }, [key, enabled, fetchPage]);
-  const current: typeof state = state.key === key && enabled ? state : { key, items: [], loading: enabled };
+    let cancel: (() => void) | undefined;
+    if (enabled) cancel = deferBrowseRead(() => void fetchPage(), delay);
+    else setState({ key, items: [], loading: false, refreshing: false });
+    return () => { generation.current++; cancel?.(); };
+  }, [key, revision, enabled, fetchPage, delay]);
+  const current: typeof state = state.key === key && enabled ? state : { key, items: [], loading: enabled, refreshing: enabled };
   return { ...current, fetchPage };
 }
 
-export function ServerYouTube({ api, bridge, grant, settings, revision, initialChannel }: Props & { settings: () => void; revision: number; initialChannel?: YouTubeChannel }) {
+export async function launchYouTubeVideo(api: ServerApi, bridge: ServerBridge, grant: SavedGrant, videoId: string) {
+  await bridge.openExternal(grant.id, 'https://www.youtube.com/watch?v=' + encodeURIComponent(videoId));
+  await api.setYouTubeWatched(videoId, true);
+}
+
+export function ServerYouTube({ api, bridge, grant, settings, revision, initialChannel, prefKey = 'media-hub-browse:youtube' }: Props & {
+  settings: () => void; revision: number; initialChannel?: YouTubeChannel; prefKey?: string;
+}) {
   const status = useStatus(api);
   const connected = status.value?.connected === true;
-  const [channel, setChannel] = useViewState<YouTubeChannel | undefined>('youtube-channel',initialChannel);
-  const [filter, setFilter] = useState('');
-  const [search, setSearch] = useState('');
-  const [query, setQuery] = useState('');
-  const [oldest, setOldest] = useState(false);
+  const [channel, setChannel] = useViewState<YouTubeChannel | undefined>('youtube-channel', initialChannel);
+  const [search, setSearch] = useViewState('youtube-filter', '');
+  const [query, setQuery] = useViewState('youtube-query', '');
+  const [{ sort, pinFavorites, list }, updatePrefs] = useBrowsePreferences(prefKey, 'movie');
   const [selected, setSelected] = useState<YouTubeVideo>();
-  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [favoritesOnly, setFavoritesOnly] = useViewState('youtube-favorites-only', false);
   const [actionError, setActionError] = useState('');
   const [channelMenu, setChannelMenu] = useState(false);
   const [channelBusy, setChannelBusy] = useState(false);
+  const launching = useRef(false);
   useBackLayer(!!selected, () => setSelected(undefined));
   useBackLayer(channelMenu, () => { if (!channelBusy) setChannelMenu(false); });
-  const subs = usePage('subscriptions:' + revision, connected, page => api.youtubeSubscriptions(page));
-  const videos = usePage((channel?.id ?? '') + ':' + query + ':' + revision, connected, page => api.youtubeVideos(channel?.id, query, page));
-  const filtered = videos.items.filter(v => matches(v.title, filter) && (!favoritesOnly || v.favorite)).sort((a,b) => oldest ? -byDate(a,b) : byDate(a,b));
+  const subs = usePage('subscriptions', connected, page => api.youtubeSubscriptions(page), revision);
+  const videos = usePage((channel?.id ?? '') + ':' + query, connected, page => api.youtubeVideos(channel?.id, query, page), revision, browseSelectionDelay);
+  const filtered = videos.items
+    .filter(v => (query ? true : matches(v.title, search)) && (!favoritesOnly || v.favorite || subs.items.some(c => c.id === v.channel_id && c.favorite)))
+    .sort((a, b) => {
+      const aFavorite = a.favorite || subs.items.some(c => c.id === a.channel_id && c.favorite);
+      const bFavorite = b.favorite || subs.items.some(c => c.id === b.channel_id && c.favorite);
+      if (pinFavorites && aFavorite !== bFavorite) return Number(bFavorite) - Number(aFavorite);
+      return sort === 'updated' ? byDate(a, b) : a.title.localeCompare(b.title) * (sort === 'name_desc' ? -1 : 1);
+    });
+  const refreshing = subs.refreshing || videos.refreshing;
   const refresh = () => { void subs.fetchPage(); void videos.fetchPage(); };
+  const totalSubs = subs.total != null ? subs.total.toLocaleString() : subs.items.length + (subs.next ? '+' : '');
   const currentChannel = subs.items.find(c => c.id === channel?.id) ?? channel;
   function selectChannel(next?: YouTubeChannel) {
-    setChannel(next); setFilter(''); setSearch(''); setQuery(''); setActionError('');
+    setChannel(next); setSearch(''); setQuery(''); setActionError('');
+  }
+  function openVideo(video: YouTubeVideo) {
+    if (launching.current) return;
+    launching.current = true;
+    setActionError('');
+    void launchYouTubeVideo(api, bridge, grant, video.id)
+      .then(() => videos.fetchPage(), e => setActionError(message(e)))
+      .finally(() => { launching.current = false; });
   }
   async function channelAction(channel: YouTubeChannel, action: 'hide' | 'restore' | 'latest' | 'favorite') {
     if (channelBusy) return;
     setChannelBusy(true); setActionError('');
     try {
       if (action === 'favorite') {
-        await api.setYouTubeFavorite(channel.id,!channel.favorite);
-        setChannel(old => old?.id === channel.id ? {...old, favorite: !channel.favorite} : old);
+        await api.setYouTubeFavorite(channel.id, !channel.favorite);
+        setChannel(old => old?.id === channel.id ? { ...old, favorite: !channel.favorite } : old);
       } else {
-        await api.changeYouTubeWatchNext(channel.id,action);
-        if (action !== 'latest') setChannel(old => old?.id === channel.id ? {...old, watch_next_hidden: action === 'hide'} : old);
+        await api.changeYouTubeWatchNext(channel.id, action);
+        if (action !== 'latest') setChannel(old => old?.id === channel.id ? { ...old, watch_next_hidden: action === 'hide' } : old);
       }
       setChannelMenu(false); refresh();
-    } catch(e) { setActionError(message(e)); }
+    } catch (e) { setActionError(message(e)); }
     finally { setChannelBusy(false); }
   }
   return <>
-    <Heading title="YouTube">{connected && <Filter label="Filter videos..." value={filter} change={setFilter} />}
-      <div className="browse-actions youtube-page-actions" role="group" aria-label="Browse actions">
-        {connected && <Button onClick={refresh}>Refresh</Button>}
-        <Button onClick={settings}>Account</Button>
-      </div></Heading>
+    <Heading title="YouTube" browseToolbar="results">{connected && <>
+      <form onSubmit={e => { e.preventDefault(); setQuery(search.trim()); }}>
+        <Filter label="Search videos..." value={search} change={value => { setSearch(value); if (!value.trim() && query) setQuery(''); }} />
+      </form>
+      <div className="browse-actions" role="group" aria-label="Video controls">
+        <IconButton label={refreshing ? 'Refreshing…' : 'Refresh'} aria-busy={refreshing} disabled={refreshing} onClick={refresh}><RefreshCw /></IconButton>
+        <IconButton label="List view" aria-pressed={list} onClick={() => updatePrefs({ list: true })}><List /></IconButton>
+        <IconButton label="Grid view" aria-pressed={!list} onClick={() => updatePrefs({ list: false })}><Grid2X2 /></IconButton>
+        <BrowseOrderControls kind="movie" sort={sort} pinFavorites={pinFavorites} favoritesOnly={false}
+          changeSort={sort => updatePrefs({ sort })} changePin={pinFavorites => updatePrefs({ pinFavorites })} />
+      </div>
+    </>}</Heading>
     {actionError && !channelMenu && <p role="alert">{actionError}</p>}
     {status.error && <p role="alert">{status.error} <Button onClick={() => void status.refresh()}>Retry</Button></p>}
     {!status.value ? (!status.error && <p role="status">Checking YouTube account…</p>) : !connected ?
       <section className="panel connection-empty"><h2>Connect YouTube</h2>
         <p>{status.value.configured ? 'Connect a Google account to load subscriptions for this profile.' : 'YouTube must be configured on the server.'}</p>
         <Button primary onClick={settings}>YouTube Settings</Button></section> :
-      <div className="browse-layout youtube-browse"><aside className="panel categories subscriptions youtube-subscriptions" aria-label="Subscriptions">
-        <header><h3>Subscriptions ({subs.total != null ? subs.total.toLocaleString() : subs.items.length + (subs.next ? '+' : '')})</h3></header>
-        <Button primary={!channel} aria-pressed={!channel} onClick={() => selectChannel()}>All subscriptions</Button>
-        {[...subs.items].sort((a,b) => Number(!!b.favorite)-Number(!!a.favorite) || a.title.localeCompare(b.title)).map(c =>
-          <div key={c.id} className={'subscription-row' + (channel?.id === c.id ? ' is-current' : '')}>
-            <Button primary={channel?.id === c.id} aria-pressed={channel?.id === c.id} aria-label={c.title} title={c.title} onClick={() => selectChannel(c)}><span>{c.title}</span><small className="subscription-count" title={c.video_count == null ? "Video count unavailable" : "Public videos"} aria-label={c.video_count == null ? "Video count unavailable" : c.video_count.toLocaleString()+" public videos"}>{c.video_count == null ? "—" : c.video_count.toLocaleString()}</small></Button>
-            <Favorite title={c.title} active={!!c.favorite} action={() => void channelAction(c,'favorite')} />
-          </div>)}
+      <div className="browse-layout youtube-browse"><aside className="panel categories subscriptions youtube-subscriptions" data-browse-pane="subscriptions" aria-label="Subscriptions">
+        <header><h3>Subscriptions ({totalSubs})</h3></header>
+        <Button selectOnFocus primary={!channel && !favoritesOnly} aria-pressed={!channel && !favoritesOnly} aria-label="All subscriptions" onClick={() => { if (!channel && !favoritesOnly) return; setFavoritesOnly(false); selectChannel(); }}><ListVideo size={16}/><strong>All subscriptions</strong><small className="subscription-count">{totalSubs}</small></Button>
+        <Button selectOnFocus primary={favoritesOnly} aria-pressed={favoritesOnly} aria-label="Favorites" onClick={() => { if (favoritesOnly) return; setFavoritesOnly(true); selectChannel(); }}><Heart size={16}/><strong>Favorites</strong></Button>
+        {[...subs.items].sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite) || a.title.localeCompare(b.title)).map(c =>
+          <Button selectOnFocus key={c.id} data-focus-id={'subscription:' + c.id} primary={channel?.id === c.id && !favoritesOnly} aria-pressed={channel?.id === c.id && !favoritesOnly} aria-label={c.title} title={c.title} onClick={() => { if (channel?.id === c.id && !favoritesOnly) return; setFavoritesOnly(false); selectChannel(c); }}>
+            <strong>{c.title}</strong>
+            <small className="subscription-count" title={c.video_count == null ? 'Video count unavailable' : 'Public videos'} aria-label={c.video_count == null ? 'Video count unavailable' : c.video_count.toLocaleString() + ' public videos'}>{c.video_count == null ? '—' : c.video_count.toLocaleString()}</small>
+          </Button>)}
         {subs.loading && <p role="status">Loading subscriptions…</p>}{subs.error && <p role="alert">{subs.error}</p>}
-        {subs.next && <Button disabled={subs.loading} onClick={() => void subs.fetchPage(true)}>More channels</Button>}
+        {subs.next && <BrowseLoadMarker shown={subs.items.length} loadMore={() => void subs.fetchPage(true)} />}
         {subs.error && <Button onClick={() => void subs.fetchPage()}>Retry subscriptions</Button>}
-      </aside><section className="youtube-feed">
-        <div className="youtube-feed-heading">
-          <div className="youtube-feed-label"><h3>{channel?.title ?? 'All subscriptions'}{currentChannel?.video_count != null && !query ? ' (' + currentChannel.video_count.toLocaleString() + ')' : ''}</h3>
-            <small>{query ? 'YouTube search results' : channel ? 'Channel uploads' : 'New unwatched uploads'}</small>
-            {currentChannel?.watch_next_hidden && <small className="youtube-next-status">Hidden from Watch Next</small>}</div>
-          {currentChannel && <Button className="youtube-channel-menu" aria-label="Channel actions" disabled={channelBusy} onClick={() => { setActionError(''); setChannelMenu(true); }}><MoreHorizontal size={18} />Channel actions</Button>}
-        </div>
-        <div className="youtube-toolbar">
-          <form className="youtube-search" onSubmit={e => { e.preventDefault(); setQuery(search.trim()); }}>
-            <label className="filter"><Search size={16} /><input type="search" aria-label="Search YouTube" value={search} maxLength={200} onChange={e => setSearch(e.target.value)} placeholder="Search YouTube..." /></label>
-            <Button type="submit">Search</Button>{query && <Button onClick={() => { setQuery(''); setSearch(''); }}>Clear</Button>}
-          </form>
-          <div className="youtube-view-actions">
-            <Button primary={favoritesOnly} aria-pressed={favoritesOnly} onClick={() => setFavoritesOnly(!favoritesOnly)}><Heart size={16} />Favorites</Button>
-            <select aria-label="Sort videos" value={oldest ? 'old' : 'new'} onChange={e => setOldest(e.target.value === 'old')}><option value="new">Newest first</option><option value="old">Oldest first</option></select>
-          </div>
-        </div>
+      </aside><section className="youtube-feed" data-browse-pane="results" aria-label="YouTube videos">
+        {currentChannel && <div className="youtube-feed-heading">
+          <div className="youtube-feed-label"><h3>{currentChannel.title}{currentChannel.video_count != null && !query ? ' (' + currentChannel.video_count.toLocaleString() + ')' : ''}</h3>
+            <small>{query ? 'YouTube search results' : 'Channel uploads'}</small>
+            {currentChannel.watch_next_hidden && <small className="youtube-next-status">Hidden from Watch Next</small>}</div>
+          <Button className="youtube-channel-menu" aria-label="Channel actions" disabled={channelBusy} onClick={() => { setActionError(''); setChannelMenu(true); }}><MoreHorizontal size={18} />Channel actions</Button>
+        </div>}
         {videos.loading && <p role="status">Loading videos…</p>}
         {videos.error && <p role="alert">{videos.error} <Button onClick={() => void videos.fetchPage()}>Retry videos</Button></p>}
         {videos.partial && <p role="status">Some channel uploads could not be loaded. Refresh to retry.</p>}
-        {filtered.length ? <div className="video-grid">{filtered.map(v => <Card key={v.id} item={{
+        {filtered.length ? list ? <div className="list-results">{filtered.map(v => <Row key={v.id} title={v.title} detail={v.channel + (v.watched ? ' · Watched' : '')}
+          leading={<RowArtwork src={v.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: v.artwork }) : v.artwork) : undefined} kind="video" />}
+          open={() => openVideo(v)} onHold={() => setSelected(v)} trailing={<IconButton label={v.favorite ? `Remove ${v.title} from favorites` : `Add ${v.title} to favorites`} onClick={() => void api.setYouTubeFavorite(v.id, !v.favorite).then(() => videos.fetchPage(), e => setActionError(message(e)))}><Heart fill={v.favorite ? 'currentColor' : 'none'} /></IconButton>} />)}</div>
+        : <div className="poster-grid video-grid">{filtered.map(v => <Card key={v.id} item={{
           id: 'youtube:' + v.id, title: v.title, category: v.channel, kind: 'YouTube', color: '#374958',
           meta: v.channel, artwork: v.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: v.artwork }) : v.artwork) : undefined,
-        }} open={() => setSelected(v)} onHold={() => setSelected(v)} active={v.favorite} favorite={() => void api.setYouTubeFavorite(v.id,!v.favorite).then(() => videos.fetchPage(), e => setActionError(message(e)))} caption={v.watched ? v.channel + ' · Watched' : v.channel} />)}</div> : !videos.loading && !videos.error && <Empty>No videos found</Empty>}
-        {videos.next && <div className="show-more"><Button disabled={videos.loading} onClick={() => void videos.fetchPage(true)}>Show more videos</Button></div>}
+        }} open={() => openVideo(v)} onHold={() => setSelected(v)} active={v.favorite} favorite={() => void api.setYouTubeFavorite(v.id, !v.favorite).then(() => videos.fetchPage(), e => setActionError(message(e)))} caption={v.watched ? v.channel + ' · Watched' : v.channel} />)}</div> : !videos.loading && !videos.error && <Empty>No videos found</Empty>}
+        {videos.next && <BrowseLoadMarker shown={videos.items.length} loadMore={() => void videos.fetchPage(true)} />}
       </section></div>}
     {channelMenu && currentChannel && connected && <ActionDialog title={currentChannel.title} subtitle="YouTube subscription" close={() => setChannelMenu(false)} error={actionError} busy={channelBusy}
       actions={[
-        {label:currentChannel.watch_next_hidden ? 'Restore to Watch Next' : 'Remove from Watch Next',run:()=>void channelAction(currentChannel,currentChannel.watch_next_hidden?'restore':'hide')},
-        {label:'Mark latest as watched',run:()=>void channelAction(currentChannel,'latest')},
-        {label:currentChannel.favorite?'Remove from favorites':'Add to favorites',run:()=>void channelAction(currentChannel,'favorite')},
+        { label: currentChannel.watch_next_hidden ? 'Restore to Watch Next' : 'Remove from Watch Next', run: () => void channelAction(currentChannel, currentChannel.watch_next_hidden ? 'restore' : 'hide') },
+        { label: 'Mark latest as watched', run: () => void channelAction(currentChannel, 'latest') },
+        { label: currentChannel.favorite ? 'Remove from favorites' : 'Add to favorites', run: () => void channelAction(currentChannel, 'favorite') },
       ]} />}
-    {selected && connected && <VideoDetails key={selected.id} api={api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} queueChanged={() => void videos.fetchPage()} />}
+    {selected && connected && <VideoDetails key={selected.id} api={api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} allowFavorite queueChanged={() => void videos.fetchPage()} />}
   </>;
 }
 
-export function VideoDetails({ api, bridge, grant, video, close, queued = false, queueChanged }: Props & { video: YouTubeVideo; close: () => void; queued?: boolean; queueChanged?: () => void }) {
+export function VideoDetails({ api, bridge, grant, video, close, queued = false, allowFavorite = false, queueChanged }: Props & { video: YouTubeVideo; close: () => void; queued?: boolean; allowFavorite?: boolean; queueChanged?: () => void }) {
   const [inQueue, setInQueue] = useState(queued);
   const [watched, setWatched] = useState(!!video.watched);
+  const [favorite, setFavorite] = useState(!!video.favorite);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const latest = useRef({ close, queueChanged });
@@ -245,6 +281,16 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
       await bridge.openExternal(grant.id,'https://www.youtube.com/watch?v=' + encodeURIComponent(video.id));
       await mark(true);
       latest.current.close();
+    } catch (e) { setError(message(e)); }
+    finally { setBusy(false); }
+  }
+  async function toggleFavorite() {
+    setBusy(true); setError('');
+    try {
+      const next = !favorite;
+      await api.setYouTubeFavorite(video.id, next);
+      setFavorite(next);
+      latest.current.queueChanged?.();
     } catch (e) { setError(message(e)); }
     finally { setBusy(false); }
   }
@@ -266,6 +312,7 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
         label: inQueue ? 'Remove from Watch Next' : 'Add to Watch Next', disabled: watched,
         run: () => { setBusy(true); setError(''); void api.setYouTubeQueue(video.id,!inQueue).then(() => { setInQueue(!inQueue); latest.current.queueChanged?.(); },e => setError(message(e))).finally(() => setBusy(false)); },
       }] : []),
+      ...(allowFavorite ? [{ label: favorite ? 'Remove from favorites' : 'Add to favorites', run: () => void toggleFavorite() }] : []),
       ...(queued ? [playAction] : []),
     ]} />;
 }

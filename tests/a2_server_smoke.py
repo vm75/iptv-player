@@ -2,7 +2,7 @@
 """Opt-in authorized A2 server smoke. Never prints tokens or signed media URLs.
 
 Run the standalone server first. Pass the private configuration path and client ID.
-Catalog IDs are read from IPTV_M6_* environment variables, as in the M6 smoke.
+Catalog IDs are read from MEDIA_HUB_M6_* environment variables, as in the M6 smoke.
 Without --media, resolve and release links but don't open the streams.
 """
 import argparse
@@ -65,8 +65,8 @@ def run(config_path, client_id, read_media):
     expect(api("GET", "/profiles")[0]["account"] == grant["account"], "Wrong profile scope")
     api("POST", "/portals/" + grant["account"] + "/connection", {})
     for kind, prefix in (("live","LIVE"),("movie","MOVIE"),("series","SERIES")):
-        category = os.environ[f"IPTV_M6_{prefix}_CATEGORY"]
-        title_id = os.environ[f"IPTV_M6_{prefix}_ID"]
+        category = os.environ[f"MEDIA_HUB_M6_{prefix}_CATEGORY"]
+        title_id = os.environ[f"MEDIA_HUB_M6_{prefix}_ID"]
         api("POST", "/catalog/refresh", {"kind":kind})
         api("POST", "/catalog/refresh", {"kind":kind,"category":category})
         row = api("GET", query("/watch",kind=kind,id=title_id))
@@ -74,7 +74,7 @@ def run(config_path, client_id, read_media):
         api("GET", query("/details",kind=kind,id=title_id))
         if kind == "live":
             api("GET", query("/epg",id=title_id,force="true"))
-            if not os.environ.get("IPTV_M6_SKIP_LIVE_MEDIA"):
+            if not os.environ.get("MEDIA_HUB_M6_SKIP_LIVE_MEDIA"):
                 play(kind,title_id)
         elif kind == "movie":
             play(kind,title_id)
@@ -83,11 +83,11 @@ def run(config_path, client_id, read_media):
             hierarchy = api("GET", query("/series",id=title_id))
             expect(hierarchy["complete"] and bool(hierarchy["episodes"]), "Incomplete series")
             episodes = hierarchy["episodes"]
-            if os.environ.get("IPTV_M6_EXPECT_SEASONS"):
+            if os.environ.get("MEDIA_HUB_M6_EXPECT_SEASONS"):
                 expect(len({e["season"] for e in episodes}) ==
-                       int(os.environ["IPTV_M6_EXPECT_SEASONS"]), "Season count differs")
-            if os.environ.get("IPTV_M6_EXPECT_EPISODES"):
-                expect(len(episodes) == int(os.environ["IPTV_M6_EXPECT_EPISODES"]), "Episode count differs")
+                       int(os.environ["MEDIA_HUB_M6_EXPECT_SEASONS"]), "Season count differs")
+            if os.environ.get("MEDIA_HUB_M6_EXPECT_EPISODES"):
+                expect(len(episodes) == int(os.environ["MEDIA_HUB_M6_EXPECT_EPISODES"]), "Episode count differs")
             first = episodes[0]
             play(kind,title_id,season=first["season"],episode=first["id"])
         print(kind + " catalog and metadata passed")

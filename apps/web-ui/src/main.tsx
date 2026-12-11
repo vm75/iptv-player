@@ -1,26 +1,27 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown, ChevronDown, Clapperboard, Clock, Film, Heart, House, Menu, Play, Search, Settings, Tv, Users, X } from 'lucide-react';
+import { ChevronDown, Clapperboard, Clock, Film, Heart, House, Menu, Play, Search, Settings, Tv, Users, X } from 'lucide-react';
 import { createRoot } from 'react-dom/client';
 import { ServerApp } from './server-app';
 import { BrowserServer } from './browser-server';
 import { nativeServer } from './server-bridge';
 import { getMedia, recentChannels, type Media } from './catalog';
 import { Browse, Details, Home, LibraryList } from './library';
-import { captureFocus, discardViewsAfter, restoreFocus, useBackLayer, useDirectionalFocus, ViewEntry } from './navigation';
+import { isDirectionalSelection, captureFocus, discardViewsAfter, restoreFocus, useBackLayer, useDirectionalFocus, ViewEntry } from './navigation';
 import { isTv } from './platform';
 import { Catchup, Live, Player } from './playback';
 import { SessionContext, useSession, type Modal } from './session';
 import { Downloads, ManageCategories, ModalView, SettingsPage } from './settings';
 import { toggle, useStore, type Profile } from './store';
-import { Button, IconButton } from './ui';
+import { Button, DownloadGlyph, IconButton, MaterialIcon } from './ui';
 import { Pair, YouTube } from './youtube';
+import logoUrl from './logo.png';
 import './styles.css';
 import './tv.css';
 
 const links = [
   ['home', 'Home', House], ['live', 'Live TV', Tv], ['movies', 'Movies', Film],
   ['series', 'TV Series', Clapperboard], ['youtube', 'YouTube', Play], ['search', 'Search', Search],
-  ['favorites', 'Favorites', Heart], ['history', 'Watch History', Clock], ['downloads', 'Downloads', ArrowDown],
+  ['favorites', 'Favorites', Heart], ['history', 'Watch History', Clock], ['downloads', 'Downloads', House],
   ['settings', 'Settings', Settings],
 ] as const;
 
@@ -44,18 +45,18 @@ function Sidebar({ page, libraryOpen, setLibraryOpen }: { page: string; libraryO
   const active = ({ catchup: 'live', pair: 'youtube', profiles: 'settings', portals: 'settings', categories: 'settings' } as Record<string, string>)[page] ?? page;
   const visit = (path: string) => { setMobile(false); setExpanded(false); go(path); };
   return <aside className={`sidebar ${mobile ? 'mobile-open' : ''}`}>
-    <div className="sidebar-brand"><span><Play fill="currentColor" /></span><strong>IPTV Desktop</strong>
+    <div className="sidebar-brand"><img className="brand-logo" src={logoUrl} alt="" /><strong>Media Hub</strong>
       <IconButton label={mobile ? 'Close navigation' : 'Open navigation'} className="mobile-menu" aria-expanded={mobile} onClick={() => setMobile(!mobile)}>{mobile ? <X /> : <Menu />}</IconButton>
     </div>
     <div className="sidebar-body"><div className="profile-control">
-      <Button ref={profileButton} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><span className="avatar">●</span><strong>{profile.name}</strong><ChevronDown /></Button>
+      <Button ref={profileButton} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><span className="avatar"><MaterialIcon name="person" /></span><strong>{profile.name}</strong><ChevronDown /></Button>
       {expanded && <div className="profile-popover panel">{state.profiles.map((entry, index) => <Button key={index} primary={state.active === index} onClick={() => { setState(current => ({ ...current, active: index })); setExpanded(false); }}>{entry.name}</Button>)}
         <Button onClick={() => visit('settings/Profile Management')}><Users />Manage profiles</Button></div>}
     </div><nav aria-label="Main navigation">{links.filter(([id]) => !compact || !['search', 'favorites', 'history'].includes(id)).map(([id, label, Icon]) =>
-      <a key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={event => { event.preventDefault(); visit(id); }}><Icon /><span>{label}</span></a>)}
+      <a data-navigation="select-on-focus" key={id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={event => { event.preventDefault(); visit(id); }}>{id === 'downloads' ? <DownloadGlyph /> : <Icon />}<span>{label}</span></a>)}
       {compact && <details className="library-nav" open={libraryOpen} onToggle={event => setLibraryOpen(event.currentTarget.open)}><summary>Library</summary>{links.filter(([id]) => ['search', 'favorites', 'history'].includes(id)).map(([id, label, Icon]) =>
-        <a key={id} href={`#${id}`} onClick={event => { event.preventDefault(); visit(id); }}><Icon />{label}</a>)}</details>}
-    </nav><div className="connection"><span className={state.portal >= 0 ? 'good' : 'muted'}>●</span>{state.portal >= 0 ? 'Portal connected' : 'Portal disconnected'}</div></div>
+        <a data-navigation="select-on-focus" key={id} href={`#${id}`} onClick={event => { event.preventDefault(); visit(id); }}><Icon />{label}</a>)}</details>}
+    </nav><div className="connection"><MaterialIcon name="circle" className={`status-dot ${state.portal >= 0 ? 'good' : 'muted'}`} />{state.portal >= 0 ? 'Portal connected' : 'Portal disconnected'}</div></div>
   </aside>;
 }
 
@@ -73,11 +74,24 @@ function App() {
   const [entry, setEntry] = useState(0);
   const activeEntry = useRef(0);
   const snapshots = useRef(new Map<number, ReturnType<typeof captureFocus>>());
+  const autoSibling = useRef(false);
+  const preserveSidebar = useRef(false);
+  useEffect(() => {
+    const leaveSidebar = (event: FocusEvent) => {
+      if (!(event.target instanceof HTMLElement) || !event.target.closest('.sidebar nav')) autoSibling.current = false;
+    };
+    document.addEventListener('focusin', leaveSidebar);
+    return () => document.removeEventListener('focusin', leaveSidebar);
+  }, []);
   const go = useCallback((path: string, replace = false) => {
     const segments = path.split('/');
     const hash = segments.map(encodeURIComponent).join('/');
     if (window.location.hash.slice(1) === hash) return;
-    if (replace || (pathFromHash()[0] === 'live' && segments[0] === 'live' && segments.length > 1)) {
+    const automatic = isDirectionalSelection() && !!document.activeElement?.closest('.sidebar nav');
+    const coalesce = automatic && autoSibling.current;
+    autoSibling.current = automatic;
+    preserveSidebar.current = automatic;
+    if (replace || coalesce || (pathFromHash()[0] === 'live' && segments[0] === 'live' && segments.length > 1)) {
       history.replaceState({ entry: activeEntry.current }, '', '#' + hash);
       setRoute(segments);
       return;
@@ -104,6 +118,7 @@ function App() {
     if (isTv) document.documentElement.classList.add('tv');
     function read() {
       const next = history.state?.entry;
+      autoSibling.current = false; preserveSidebar.current = false;
       if (typeof next === 'number' && next === activeEntry.current) return;
       snapshots.current.set(activeEntry.current, captureFocus());
       activeEntry.current = typeof next === 'number' ? next : activeEntry.current + 1;
@@ -119,7 +134,7 @@ function App() {
       window.removeEventListener('hashchange', read);
     };
   }, []);
-  useLayoutEffect(() => { restoreFocus(snapshots.current.get(entry)); }, [entry]);
+  useLayoutEffect(() => { if (!preserveSidebar.current) restoreFocus(snapshots.current.get(entry)); }, [entry]);
 
   useLayoutEffect(() => {
     function handleBack() {
@@ -128,7 +143,7 @@ function App() {
         dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
         return true;
       }
-      if (!window.dispatchEvent(new Event('stalker-dismiss', { cancelable: true }))) return true;
+      if (!window.dispatchEvent(new Event('media-hub-dismiss', { cancelable: true }))) return true;
       if (back()) return true;
       if (page !== 'home') {
         const replaceRoute = (path: string) => go(path, true);
@@ -152,11 +167,11 @@ function App() {
         go('search');
       }
     }
-    if (isTv) window.stalkerBack = handleBack;
+    if (isTv) window.mediaHubBack = handleBack;
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
-      if (isTv) delete window.stalkerBack;
+      if (isTv) delete window.mediaHubBack;
     };
   }, [back, go, page, route]);
   useEffect(() => {

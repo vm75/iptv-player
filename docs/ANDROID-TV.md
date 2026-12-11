@@ -1,6 +1,6 @@
 # Android TV client
 
-Stalker TV packages React in Android WebView and plays server-authorized streams with Media3. A3 integrates the Rust API through a native HTTPS and WebSocket bridge. The browser fixture client remains for A1 regression tests. See [A3 verification](A3-VERIFICATION.md) for setup and the authorized Chromecast checklist; the historical fixture checklist below is retained for A1.
+Media Hub packages React in Android WebView and plays server-authorized streams with Media3. A3 integrates the Rust API through a native HTTPS and WebSocket bridge. The browser fixture client remains for A1 regression tests. See [A3 verification](A3-VERIFICATION.md) for setup and the authorized Chromecast checklist; the historical fixture checklist below is retained for A1.
 
 ## Build and install
 
@@ -22,10 +22,12 @@ adb pair TV_IP:PAIRING_PORT
 adb connect TV_IP:DEBUG_PORT
 adb devices -l
 adb -s TV_IP:DEBUG_PORT install -r apps/android-tv/app/build/outputs/apk/debug/app-debug.apk
-adb -s TV_IP:DEBUG_PORT shell am start -n org.stalker.tv/.TvActivity
+adb -s TV_IP:DEBUG_PORT shell am start -n top.aalay.mediahub/.TvActivity
 ```
 
-Omit `adb pair` when using the device's direct network debugging mode, and use the serial reported by `adb devices -l` for `-s`. The app also appears as **Stalker TV** in the TV launcher.
+Omit `adb pair` when using the device's direct network debugging mode, and use the serial reported by `adb devices -l` for `-s`. The app appears as **Media Hub** in the TV launcher under application ID `top.aalay.mediahub`.
+
+The square launcher icon uses the density-specific `tv_icon.png` artwork with padding set in [`tv_launcher_icon.xml`](../apps/android-tv/app/src/main/res/drawable/tv_launcher_icon.xml). When updating the artwork, check the square icon in Google TV's **Your apps** row and the separate 320 × 180 banner on launchers that use a wide tile.
 
 ## Server-backed browsing and playback
 
@@ -41,7 +43,25 @@ When a saved connection opens, the server fills missing or stale Live TV, Movies
 
 Live TV, Movies and TV Series show cached title counts beside each visible category, including All and Favorites. Series details show the number of seasons and episodes in the loaded hierarchy and the episode count for each season.
 
-Live TV shows the provider channel number and logo in each row. List view hides the logo for a more compact list. The preview displays the current program and upcoming guide when the portal supplies them. Live TV starts a preview and tunes to the focused channel after a short pause. Select a channel to play it fullscreen. Press Back to return to the channel list while the same stream continues in the inset. The inset has no transport controls.
+### Movie and series details actions
+
+Use icon-only controls for the title actions. Size any remaining text buttons to their labels instead of giving them a shared fixed width. Every icon control must have an accessible name and show its action name on focus or hover; use a visible focus state and a generous target for remote control. Favorites use a heart outline when off and a filled heart when on.
+
+Movie details provide Play or Resume, Watched, Download, and Favorite. Resume continues the movie from its saved position. Watched toggles the movie's watched state. A movie download queues the selected movie.
+
+When movie details open, focus Play or Resume. Up from the title action toolbar moves to Back; Down from Back returns to the toolbar. Left from the toolbar moves to Movies in the sidebar. Left from Back does not move focus.
+
+Series details provide Resume, Watched, Download series, Add to Watch Next, and Favorite. Hide Add to Watch Next once the series is already tracked; removal is available from Watch Next. Resume chooses the last incomplete episode in season and episode order, including its saved position when present. If there is no incomplete episode, choose the next unwatched episode. If every episode is watched, restart the first episode. For watched-state controls, a series or season is unwatched if at least one of its episodes is unwatched. Activating the control marks every episode at that level watched when any are unwatched; otherwise it marks every episode unwatched. Keep the same toggle at series, season, and episode levels. Disable series and season watched toggles until the episode list is complete, so an incomplete catalog is not mistaken for a fully watched series or season.
+
+Provide downloads at series, season, and episode levels. Series and season download controls queue the corresponding scope; episode controls queue that episode. Confirm before queuing a whole series or season, and allow an episode download to queue directly. Always show the Refresh episodes icon at the top right of the Seasons panel. While a refresh is running, indicate progress and prevent duplicate requests; on failure, expose Retry.
+
+When a series opens, focus its selected season. Left from the Seasons panel returns focus to TV Shows in the sidebar; Right enters the selected season's episode list, and Left from an episode row returns to that season. Up from a season row moves to Refresh episodes, then Show more when available, the title action controls, and Back to TV Shows. Up from the episode list starts at Show more when available, then moves through the title actions to Back to TV Shows.
+
+Live TV details keep channel selection as an inset preview. Provide Play, Record, Favorite, and Catch-up when the selected channel supports it. Do not show series watched or resume controls for live channels.
+
+Catch-up opens with focus on the channel you launched it from. Press Left from the channel list to reach Live TV in the sidebar, or Right to enter the recordings. Press Left from a recording to return to the channel row you came from. Up moves to the previous recording. From the top recording, Up moves to the dates, where Left and Right move between date controls. Up from dates or the top channel row moves to Back. Down from Back returns to the control you came from. See [catch-up playback and downloads](A5.2-VERIFICATION.md#catch-up-downloads-and-recordings).
+
+Live TV shows the provider channel number and logo in each row. List view hides the logo for a more compact list. The preview displays the current program and upcoming guide when the portal supplies them. Live TV starts a preview and tunes to the focused channel after a short pause. Selecting a channel in the list selects it for the inset preview; use the Play channel icon to expand playback. Press Back to return to the inset while the same stream continues. The inset has no transport controls.
 
 Opening a channel, movie or episode from Home starts playback. Press Back from the player to return to the Home card you opened.
 
@@ -52,12 +72,12 @@ If the portal provides HTTP streams or artwork, enable **Allow unencrypted provi
 For performance measurements, run the Rust server in release mode. Slow API requests (500 ms or longer) are logged by default. To diagnose stalls, stop the running server and use:
 
 ```bash
-IPTV_TRACE=1 cargo run --release --locked -p iptv-server -- ~/.config/iptv-server/server.json 2>&1 | tee iptv-server-trace.log
+MEDIA_HUB_TRACE=1 cargo run --release --locked -p media-hub-server -- ~/.config/media-hub/server.json 2>&1 | tee media-hub-server-trace.log
 ```
 
-Wait until readiness, open the affected TV page, reproduce the stall, and record the time. Capture the log from server startup through the stall, including unfinished `start` and `queued` lines. If CPU is high, run `top -H -p "$(pgrep -n -x iptv-server)"` in a separate terminal (or `pidstat -t -p "$(pgrep -n -x iptv-server)" 1` if installed). Named threads identify browse/history/writer and portal work.
+Wait until readiness, open the affected TV page, reproduce the stall, and record the time. Capture the log from server startup through the stall, including unfinished `start` and `queued` lines. If CPU is high, run `top -H -p "$(pgrep -n -x media-hub-server)"` in a separate terminal (or `pidstat -t -p "$(pgrep -n -x media-hub-server)" 1` if installed). Named threads identify browse/history/writer and portal work.
 
-Trace lines include epoch milliseconds, operation IDs, request method and route template, SQLite source locations, queue and execution times, catalog kind/page sizes/result counts, provider operation/page timings, portal lock waits, playback resolution, startup and invalidation events. IDs pair start/end within each subsystem; provider IDs are separate. Pending API requests log every five seconds. No raw URLs, tokens, query strings, titles, credentials or request bodies are included in these trace messages. Review any other output before sharing. Disable `IPTV_TRACE` after collecting diagnostics to avoid verbose logging. Server diagnostics do not measure Media3 buffering or the TV rendering time after the API responds.
+Trace lines include epoch milliseconds, operation IDs, request method and route template, SQLite source locations, queue and execution times, catalog kind/page sizes/result counts, provider operation/page timings, portal lock waits, playback resolution, startup and invalidation events. IDs pair start/end within each subsystem; provider IDs are separate. Pending API requests log every five seconds. No raw URLs, tokens, query strings, titles, credentials or request bodies are included in these trace messages. Review any other output before sharing. Disable `MEDIA_HUB_TRACE` after collecting diagnostics to avoid verbose logging. Server diagnostics do not measure Media3 buffering or the TV rendering time after the API responds.
 
 ## Historical A1 playback fixtures
 

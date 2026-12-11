@@ -134,7 +134,7 @@ class Standalone(unittest.TestCase):
                 for path,data in ((root/"server.json",config),(root/"portal.json",settings)):
                     path.write_text(json.dumps(data))
                     path.chmod(0o600)
-                process = subprocess.Popen(["target/debug/iptv-server",str(root/"server.json")],
+                process = subprocess.Popen(["target/debug/media-hub-server",str(root/"server.json")],
                                            stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
                 try:
                     deadline = time.monotonic()+15
@@ -148,11 +148,11 @@ class Standalone(unittest.TestCase):
                             self.assertLess(time.monotonic(),deadline,"Server never became ready")
                             time.sleep(.05)
                     env = os.environ.copy()
-                    env.pop("IPTV_M6_SKIP_LIVE_MEDIA",None)
-                    env.update(IPTV_M6_LIVE_CATEGORY="1",IPTV_M6_LIVE_ID="1",
-                               IPTV_M6_MOVIE_CATEGORY="4",IPTV_M6_MOVIE_ID="7",
-                               IPTV_M6_SERIES_CATEGORY="5",IPTV_M6_SERIES_ID="2",
-                               IPTV_M6_EXPECT_SEASONS="1",IPTV_M6_EXPECT_EPISODES="1")
+                    env.pop("MEDIA_HUB_M6_SKIP_LIVE_MEDIA",None)
+                    env.update(MEDIA_HUB_M6_LIVE_CATEGORY="1",MEDIA_HUB_M6_LIVE_ID="1",
+                               MEDIA_HUB_M6_MOVIE_CATEGORY="4",MEDIA_HUB_M6_MOVIE_ID="7",
+                               MEDIA_HUB_M6_SERIES_CATEGORY="5",MEDIA_HUB_M6_SERIES_ID="2",
+                               MEDIA_HUB_M6_EXPECT_SEASONS="1",MEDIA_HUB_M6_EXPECT_EPISODES="1")
                     result = subprocess.run([sys.executable,"tests/a2_server_smoke.py",
                         str(root/"server.json"),"tv","--media"],env=env,capture_output=True,text=True,timeout=60)
                     self.assertEqual(result.returncode,0,result.stdout+result.stderr)

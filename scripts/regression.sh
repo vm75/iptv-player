@@ -26,10 +26,10 @@ skip() {
 
 # Each independent stage runs even if an earlier test suite fails.
 # Dependencies are checked explicitly so a failed build cannot test stale output.
-run "Rust backend" cargo test --locked -p iptv-server -p iptv-library -p iptv-core -p iptv-providers
-run "FFmpeg transfer integration" cargo test --locked -p iptv-core captures_http_movie_hls_episode_and_live_recording -- --ignored
+run "Rust backend" cargo test --locked -p media-hub-server -p media-hub-library -p media-hub-core -p media-hub-providers
+run "FFmpeg transfer integration" cargo test --locked -p media-hub-core captures_http_movie_hls_episode_and_live_recording -- --ignored
 server_ready=false
-if run "Server debug build" cargo build --locked -p iptv-server --target-dir target; then
+if run "Server debug build" cargo build --locked -p media-hub-server --target-dir target; then
     server_ready=true
 fi
 
@@ -41,8 +41,8 @@ if run "Web UI dependencies" npm --prefix apps/web-ui ci; then
     # CI mode prevents Playwright from reusing an unrelated local dev server.
     run "Shared UI Playwright" env CI=1 npm --prefix apps/web-ui test -- --output=test-results/regression/shared-ui
     if [[ $server_ready == true && $browser_ready == true ]]; then
-        run "Production Chromium" env CI=1 IPTV_BROWSER_TEST_FORMAT=mp4 npm --prefix apps/web-ui run test:browser -- --browser=chromium --output=test-results/regression/chromium
-        run "Production Firefox" env -u PLAYWRIGHT_CHROMIUM_EXECUTABLE CI=1 IPTV_BROWSER_TEST_FORMAT=webm npm --prefix apps/web-ui run test:browser -- --browser=firefox --output=test-results/regression/firefox
+        run "Production Chromium" env CI=1 MEDIA_HUB_BROWSER_TEST_FORMAT=mp4 npm --prefix apps/web-ui run test:browser -- --browser=chromium --output=test-results/regression/chromium
+        run "Production Firefox" env -u PLAYWRIGHT_CHROMIUM_EXECUTABLE CI=1 MEDIA_HUB_BROWSER_TEST_FORMAT=webm npm --prefix apps/web-ui run test:browser -- --browser=firefox --output=test-results/regression/firefox
     else
         skip "Production Chromium" "server or browser build failed"
         skip "Production Firefox" "server or browser build failed"

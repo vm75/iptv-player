@@ -1,3 +1,4 @@
+import { isDirectionalSelection } from './navigation';
 import { useState } from 'react';
 import { Heart, ListVideo, Smartphone } from 'lucide-react';
 import { subscriptions, videos } from './catalog';
@@ -23,7 +24,7 @@ export function YouTube() {
     {!state.google ? <section className="panel connection-empty"><h2>Connect YouTube</h2><p>Sign in with one Google account to load your subscriptions.</p><Button primary onClick={() => setModal({ type: 'google' })}>Connect Google</Button></section> :
       <div className="youtube-layout"><aside className="panel subscriptions"><h3>Subscriptions (42)</h3>
         <small>Unwatched videos</small>
-        {['', 'Favorites', ...subscriptions].map(name => <Button primary={channel === name} key={name} onClick={() => { setFilter('All videos'); setPageSize(6); go(name ? `youtube/${name}` : 'youtube'); }}>
+        {['', 'Favorites', ...subscriptions].map(name => <Button selectOnFocus aria-pressed={channel === name} primary={channel === name} key={name} onClick={() => { setFilter('All videos'); setPageSize(6); go(name ? `youtube/${name}` : 'youtube', isDirectionalSelection()); }}>
           <span className="monogram">{!name ? <ListVideo /> : name === 'Favorites' ? <Heart /> : name[0]}</span><strong>{name || 'All subscriptions'}</strong><small>{name ? ({ Favorites: 8, Veritasium: 3, 'Technology Connections': 2, 'Linus Tech Tips': 5, 'Marques Brownlee': 1, '3Blue1Brown': 1, 'Smarter Every Day': 2, Computerphile: 4, 'Tom Scott': 0 } as Record<string, number>)[name] : 42}</small>
         </Button>)}</aside>
         <section className="youtube-feed"><div className="feed-title">

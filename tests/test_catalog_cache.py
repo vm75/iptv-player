@@ -9,10 +9,10 @@ import requests
 from textual.app import App
 from textual.widgets import OptionList, Static, TabbedContent
 
-from stalker_tui.catalog_cache import CatalogCache, catalog_rows
-from stalker_tui.lib.stalker import StalkerPortal, StalkerPortalError
-from stalker_tui.screens.browser_screen import BrowserScreen, CatalogView, CategoryItem, ContentItem
-from stalker_tui.screens.series_screen import SeriesScreen
+from media_hub_tui.catalog_cache import CatalogCache, catalog_rows
+from media_hub_tui.lib.stalker import StalkerPortal, StalkerPortalError
+from media_hub_tui.screens.browser_screen import BrowserScreen, CatalogView, CategoryItem, ContentItem
+from media_hub_tui.screens.series_screen import SeriesScreen
 
 PORTAL = "https://portal.example.invalid"
 MAC = "02:00:00:00:00:01"

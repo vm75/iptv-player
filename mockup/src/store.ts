@@ -4,6 +4,7 @@ import { excludedDefaults, type Section } from './catalog';
 export interface Profile {
   name: string;
   favorites: string[];
+  watchNext?: string[];
   progress: Record<string, number>;
   history: string[];
   recentChannels?: string[];
@@ -14,12 +15,33 @@ export type DownloadStatus = 'Downloading' | 'Completed' | 'Queued' | 'Failed' |
 export interface Download {
   id: string; mediaId: string; detail: string; status: DownloadStatus; percent: number; size: string;
 }
-interface Portal { name: string; url: string }
-interface LibraryFolder { path: string; scanned: string | null }
+export interface Portal {
+  name: string;
+  url: string;
+  mac?: string;
+  mag520?: boolean;
+  serial?: string;
+  deviceId?: string;
+  deviceId2?: string;
+  signature?: string;
+  prehash?: string;
+  hardwareVersion2?: string;
+  adid?: string;
+  timezone?: string;
+  portalUserAgent?: string;
+  hardwareVersion?: string;
+  imageVersion?: string;
+  portalVersion?: string;
+  mediaUserAgent?: string;
+}
+export type LibraryMediaType = 'Movies' | 'TV Shows';
+interface LibraryFolder { path: string; scanned: string | null; mediaType?: LibraryMediaType }
 export interface State {
   active: number;
+  homeColor?: string;
   profiles: Profile[];
   downloads: Download[];
+  parentalPin?: string;
   portals: Portal[];
   libraryFolders: LibraryFolder[];
   portal: number;
@@ -29,7 +51,6 @@ export interface State {
   includeContinue: boolean;
   includeNext: boolean;
   settings: Record<string, string>;
-  synced: string;
 }
 export const emptyProfile = (name: string): Profile => ({
   name, favorites: [], progress: {}, history: [], excluded: excludedDefaults, channelFavorites: [],
@@ -39,8 +60,8 @@ const seed: State = {
   profiles: [{
     ...emptyProfile('Personal'),
     favorites: ['bbc', 'sky', 'dune2', 'inception', 'breaking', 'expanse'],
-    progress: { expanse: .71, oppenheimer: 1, stranger: .48, dune: .53, tenet: 1, breaking: .66, light: .42, hidden: .57 },
-    history: ['expanse', 'oppenheimer', 'stranger', 'dune', 'tenet'],
+    progress: { 'discovery-video': 1, thrones: 1, expanse: .71, oppenheimer: 1, stranger: .48, dune: .53, tenet: 1, breaking: .66, light: .42, hidden: .57 },
+    history: ['discovery-video', 'expanse', 'oppenheimer', 'stranger', 'dune', 'tenet'],
   }, emptyProfile('Family'), emptyProfile('Guest')],
   downloads: [
     { id: 'dune2', mediaId: 'dune2', detail: 'Movie · 2024', status: 'Downloading', percent: 52, size: '4.2 / 8.0 GB' },
@@ -51,15 +72,15 @@ const seed: State = {
     { id: 'interstellar', mediaId: 'interstellar', detail: 'Movie · 2014', status: 'Paused', percent: 37, size: '2.1 / 5.7 GB' },
   ],
   portals: [
-    { name: 'Main Portal', url: 'http://portal.example.com/stalker_portal' },
-    { name: 'Backup Portal', url: 'http://backup.example.com/stalker_portal' },
-    { name: 'Test Portal', url: 'http://portal2.example.com/stalker_portal' },
+    { name: 'Main Portal', mac: '02:00:00:00:00:01', url: 'http://portal.example.com/stalker_portal' },
+    { name: 'Backup Portal', mac: '02:00:00:00:00:02', url: 'http://backup.example.com/stalker_portal' },
+    { name: 'Test Portal', mac: '02:00:00:00:00:03', url: 'http://portal2.example.com/stalker_portal' },
   ],
-  libraryFolders: [{ path: '/media/movies', scanned: null }, { path: '/media/tv', scanned: null }],
-  portal: 0, google: true, paired: false, code: '123 456 789 012',
-  includeContinue: true, includeNext: true, settings: {}, synced: 'just now',
+  libraryFolders: [{ path: '/media/movies', scanned: null, mediaType: 'Movies' }, { path: '/media/tv', scanned: null, mediaType: 'TV Shows' }],
+  portal: 0, homeColor: '#3b82f6', google: true, paired: false, code: '123 456 789 012',
+  includeContinue: true, includeNext: true, settings: {},
 };
-export const storageKey = 'iptv-desktop-prototype-v1';
+export const storageKey = 'media-hub-mockup-v1';
 export function useStore() {
   const [state, setState] = useState<State>(() => {
     try {

@@ -13,7 +13,7 @@ declare global {
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
-    window.stalkerTv = {
+    window.mediaHubTv = {
       postMessage(message) { window.tvTest.commands.push(JSON.parse(message)); },
     };
     window.tvTest = {
@@ -27,14 +27,20 @@ test.beforeEach(async ({ page }) => {
           subtitles: [{ id: '2:0', label: 'English', selected: false }],
           ...patch,
         };
-        window.stalkerTv?.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ generation, state }) }));
+        window.mediaHubTv?.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ generation, state }) }));
       },
     };
   });
 });
 
-const back = (page: Page) => page.evaluate(() => window.stalkerBack?.());
+const back = (page: Page) => page.evaluate(() => window.mediaHubBack?.());
 const commands = (page: Page) => page.evaluate(() => window.tvTest.commands);
+
+test('shows Media Hub branding in the TV fixture', async ({ page }) => {
+  await page.goto('/');
+  await expect(page).toHaveTitle('Media Hub');
+  await expect(page.locator('.sidebar-brand strong')).toHaveText('Media Hub');
+});
 
 test('D-pad scrolls a Home shelf and Back restores the exact card and horizontal offset', async ({ page }) => {
   await page.goto('/');

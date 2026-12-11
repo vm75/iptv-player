@@ -13,17 +13,56 @@ test('Home fits three independent shelves at reference size', async ({ page }) =
     await expect.poll(() => rail.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
     const after = await others.evaluateAll(rails => rails.map(element => element.scrollLeft));
     expect(after.filter((value, index) => before[index] === 0 && value > 0)).toHaveLength(1);
+    await expect(shelf.getByRole('button', { name: 'Previous ' + label })).toHaveAttribute('tabindex', '-1');
+    await expect(shelf.getByRole('button', { name: 'More ' + label })).toHaveAttribute('tabindex', '-1');
   }
+  const homeLink = page.getByRole('link', { name: 'Home' });
+  await homeLink.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'BBC One HD' })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(homeLink).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Sky Sports Main Event HD' })).toBeFocused();
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press('ArrowRight');
+    const fits = await page.evaluate(() => {
+      const card = document.activeElement?.getBoundingClientRect();
+      const rail = document.activeElement?.closest('.rail')?.getBoundingClientRect();
+      return !!card && !!rail && card.left >= rail.left && card.right <= rail.right;
+    });
+    expect(fits).toBe(true);
+  }
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('region', { name: 'Continue Watching' }).locator('.card-link:focus')).toHaveCount(1);
+  expect(await page.evaluate(() => {
+    const card = document.activeElement?.getBoundingClientRect();
+    const rail = document.activeElement?.closest('.rail')?.getBoundingClientRect();
+    return !!card && !!rail && card.left >= rail.left && card.right <= rail.right;
+  })).toBe(true);
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('region', { name: 'Watch Next' }).locator('.card-link:focus')).toHaveCount(1);
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('region', { name: 'Watch Next' }).locator('.card-link:focus')).toHaveCount(1);
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('region', { name: 'Continue Watching' }).locator('.card-link:focus')).toHaveCount(1);
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('region', { name: 'Recently Opened Channels' }).locator('.card-link:focus')).toHaveCount(1);
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('region', { name: 'Recently Opened Channels' }).locator('.card-link:focus')).toHaveCount(1);
+  for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('region', { name: 'Recently Opened Channels' }).locator('.card-link').last()).toBeFocused();
 });
 
 test('browse, hide categories, search, favorite and switch profile', async ({ page }) => {
   await page.goto('/#movies');
   await page.getByRole('searchbox', { name: 'Filter movies' }).fill('dune');
-  await expect(page.getByRole('button', { name: 'Dune: Part Two 2024' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Dune: Part Two', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Manage Movies categories' }).click();
   await page.getByRole('checkbox', { name: /Sci-Fi/ }).uncheck();
   await page.getByRole('button', { name: 'Apply changes' }).click();
-  await expect(page.getByRole('button', { name: 'Dune: Part Two 2024' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Dune: Part Two', exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: 'Search' }).click();
   await page.getByRole('searchbox').fill('inception');
   await page.getByRole('button', { name: 'Remove Inception from favorites' }).click();
@@ -51,15 +90,26 @@ test('live guide, replay and media watch progress survive reload', async ({ page
     const duration = Number(await slider.getAttribute('max'));
     await slider.fill(String(position));
     await expect.poll(() => page.evaluate(({ key, duration }) => {
-      const state = JSON.parse(localStorage.getItem('iptv-desktop-prototype-v1')!);
+      const state = JSON.parse(localStorage.getItem('media-hub-mockup-v1')!);
       return Math.round(state.profiles[state.active].progress[key] * duration);
     }, { key, duration })).toBe(position);
   }
 
   await page.goto('/#live/sky');
-  await page.getByRole('button', { name: 'Catch-up', exact: true }).click();
+  const playChannel = page.getByRole('button', { name: 'Play channel', exact: true });
+  await playChannel.click();
+  await expect(page.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
+  await expect(page.locator('.overlay-header .live-badge')).toHaveText('LIVE');
+  await expect(page.locator('.playback-controls')).not.toContainText('Live');
+  await expect(page.getByRole('button', { name: 'Fullscreen', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(playChannel).toBeFocused();
+  await page.getByRole('button', { name: 'Open catch-up', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^Sky Sports Main Event HD/ })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Go to live TV' })).toHaveCount(0);
+  await expect(page.getByRole('searchbox')).toHaveCount(0);
   await page.getByRole('button', { name: 'Sun 6' }).click();
-  await page.getByRole('button', { name: /Classic Match/ }).click();
+  await page.getByRole('button', { name: 'Watch Premier League: Classic Match', exact: true }).click();
   await expect(page.getByText(/CATCH-UP.*Sun 6/)).toBeVisible();
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
   await seekAndWaitForCheckpoint('catch-sky-3-4', 1234);
@@ -97,6 +147,7 @@ test('browse toolbar sorts both favorite groups and restores focus when closed',
   await expect(channelRows.nth(2)).toContainText('Dune Extra');
   await pin.uncheck();
   await expect(channelRows.nth(0)).toContainText('Dune Extra');
+  await channelRows.last().scrollIntoViewIfNeeded();
   await expect(page.getByRole('button', { name: 'Remove BBC One HD from favorites' })).toBeVisible();
 
   await page.goto('/#movies');
@@ -105,9 +156,23 @@ test('browse toolbar sorts both favorite groups and restores focus when closed',
   await dialog.getByRole('button', { name: 'Last update (newest first)' }).click();
   const titles = page.locator('.poster-grid .card-link strong');
   await expect(titles.nth(0)).toHaveText('Dune: Part Two');
-  await expect(titles.nth(2)).toHaveText('Oppenheimer');
+  await expect(titles.nth(2)).toHaveText('All Pass');
   await pin.uncheck();
-  await expect(titles.nth(0)).toHaveText('Oppenheimer');
+  await expect(titles.nth(0)).toHaveText('All Pass');
+});
+
+test('catch-up icon actions allow queuing a programme with the remote', async ({ page }) => {
+  await page.goto('/?layout=tv#catchup/sky');
+  const watch = page.getByRole('button', { name: 'Watch Premier League: Classic Match', exact: true });
+  const download = page.getByRole('button', { name: 'Download Premier League: Classic Match', exact: true });
+  await expect(watch).toHaveText(/Classic Match$/);
+  await expect(download).toBeEmpty();
+  await watch.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(download).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.getByRole('link', { name: 'Downloads' }).click();
+  await expect(page.locator('.download-row').filter({ hasText: 'Premier League: Classic Match' })).toContainText('Sky Sports Main Event HD');
 });
 
 test('download confirmation, queue changes and persistence', async ({ page }) => {
@@ -140,8 +205,9 @@ test('YouTube connection, subscriptions and simulated phone queue', async ({ pag
   await expect(page.getByText('viewer@example.com')).toBeVisible();
   await page.getByRole('link', { name: 'YouTube' }).click();
   await page.getByRole('button', { name: /Veritasium 3/ }).click();
-  await page.getByRole('searchbox', { name: 'Filter videos' }).fill('infinity');
+  await page.getByRole('searchbox', { name: 'Search videos' }).fill('infinity');
   await expect(page.getByRole('button', { name: /Understanding infinity Veritasium/ })).toBeVisible();
+  await page.goto('/#settings/YouTube');
   await page.getByRole('button', { name: 'Link with TV code' }).click();
   await page.getByRole('button', { name: 'Regenerate code' }).click();
   await expect(page.getByText('123 456 789 012')).toHaveCount(0);
@@ -176,6 +242,27 @@ test('mobile layouts and TV directional focus', async ({ page }) => {
   await expect(page.getByRole('button', { name: /Personal/ })).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('link', { name: 'Home' })).toBeFocused();
+  for (const name of ['Home', 'Settings']) {
+    const link = page.getByRole('link', { name });
+    await link.focus();
+    const clearance = await page.evaluate(() => {
+      const a = document.activeElement?.getBoundingClientRect();
+      const nav = document.querySelector('.sidebar nav')?.getBoundingClientRect();
+      return !!a && !!nav && a.top - nav.top >= 5 && nav.bottom - a.bottom >= 5 && a.left - nav.left >= 5 && nav.right - a.right >= 5;
+    });
+    expect(clearance, name).toBe(true);
+  }
+  await page.getByRole('link', { name: 'Home' }).focus();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('button', { name: /Personal/ })).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('button', { name: /Personal/ })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('link', { name: 'Home' })).toBeFocused();
+  await page.getByRole('link', { name: 'Settings' }).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('link', { name: 'Settings' })).toBeFocused();
+  await page.getByRole('link', { name: 'Home' }).focus();
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('link', { name: 'Live TV' })).toBeFocused();
   expect(await page.locator(':focus-visible').count()).toBe(1);
@@ -186,13 +273,87 @@ test('mobile layouts and TV directional focus', async ({ page }) => {
   expect(await page.getByRole('dialog').locator(':focus').count()).toBe(1);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  await page.goto('/?layout=tv#catchup/sky');
+  const catchupLink = page.getByRole('link', { name: 'Catch-up', exact: true });
+  const sky = page.getByRole('button', { name: /^Sky Sports Main Event HD/ });
+  const classic = page.getByRole('button', { name: 'Watch Premier League: Classic Match', exact: true });
+  const back = page.getByRole('button', { name: 'Back', exact: true });
+  await expect(sky).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(catchupLink).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(sky).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(classic).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(sky).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Download Premier League: Classic Match', exact: true })).toBeFocused();
+  for (const title of ['Football Today', 'Premier League Highlights', 'Sports News']) {
+    await page.keyboard.press('ArrowUp');
+    await expect(page.getByRole('button', { name: `Download ${title}`, exact: true })).toBeFocused();
+  }
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('button', { name: 'Mon 7' })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByRole('button', { name: 'Sun 6' })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Mon 7' })).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(back).toBeFocused();
+  for (const direction of ['Left', 'Right', 'Up']) {
+    await page.keyboard.press(`Arrow${direction}`);
+    await expect(back).toBeFocused();
+  }
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('button', { name: 'Mon 7' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('button', { name: 'Download Sports News', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(sky).toBeFocused();
+  for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowUp');
+  await expect(back).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('button', { name: /^BBC One HD/ })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(classic).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByRole('button', { name: /^BBC One HD/ })).toBeFocused();
+  await expect(page.getByRole('button', { name: /^BBC One HD/ })).toHaveAttribute('aria-pressed', 'true');
+  await sky.click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: 'Live TV', exact: true })).toBeVisible();
+  await expect(page.locator('.channel-list .channel-row > button:not(.favorite)').filter({ hasText: 'Sky Sports Main Event HD' })).toBeFocused();
+  await page.getByRole('button', { name: 'Open catch-up', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^Sky Sports Main Event HD/ })).toBeFocused();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Live TV', exact: true })).toBeVisible();
+  await expect(page.locator('.channel-list .channel-row > button:not(.favorite)').filter({ hasText: 'Sky Sports Main Event HD' })).toBeFocused();
+
+  await page.goto('/?layout=tv#video/stranger/S3%20E2%20%C2%B7%20The%20Mall%20Rats');
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Fullscreen', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Playback settings' }).click();
+  await expect(page.getByRole('combobox', { name: 'Audio track' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Playback settings' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: 'Stranger Things', exact: true })).toBeVisible();
 });
 
 test('settings consolidate management and persist local library folders', async ({ page }) => {
   await page.goto('/#settings');
+  await page.getByRole('link', { name: 'Settings' }).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('link', { name: 'Settings' })).toBeFocused();
+  await page.getByRole('link', { name: 'Home' }).focus();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('button', { name: /Personal/ })).toBeFocused();
   await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Portals', exact: true })).toHaveCount(0);
   const settings = page.locator('.settings-nav');
-  await expect(settings.getByRole('button')).toHaveText(['Portal Management', 'Profile Management', 'Local Library', 'YouTube']);
+  await expect(settings.getByRole('button')).toHaveText(['Portal Management', 'Profile Management', 'Local Library', 'YouTube', 'Appearance']);
   await expect(page.getByRole('heading', { name: 'Portal Management' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Add Portal' })).toBeVisible();
   await settings.getByRole('button', { name: 'Profile Management' }).click();
@@ -212,6 +373,43 @@ test('settings consolidate management and persist local library folders', async 
   await expect(folder).toHaveCount(0);
   await settings.getByRole('button', { name: 'YouTube' }).click();
   await expect(page.getByText('Google account', { exact: true })).toBeVisible();
+  await settings.getByRole('button', { name: 'Appearance' }).click();
+  await page.getByRole('button', { name: /Vibrant Purple/ }).click();
+  await page.reload();
+  await expect(page.getByRole('button', { name: /Vibrant Purple/ })).toHaveAttribute('aria-pressed', 'true');
   await page.goto('/#portals');
   await expect(page.getByRole('heading', { name: 'Portal Management' })).toBeVisible();
+});
+
+
+test('automatic navigation uses selected fill rather than a focus box', async ({ page }) => {
+  await page.goto('/#home');
+  const nav = page.getByRole('navigation', { name: 'Main navigation' });
+  await nav.getByRole('link', { name: 'Home', exact: true }).focus();
+  await page.keyboard.press('ArrowDown');
+  const live = nav.getByRole('link', { name: 'Live TV', exact: true });
+  await expect(live).toBeFocused();
+  await expect(live).toHaveAttribute('aria-current', 'page');
+  await expect(live).toHaveCSS('outline-style', 'none');
+  await page.keyboard.press('ArrowDown');
+  const catchup = nav.getByRole('link', { name: 'Catch-up', exact: true });
+  await expect(catchup).toHaveAttribute('aria-current', 'page');
+  await expect(catchup).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  const movies = nav.getByRole('link', { name: 'Movies', exact: true });
+  await expect(movies).toBeFocused();
+  await expect(movies).toHaveAttribute('aria-current', 'page');
+  await expect(movies).toHaveCSS('outline-style', 'none');
+  await page.keyboard.press('ArrowRight');
+  const favorites = page.locator('.categories').getByRole('button', { name: /^Favorites/ });
+  await page.keyboard.press('ArrowDown');
+  await expect(favorites).toBeFocused();
+  await expect(favorites).toHaveAttribute('aria-pressed', 'true');
+  await expect(favorites).toHaveCSS('outline-style', 'none');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowRight');
+  const card = page.locator('.poster-grid .card-link:focus');
+  await expect(card).toHaveCount(1);
+  await expect(card).toHaveCSS('outline-style', 'solid');
+  await expect(page.locator('.detail-hero')).toHaveCount(0);
 });

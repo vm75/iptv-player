@@ -1,0 +1,25 @@
+[package]
+name = "media-hub-server"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "time", "io-util", "fs"] }
+media-hub-core = { path = "../media-hub-core" }
+media-hub-library = { path = "../media-hub-library" }
+media-hub-providers = { path = "../media-hub-providers" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+base64 = "0.22"
+ring = "0.17"
+hashlink = "0.9"
+getrandom = "0.4"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+subtle = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

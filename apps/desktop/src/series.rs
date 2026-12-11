@@ -4,8 +4,8 @@ use crate::{
     Command, PortalSender, Store,
 };
 use gtk::{glib, prelude::*};
-use iptv_library::{Entry, Item};
-use iptv_providers::stalker::SeriesEntry;
+use media_hub_library::{Entry, Item};
+use media_hub_providers::stalker::SeriesEntry;
 use std::{cell::{Cell,RefCell}, rc::Rc};
 use tokio::sync::oneshot;
 

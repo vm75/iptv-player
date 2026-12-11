@@ -31,7 +31,7 @@ jobs:
           cache-on-failure: true
       - name: Backend tests
         if: inputs.scope == 'backend'
-        run: cargo test --locked -p iptv-core -p iptv-library -p iptv-providers
+        run: cargo test --locked -p media-hub-core -p media-hub-library -p media-hub-providers
       - name: Full workspace tests
         if: inputs.scope == 'workspace'
         run: cargo test --locked --workspace

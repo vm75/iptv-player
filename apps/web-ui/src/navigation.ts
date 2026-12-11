@@ -2,15 +2,13 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import { isTv, showTvKeyboard } from './platform';
 
 const selector = 'button:not(:disabled),a[href],summary,input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]';
-const directions: Record<string, [number, number]> = {
+const axes: Record<string, [number, number]> = {
   ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
 };
 const textInputTypes = ['search', 'text', 'password', 'url', 'email', 'number', 'tel'];
-const zone = '[data-focus-zone],.rail,.categories,.channel-list,.season-list,.episode-list,.settings-nav,.settings-main,.profile-popover,nav';
-const topControls = 'header,.shelf-heading,.tabs,.detail-hero .actions,.feed-title,.feed-controls,.filter';
-const scrollable = 'main,.rail,.sidebar nav,.channel-list,.phone-queue,.browse-layout > .categories,.browse-layout > section,.live-layout > .categories,.live-preview';
-const surface = () => document.querySelector('dialog[open],.tv-fullscreen') ?? document;
-const focusables = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>(selector)].filter(element =>
+const scrollable = 'main,.rail,.sidebar nav,.channel-list,.phone-queue,.browse-layout > .categories,.browse-layout > section,.live-layout > .categories,.live-preview,.catch-channels,.guide,.settings-nav,.settings-main';
+const surface = () => document.querySelector('dialog[open], .player-overlay, .fixture-fullscreen, .tv-fullscreen') ?? document;
+const controls = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>(selector)].filter(element =>
   element.tabIndex >= 0 && !element.closest('[inert],details:not([open]) > :not(summary)') &&
   element.getClientRects().length && getComputedStyle(element).visibility === 'visible');
 const identity = (element: HTMLElement) =>
@@ -18,41 +16,77 @@ const identity = (element: HTMLElement) =>
 
 function focus(element: HTMLElement, behavior: ScrollBehavior = 'instant') {
   element.focus({ preventScroll: true });
-  if (isTv) element.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior });
-  else element.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  element.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior });
 }
 
-function moveBetweenHomeShelves(active: HTMLElement, shelf: Element, direction: number, candidates: HTMLElement[]) {
-  const shelves = [...(shelf.parentElement?.querySelectorAll(':scope > .shelf') ?? [])];
-  const origin = active.getBoundingClientRect();
-  const center = origin.left + origin.width / 2;
-  for (let index = shelves.indexOf(shelf) + direction; index >= 0 && index < shelves.length; index += direction) {
-    const rail = shelves[index].querySelector('.rail');
-    if (!rail) continue;
-    const viewport = rail.getBoundingClientRect();
-    let nearest: HTMLElement | undefined;
-    let distance = Infinity;
-    for (const candidate of candidates) {
-      if (!rail.contains(candidate)) continue;
-      const rect = candidate.getBoundingClientRect();
-      // Avoid jumping to off-screen cards in horizontally scrolled shelves.
-      if (rect.right <= viewport.left || rect.left >= viewport.right) continue;
-      const delta = Math.abs(rect.left + rect.width / 2 - center);
-      if (delta < distance) {
-        nearest = candidate;
-        distance = delta;
-      }
-    }
-    if (nearest) {
-      focus(nearest);
-      return;
+let directionalSelection = false;
+let directionalOrigin: ReturnType<typeof captureFocus> | undefined;
+export const isDirectionalSelection = () => directionalSelection;
+export const selectionOrigin = () => directionalOrigin;
+export const browseSelectionDelay = 200;
+export const browseNowEvent = 'media-hub-browse-now';
+
+export function deferBrowseRead(run: () => void, delay: number) {
+  if (!delay) { run(); return () => {}; }
+  let timer: number | undefined;
+  const cancel = () => { window.clearTimeout(timer); window.removeEventListener(browseNowEvent, start); };
+  const start = () => { cancel(); run(); };
+  timer = window.setTimeout(start, delay);
+  window.addEventListener(browseNowEvent, start);
+  return cancel;
+}
+
+function focusForDirection(element: HTMLElement, behavior: ScrollBehavior = 'instant') {
+  directionalOrigin = element.matches('.sidebar nav a') ? captureFocus() : undefined;
+  directionalSelection = true;
+  try {
+    focus(element, behavior);
+    if (document.activeElement === element && element.dataset.navigation === 'select-on-focus' &&
+        !element.matches('[aria-pressed="true"], [aria-current="page"], :disabled, [aria-disabled="true"]')) element.click();
+  } finally { directionalSelection = false; directionalOrigin = undefined; }
+}
+
+function directionalTarget(active: HTMLElement, candidates: HTMLElement[], [dx, dy]: number[], sameRow = false) {
+  const source = active.getBoundingClientRect();
+  const x = source.x + source.width / 2;
+  const y = source.y + source.height / 2;
+  let best: HTMLElement | undefined;
+  let bestScore = Infinity;
+  for (const candidate of candidates) {
+    if (candidate === active) continue;
+    const target = candidate.getBoundingClientRect();
+    if (sameRow && (target.bottom <= source.top || target.top >= source.bottom)) continue;
+    const tx = target.x + target.width / 2 - x;
+    const ty = target.y + target.height / 2 - y;
+    const ahead = tx * dx + ty * dy;
+    if (ahead <= 4) continue;
+    const cross = Math.abs(tx * dy + ty * dx);
+    const gap = dx
+      ? Math.max(0, target.top - source.bottom, source.top - target.bottom)
+      : Math.max(0, target.left - source.right, source.left - target.right);
+    const score = ahead + cross * .65 + gap * 2.5;
+    if (score < bestScore) {
+      best = candidate;
+      bestScore = score;
     }
   }
+  return best;
 }
 
 export function useDirectionalFocus() {
   useEffect(() => {
+    const toolbarOrigins = new WeakMap<Element, HTMLElement>();
+    const paneOrigins = new WeakMap<Element, HTMLElement>();
+    const playbackOrigins = new WeakMap<Element, HTMLElement>();
+    let paneObserver: MutationObserver | undefined;
+    let paneTimer: number | undefined;
+    function cancelPaneEntry() {
+      paneObserver?.disconnect(); paneObserver = undefined;
+      window.clearTimeout(paneTimer);
+    }
+
     function navigate(event: KeyboardEvent) {
+      cancelPaneEntry();
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.repeat && event.key === 'Enter') { event.preventDefault(); return; }
       const active = document.activeElement;
@@ -68,26 +102,303 @@ export function useDirectionalFocus() {
         showTvKeyboard();
         return;
       }
-      const axis = directions[event.key];
-      if (!axis) return;
-      if (active instanceof HTMLInputElement && axis[0]) {
+
+      const axis = axes[event.key];
+      const dialog = document.querySelector('dialog[open], .fixture-fullscreen');
+      if (!(active instanceof HTMLElement)) {
+        if (!axis) return;
+        const candidates = controls(surface());
+        if (candidates[0]) focusForDirection(candidates[0]);
+        event.preventDefault();
+        return;
+      }
+      if (active instanceof HTMLInputElement && axis?.[0]) {
         if (active.type === 'range') return;
         if (textInput && active.value && (active.selectionStart === null ||
             active.selectionStart !== active.selectionEnd ||
             (axis[0] < 0 ? active.selectionStart > 0 : active.selectionStart < active.value.length))) return;
       }
-      if ((!isTv && active instanceof HTMLSelectElement) || active instanceof HTMLTextAreaElement) return;
-      const candidates = focusables(surface());
-      if (!(active instanceof HTMLElement) || !candidates.includes(active)) {
-        if (candidates[0]) focus(candidates[0]);
+      if (active instanceof HTMLTextAreaElement) return;
+
+      const overlay = active.closest<HTMLElement>('.player-overlay');
+      if (axis && overlay) {
+        const [horizontal, vertical] = axis;
+        const bar = active.closest('.overlay-header, .playback-controls, .player-options, .tv-player-options');
+        if (horizontal) {
+          if (active instanceof HTMLSelectElement && !bar?.matches('.player-options, .tv-player-options')) return;
+          if (bar) {
+            const items = controls(bar);
+            event.preventDefault();
+            items[items.indexOf(active) + horizontal]?.focus();
+            return;
+          }
+        }
+        if (vertical) {
+          if (active instanceof HTMLSelectElement) return;
+          const tiers = [
+            controls(overlay.querySelector('.overlay-header') ?? overlay).filter(item => item.closest('.overlay-header')),
+            controls(overlay).filter(item => item.matches('.seek')),
+            controls(overlay).filter(item => item.closest('.player-options, .tv-player-options')),
+            controls(overlay).filter(item => item.closest('.playback-controls')),
+          ].filter(tier => tier.length > 0);
+          const currentTier = tiers.findIndex(tier => tier.includes(active));
+          if (currentTier >= 0) {
+            const nextTier = tiers[currentTier + vertical];
+            event.preventDefault();
+            if (active.closest('.playback-controls') && vertical < 0) playbackOrigins.set(overlay, active);
+            if (nextTier) {
+              const remembered = nextTier[0]?.closest('.playback-controls') ? playbackOrigins.get(overlay) : undefined;
+              (remembered && nextTier.includes(remembered) ? remembered : nextTier[0])?.focus();
+            }
+            return;
+          }
+        }
+      }
+
+      if (!dialog && !overlay) {
+        const main = document.querySelector('main');
+        const home = main?.querySelector('.home');
+        const pane = active.closest<HTMLElement>('[data-browse-pane]');
+        const toolbar = active.closest('[data-browse-toolbar]');
+        const top = main?.querySelector('[data-browse-toolbar]');
+        const sidebar = document.querySelector('.sidebar nav');
+        const sidebarEntry = sidebar?.querySelector<HTMLElement>('[aria-current="page"]');
+        const category = main?.querySelector('[data-browse-pane="categories"], [data-browse-pane="subscriptions"]');
+        const result = main?.querySelector('[data-browse-pane="channels"], [data-browse-pane="results"], [data-browse-pane="library"]');
+        const libraryTabs = main?.querySelector('.library-tabs[data-browse-toolbar]');
+        const preview = main?.querySelector('[data-browse-pane="preview"]');
+
+        function move(target?: HTMLElement | null) {
+          event.preventDefault();
+          if (!target) return;
+          (axis ? focusForDirection : focus)(target, event.repeat ? 'instant' : isTv ? 'smooth' : 'instant');
+        }
+
+        function enterPane(destination?: Element | null) {
+          if (!destination) return move();
+          const items = controls(destination).filter(item => !item.closest('[data-browse-toolbar]') && !item.hasAttribute('data-list-config'));
+          const selected = items.find(item => item.matches('[data-navigation="select-on-focus"][aria-pressed="true"], .channel-row.selected > button, .selected > .row > .row-main, .program.selected, .subscription-row.is-current > button:first-child'));
+          paneOrigins.set(destination, active as HTMLElement);
+          const libraryControls = destination === result && libraryTabs ? controls(libraryTabs) : [];
+          const target = selected ?? items[0] ?? libraryControls.find(item => item.getAttribute('aria-pressed') === 'true') ?? libraryControls[0];
+          if (target) return move(target);
+          move();
+          if (!destination.querySelector('[role="status"]')) return;
+          paneObserver = new MutationObserver(() => {
+            if (document.activeElement !== active || !destination.isConnected) { cancelPaneEntry(); return; }
+            const first = controls(destination).find(item => !item.closest('[data-browse-toolbar]') && !item.hasAttribute('data-list-config'));
+            if (first) { cancelPaneEntry(); focusForDirection(first); }
+          });
+          paneObserver.observe(destination, { childList: true, subtree: true });
+          paneTimer = window.setTimeout(cancelPaneEntry, 5000);
+          window.dispatchEvent(new Event(browseNowEvent));
+        }
+
+        function enterToolbar(destination = top) {
+          if (!destination) return move();
+          const items = controls(destination);
+          toolbarOrigins.set(destination, active as HTMLElement);
+          const target = destination.matches('.dates, .library-tabs')
+            ? items.find(item => item.getAttribute('aria-pressed') === 'true') ?? items[0]
+            : destination.matches('.heading')
+              ? active?.closest('.guide') ? items[items.length - 1] : items[0]
+              : items[0];
+          move(target);
+        }
+
+        if (axis && category?.matches('.catch-channels') && result?.matches('.guide')) {
+          const [horizontal, vertical] = axis;
+          const dates = result.querySelector('.dates');
+          const selectedChannel = category.querySelector<HTMLElement>('.selected .row-main')
+            ?? category.querySelector<HTMLElement>('.row-main');
+          const firstRecordingControl = result.querySelector<HTMLElement>('.program, [role="alert"] button');
+
+          if (toolbar && toolbar === top) {
+            const origin = toolbarOrigins.get(toolbar);
+            return move(vertical > 0 ? (origin?.isConnected ? origin : selectedChannel) : undefined);
+          }
+          if (category.contains(active) && horizontal > 0) {
+            if (firstRecordingControl) return enterPane(result);
+            paneOrigins.set(result, active);
+            return enterToolbar(dates);
+          }
+          if (dates && toolbar === dates && vertical > 0) {
+            const origin = toolbarOrigins.get(dates);
+            if (firstRecordingControl) return move(origin && result.contains(origin) ? origin : firstRecordingControl);
+            const channelOrigin = paneOrigins.get(result);
+            return move(channelOrigin?.isConnected ? channelOrigin : selectedChannel);
+          }
+          if (result.contains(active) && !toolbar) {
+            const row = active.closest('.catchup-program');
+            if (vertical < 0 && !row?.previousElementSibling?.matches('.catchup-program')) return enterToolbar(dates);
+            if (horizontal < 0) {
+              const origin = paneOrigins.get(result);
+              return move(origin?.isConnected ? origin : selectedChannel);
+            }
+            if (horizontal > 0) return move(row ? directionalTarget(active, controls(row), axis, true) : undefined);
+          }
+        }
+
+        if (toolbar) {
+          const items = controls(toolbar);
+          const index = items.indexOf(active);
+          if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+            return move(items[index + (event.key === 'ArrowLeft' ? -1 : 1)]);
+          }
+          if (event.key === 'ArrowUp') return toolbar === top ? move() : enterToolbar();
+          if (event.key === 'ArrowDown' || event.key === 'Escape' || event.key === 'BrowserBack') {
+            const origin = toolbarOrigins.get(toolbar);
+            const content = toolbar.getAttribute('data-browse-toolbar') === 'results'
+              ? result : toolbar.closest('[data-browse-pane]') ?? category ?? result ?? main;
+            const fallback = content && controls(content).find(item => !item.closest('[data-browse-toolbar]') && !item.hasAttribute('data-list-config'));
+            const resultsFallback = toolbar !== libraryTabs && libraryTabs
+              ? controls(libraryTabs).find(item => item.getAttribute('aria-pressed') === 'true') : undefined;
+            return move(origin?.isConnected && origin.getClientRects().length ? origin : resultsFallback ?? fallback ?? sidebarEntry);
+          }
+        }
+
+        const profileTrigger = document.querySelector<HTMLElement>('.profile-control > button');
+        if (axis && active === profileTrigger) {
+          if (event.key === 'ArrowDown' && sidebar) return move(controls(sidebar)[0]);
+          return move();
+        }
+
+        if (axis && sidebar?.contains(active)) {
+          if (event.key === 'ArrowRight') {
+            if (home) {
+              const firstCard = [...home.querySelectorAll('.rail')].flatMap(rail => controls(rail))[0];
+              return move(firstCard);
+            }
+            const selectedSeason = main?.querySelector<HTMLElement>('.season-list [aria-pressed="true"]');
+            if (selectedSeason) return move(selectedSeason);
+            const moviePlay = main?.querySelector<HTMLElement>('.detail-hero.movie-hero .actions button:not(:disabled)');
+            if (moviePlay) return move(moviePlay);
+            if (category || result) return enterPane(category ?? result);
+            const mainControls = main ? controls(main) : [];
+            const activeTab = mainControls.find(item => item.matches('.settings-nav [aria-pressed="true"], .tabs [aria-pressed="true"]'));
+            return move(activeTab ?? mainControls[0]);
+          }
+          if (event.key === 'ArrowLeft') return move();
+          const items = controls(sidebar);
+          const index = items.indexOf(active);
+          if (index === 0 && axis[1] < 0) return move(profileTrigger);
+          return move(items[index + axis[1]]);
+        }
+
+        if (axis && home) {
+          const rail = active.closest('.rail');
+          const shelf = active.closest('.home > .shelf');
+          if (rail && shelf) {
+            const [horizontal, vertical] = axis;
+            if (horizontal) {
+              const row = controls(rail);
+              const index = row.indexOf(active);
+              if (index === 0 && horizontal < 0) return move(sidebarEntry);
+              return move(row[index + horizontal]);
+            }
+            const shelves = [...home.querySelectorAll(':scope > .shelf')];
+            const origin = active.getBoundingClientRect();
+            const center = origin.left + origin.width / 2;
+            event.preventDefault();
+            for (let index = shelves.indexOf(shelf) + vertical; index >= 0 && index < shelves.length; index += vertical) {
+              const targetRail = shelves[index].querySelector('.rail');
+              if (!targetRail) continue;
+              const items = controls(targetRail);
+              if (!items.length) continue;
+              const viewport = targetRail.getBoundingClientRect();
+              let nearest: HTMLElement | undefined;
+              let distance = Infinity;
+              for (const candidate of items) {
+                const rect = candidate.getBoundingClientRect();
+                if (rect.right <= viewport.left || rect.left >= viewport.right) continue;
+                const delta = Math.abs(rect.left + rect.width / 2 - center);
+                if (delta < distance) {
+                  nearest = candidate;
+                  distance = delta;
+                }
+              }
+              const chosen = nearest ?? items[0];
+              focus(chosen);
+              return;
+            }
+            return;
+          }
+        }
+
+        if (axis && pane && !main?.querySelector('.fixture-fullscreen')) {
+          const kind = pane.dataset.browsePane;
+          const items = controls(pane).filter(item => !item.closest('[data-browse-toolbar]'));
+          const [horizontal, vertical] = axis;
+          if (kind === 'library') {
+            const row = active.closest('.row');
+            const rowControl = row?.querySelector<HTMLElement>('.row-main') ?? active;
+            if (horizontal) {
+              if (row && (horizontal > 0 || active !== rowControl)) {
+                const rowItems = controls(row);
+                return move(rowItems[rowItems.indexOf(active) + horizontal]);
+              }
+              return move(sidebarEntry);
+            }
+            const rows = items.filter(item => item.matches('.row-main') || !item.closest('.row'));
+            const index = rows.indexOf(rowControl);
+            if (index === 0 && vertical < 0) {
+              if (libraryTabs) {
+                toolbarOrigins.set(libraryTabs, rowControl);
+                const tabs = controls(libraryTabs);
+                return move(tabs.find(item => item.getAttribute('aria-pressed') === 'true') ?? tabs[0]);
+              }
+              return enterToolbar();
+            }
+            return move(rows[index + vertical]);
+          }
+          if (kind === 'categories' || kind === 'subscriptions' || kind === 'channels') {
+            if (horizontal) {
+              if (active.hasAttribute('data-list-config')) return move();
+              if (kind === 'channels') {
+                if (horizontal > 0) return enterPane(preview);
+                const origin = paneOrigins.get(pane);
+                if (origin && category?.contains(origin)) return move(origin);
+                return enterPane(category);
+              }
+              return horizontal < 0 ? move(sidebarEntry) : enterPane(result);
+            }
+            const index = items.indexOf(active);
+            if (index === 0 && vertical < 0) return kind === 'subscriptions' ? move() : enterToolbar();
+            return move(items[index + vertical]);
+          }
+
+          const next = directionalTarget(active, items, axis, !!horizontal);
+          if (next) return move(next);
+          if (horizontal < 0) {
+            const parent = kind === 'preview' ? result : category;
+            const origin = paneOrigins.get(pane);
+            if (origin && parent?.contains(origin)) return move(origin);
+            return enterPane(parent);
+          }
+          if (vertical < 0) return enterToolbar(pane.querySelector('[data-browse-toolbar]') ?? top);
+          return move();
+        }
+      }
+
+      if (!axis) return;
+      if (!isTv && active instanceof HTMLSelectElement) return;
+      const candidates = controls(surface());
+      if (!candidates.includes(active)) {
+        if (candidates[0]) focusForDirection(candidates[0]);
         event.preventDefault();
         return;
       }
+
       const [dx, dy] = axis;
-      // Settings is a two-pane view. Do not require vertical overlap with the
-      // selected tab: the panel's first control may sit much higher or lower.
       const settingsNav = active.closest('.settings-nav');
       const settingsMain = active.closest('.settings-main');
+      if (dy && settingsNav) {
+        const tabs = controls(settingsNav);
+        const next = tabs[tabs.indexOf(active) + dy];
+        if (next) focusForDirection(next);
+        event.preventDefault();
+        return;
+      }
       if (dx > 0 && settingsNav) {
         const first = candidates.find(element => element.closest('.settings-main'));
         if (first) focus(first);
@@ -103,25 +414,14 @@ export function useDirectionalFocus() {
           return;
         }
       }
-      // A newly opened profile menu starts at the active profile. Keep vertical
-      // traversal inside it instead of jumping back into the underlying shell.
-      const profileMenu = active.closest('.profile-popover');
-      if (profileMenu && dy) {
-        const items = candidates.filter(element => profileMenu.contains(element));
-        const next = items[items.indexOf(active) + dy];
-        if (next) focus(next);
-        event.preventDefault();
-        return;
-      }
-      // The close button is usually at the far right of a dialog; geometry
-      // alone can skip its body and jump directly to the footer.
-      const dialog = active.closest('dialog[open]');
-      if (dialog && dy) {
-        const controls = candidates.filter(element => dialog.contains(element));
-        const close = controls.find(element => element.closest('header'));
-        const body = controls.find(element => !element.closest('header,footer'));
+
+      const openDialog = active.closest('dialog[open]');
+      if (openDialog && dy) {
+        const dialogControls = candidates.filter(element => openDialog.contains(element));
+        const close = dialogControls.find(element => element.closest('header'));
+        const body = dialogControls.find(element => !element.closest('header,footer'));
         if (dy > 0 && active === close) {
-          const next = body ?? controls.find(element => element.closest('footer'));
+          const next = body ?? dialogControls.find(element => element.closest('footer'));
           if (next) focus(next);
           event.preventDefault();
           return;
@@ -132,99 +432,103 @@ export function useDirectionalFocus() {
           return;
         }
       }
-      // Details actions can wrap at TV widths. Traverse their declared order
-      // horizontally so added actions stay reachable without jumping to seasons.
+
       const detailActions = active.closest('.detail-hero .actions');
+      const movieDetails = document.querySelector('.detail-hero.movie-hero');
       if (dx && detailActions) {
         const actions = candidates.filter(element => detailActions.contains(element));
-        const next = actions[actions.indexOf(active) + dx];
+        const index = actions.indexOf(active);
+        const next = movieDetails && dx < 0 && index === 0
+          ? document.querySelector<HTMLElement>('.sidebar nav [aria-current="page"]')
+          : actions[index + dx];
         if (next) focus(next);
         event.preventDefault();
         return;
       }
-      const seasonList = active.closest('.season-list');
+
       const episodeLayout = active.closest('.episode-layout');
-      if (dx > 0 && seasonList && episodeLayout) {
-        const first = candidates.find(element => episodeLayout.contains(element) && element.matches('.episode-list .row-main'));
-        if (first) focus(first);
+      const seasonList = active.closest('.season-list');
+      const episodeList = active.closest('.episode-list');
+      const episodeRow = active.closest('.episode-list :is(.row, .episode)');
+      const activeSidebarEntry = document.querySelector<HTMLElement>('.sidebar nav [aria-current="page"]');
+      const season = episodeLayout && candidates.find(element => episodeLayout.contains(element) && element.matches('.season-list [aria-pressed="true"]'));
+      const firstEpisode = episodeLayout && candidates.find(element => episodeLayout.contains(element) && element.matches('.episode-list :is(.row-main, .episode > button:first-child)'));
+      const showMore = candidates.find(element => element.matches('.detail-hero .synopsis-toggle'));
+      const detailsToolbar = active.closest('.detail-hero .actions');
+      const actionBar = document.querySelector('.detail-hero .actions');
+      const detailActionButtons = actionBar ? candidates.filter(element => actionBar.contains(element)) : [];
+      const showEpisodeLayout = document.querySelector('.episode-layout');
+      const backToShows = candidates.find(element => element.matches('.heading.with-back .icon-button'));
+      if ((showEpisodeLayout || movieDetails) && active === backToShows && dy > 0) {
+        if (detailActionButtons[0]) focus(detailActionButtons[0]);
         event.preventDefault();
         return;
       }
-      const episodeRow = active.closest('.episode-list .row');
+      if (movieDetails && active === backToShows && dx < 0) {
+        event.preventDefault();
+        return;
+      }
+      if (episodeLayout && dy < 0 && seasonList) {
+        const seasons = controls(seasonList).filter(element => element.dataset.navigation === 'select-on-focus');
+        const previous = seasons[seasons.indexOf(active) - 1];
+        if (previous) { focusForDirection(previous); event.preventDefault(); return; }
+        const refresh = candidates.find(element => element.matches('.season-list header .icon-button'));
+        const target = active === refresh ? showMore ?? detailActionButtons[0] ?? backToShows : refresh ?? showMore ?? detailActionButtons[0] ?? backToShows;
+        if (target) focus(target);
+        event.preventDefault();
+        return;
+      }
+      if (episodeLayout && dy < 0 && episodeList) {
+        if (episodeRow?.previousElementSibling?.matches('.row, .episode')) {
+          const previous = controls(episodeRow.previousElementSibling);
+          const index = controls(episodeRow).indexOf(active);
+          const target = previous[Math.min(Math.max(index, 0), previous.length - 1)];
+          if (target) { focus(target); event.preventDefault(); return; }
+        }
+        const target = showMore ?? detailActionButtons[0] ?? backToShows;
+        if (target) focus(target);
+        event.preventDefault();
+        return;
+      }
+      if (showMore && active === showMore && dy < 0) {
+        const target = detailActionButtons[0] ?? backToShows;
+        if (target) focus(target);
+        event.preventDefault();
+        return;
+      }
+      if (detailsToolbar && dy < 0) {
+        if (backToShows) focus(backToShows);
+        event.preventDefault();
+        return;
+      }
+      if (dx && seasonList) {
+        const target = dx < 0 ? activeSidebarEntry : firstEpisode;
+        if (target) focus(target);
+        event.preventDefault();
+        return;
+      }
+      if (episodeLayout && dx && episodeList && !episodeRow) {
+        const target = dx < 0 ? season : firstEpisode;
+        if (target) focus(target);
+        event.preventDefault();
+        return;
+      }
       if (dx && episodeRow && episodeLayout) {
         const rowControls = candidates.filter(element => episodeRow.contains(element));
         const next = rowControls[rowControls.indexOf(active) + dx];
         if (next) focus(next);
-        else if (dx < 0) {
-          const season = candidates.find(element => episodeLayout.contains(element) && element.matches('.season-list [aria-pressed="true"]'));
-          if (season) focus(season);
-        }
+        else if (dx < 0 && season) focus(season);
         event.preventDefault();
         return;
       }
-      const homeShelf = isTv ? active.closest('.home > .shelf') : null;
-      if (homeShelf && dy) {
-        event.preventDefault();
-        moveBetweenHomeShelves(active, homeShelf, dy, candidates);
-        return;
-      }
-      const rail = isTv && dx ? active.closest('.rail') : null;
-      if (rail) {
-        const siblings = candidates.filter(candidate => rail.contains(candidate));
-        const adjacent = siblings[siblings.indexOf(active) + dx];
-        if (adjacent) {
-          focus(adjacent, event.repeat ? 'instant' : 'smooth');
-          event.preventDefault();
-          return;
-        }
-        if (dx > 0) { event.preventDefault(); return; }
-        const homeLink = homeShelf && candidates.find(candidate => candidate.matches('nav [aria-current="page"]'));
-        if (homeLink) {
-          event.preventDefault();
-          focus(homeLink);
-          return;
-        }
-      }
-      const source = active.getBoundingClientRect();
-      const currentZone = active.closest(zone);
-      const sourceControls = active.closest(topControls);
-      let winner: HTMLElement | undefined;
-      let score = Infinity;
-      for (const candidate of candidates) {
-        if (candidate === active) continue;
-        if (dx && !!candidate.closest(topControls) !== !!sourceControls) continue;
-        const targetZone = candidate.closest(zone);
-        const target = candidate.getBoundingClientRect();
-        // Move along a row. Between content columns, allow the closest row
-        // even when one list (e.g. seasons) is shorter than its neighbor.
-        if (dx && (target.bottom <= source.top || target.top >= source.bottom) &&
-            targetZone === currentZone) continue;
-        const tx = target.x + target.width / 2 - source.x - source.width / 2;
-        const ty = target.y + target.height / 2 - source.y - source.height / 2;
-        const ahead = tx * dx + ty * dy;
-        if (ahead <= 4) continue;
-        const cross = Math.abs(tx * dy + ty * dx);
-        const gap = dx
-          ? Math.max(0, target.top - source.bottom, source.top - target.bottom)
-          : Math.max(0, target.left - source.right, source.left - target.right);
-        if (isTv && targetZone !== currentZone) {
-          // Only enter the visible portion of a neighboring horizontal shelf.
-          const rail = candidate.closest('.rail');
-          const railRect = rail?.getBoundingClientRect();
-          if (railRect && (target.left >= railRect.right || target.right <= railRect.left)) continue;
-          if (dx && currentZone?.classList.contains('rail') && targetZone?.classList.contains('rail')) continue;
-        }
-        const candidateScore = ahead + cross * .65 + gap * 2.5;
-        if (candidateScore < score) {
-          score = candidateScore;
-          winner = candidate;
-        }
-      }
-      if (winner) focus(winner, event.repeat ? 'instant' : 'smooth');
-      if (winner || dx || isTv) event.preventDefault();
+
+      const best = directionalTarget(active, candidates, axis);
+      if (best) focusForDirection(best, event.repeat ? 'instant' : isTv ? 'smooth' : 'instant');
+      if (best || dx || isTv) event.preventDefault();
     }
     window.addEventListener('keydown', navigate);
-    return () => window.removeEventListener('keydown', navigate);
+    window.addEventListener('pointerdown', cancelPaneEntry);
+    return () => { cancelPaneEntry(); window.removeEventListener('keydown', navigate); window.removeEventListener('pointerdown', cancelPaneEntry); };
   }, []);
 }
 
@@ -234,19 +538,19 @@ export function usePlaybackFocus() {
     if (!isTv || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
     const { currentTarget: player, key, target } = event;
     const seek = player.querySelector<HTMLInputElement>('.seek:not(:disabled)');
-    const controls = [...player.querySelectorAll<HTMLButtonElement>('.playback-controls > button:not(:disabled)')];
-    const index = controls.findIndex(button => button === target);
+    const playbackButtons = [...player.querySelectorAll<HTMLButtonElement>('.playback-controls > button:not(:disabled)')];
+    const index = playbackButtons.findIndex(button => button === target);
     if (index >= 0 && (key === 'ArrowLeft' || key === 'ArrowRight')) {
       event.preventDefault();
-      controls[index + (key === 'ArrowLeft' ? -1 : 1)]?.focus();
+      playbackButtons[index + (key === 'ArrowLeft' ? -1 : 1)]?.focus();
     } else if (index >= 0 && key === 'ArrowUp' && seek) {
       event.preventDefault();
-      lastControl.current = controls[index];
+      lastControl.current = playbackButtons[index];
       seek.focus();
-    } else if (seek && target === seek && key === 'ArrowDown' && controls.length) {
+    } else if (seek && target === seek && key === 'ArrowDown' && playbackButtons.length) {
       event.preventDefault();
       const previous = lastControl.current;
-      (previous && controls.includes(previous) ? previous : controls[0]).focus();
+      (previous && playbackButtons.includes(previous) ? previous : playbackButtons[0]).focus();
     }
   };
 }
@@ -259,7 +563,7 @@ interface FocusSnapshot {
 }
 
 export function captureFocus(): FocusSnapshot {
-  const candidates = focusables(document);
+  const candidates = controls(document);
   const element = document.activeElement;
   const index = element instanceof HTMLElement ? candidates.indexOf(element) : -1;
   return {
@@ -271,7 +575,7 @@ export function captureFocus(): FocusSnapshot {
 }
 
 export function restoreFocus(snapshot?: FocusSnapshot) {
-  const candidates = focusables(document);
+  const candidates = controls(document);
   const exact = snapshot?.id ? candidates.find(element => identity(element) === snapshot.id &&
       element.closest('[aria-label]:not(button):not(input)')?.getAttribute('aria-label') === snapshot.zone) : undefined;
   const target = exact ?? (snapshot?.id ? candidates.at(snapshot.index) : undefined);
@@ -288,8 +592,8 @@ export function restoreFocus(snapshot?: FocusSnapshot) {
 export function focusSection() {
   const main = document.querySelector('main');
   if (!main) return;
-  const candidates = focusables(main);
-  const first = candidates.find(element => element.matches('.card-link, .row-main, .categories .selected'))
+  const candidates = controls(main);
+  const first = candidates.find(element => element.matches('.card-link, .row-main, .categories .selected, .channel-row.selected > button'))
     ?? candidates[0];
   if (first) focus(first);
 }
@@ -321,7 +625,7 @@ export function useBackLayer(active: boolean, dismiss: () => void) {
       event.preventDefault();
       callback.current();
     };
-    window.addEventListener('stalker-dismiss', close);
-    return () => window.removeEventListener('stalker-dismiss', close);
+    window.addEventListener('media-hub-dismiss', close);
+    return () => window.removeEventListener('media-hub-dismiss', close);
   }, [active]);
 }

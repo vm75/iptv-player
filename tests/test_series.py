@@ -12,13 +12,13 @@ from unittest.mock import Mock, patch
 import requests
 from textual.widgets import Button
 
-from stalker_tui.app import StalkerApp
-from stalker_tui.download_manager import episode_download_job
-from stalker_tui.lib.stalker import StalkerPortalError
-from stalker_tui.lib.stbemu import StbEmuMag520Portal
-from stalker_tui.screens.browser_screen import BrowserScreen
-from stalker_tui.screens.detail_screen import DetailScreen
-from stalker_tui.screens.series_screen import SeriesEntry, SeriesScreen
+from media_hub_tui.app import StalkerApp
+from media_hub_tui.download_manager import episode_download_job
+from media_hub_tui.lib.stalker import StalkerPortalError
+from media_hub_tui.lib.stbemu import StbEmuMag520Portal
+from media_hub_tui.screens.browser_screen import BrowserScreen
+from media_hub_tui.screens.detail_screen import DetailScreen
+from media_hub_tui.screens.series_screen import SeriesEntry, SeriesScreen
 
 
 SERIES = {"id": "101", "name": "Example Show", "is_series": "1", "item_type": "series"}
@@ -121,8 +121,8 @@ class SeriesQueueTests(TestCase):
             return PopenFixture(process)
 
         portal.resolve_episode.side_effect = resolve
-        with TemporaryDirectory() as tmp, patch("stalker_tui.download_manager.Path.cwd", return_value=Path(tmp)), patch(
-            "stalker_tui.download_manager.subprocess.Popen", side_effect=run,
+        with TemporaryDirectory() as tmp, patch("media_hub_tui.download_manager.Path.cwd", return_value=Path(tmp)), patch(
+            "media_hub_tui.download_manager.subprocess.Popen", side_effect=run,
         ) as popen:
             app = StalkerApp()
             app.post_message = Mock(side_effect=lambda _: done.set() if app.downloads and app.downloads[-1].status == "done" else None)

@@ -37,7 +37,7 @@ const liveRows = [
   ['sky', 'Sky Sports Main Event HD', 'sky', 'sky sports', 'Sports'],
   ['cinema', 'Sky Cinema HD', 'sky', 'Sky Cinema', 'Movies'],
   ['discovery', 'Discovery HD', 'D', 'Discovery', 'Documentary'],
-  ['natgeo', 'National Geographic HD', '▯', 'Nat Geo', 'Documentary'],
+  ['natgeo', 'National Geographic HD', '', 'Nat Geo', 'Documentary'],
   ['euro', 'Eurosport HD', 'E', 'Eurosport', 'Sports'],
   ['cnn', 'CNN HD', 'CNN', 'CNN', 'News'],
   ['espn', 'ESPN HD', 'E', 'ESPN', 'Sports'],

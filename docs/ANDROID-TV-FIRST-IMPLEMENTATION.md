@@ -1,6 +1,6 @@
 # Android TV and browser implementation plan
 
-**Status:** A0 through A4 and A5.1 are accepted. A5.2 is next. See [roadmap](ROADMAP.md), [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md), [A3](A3-VERIFICATION.md), [A4](A4-VERIFICATION.md) and [known issues](KNOWN-ISSUES.md).
+**Status:** A0 through A4, A5.1, A5.2, and A5.3 are accepted. A5.4 is next. See [roadmap](ROADMAP.md), [A0/A1](A0-A1-VERIFICATION.md), [A2](A2-VERIFICATION.md), [A3](A3-VERIFICATION.md), [A4](A4-VERIFICATION.md) and [known issues](KNOWN-ISSUES.md).
 
 **Scope:** Rust server, one shared production React UI, Android TV and browser clients. Browser is the desktop client. A desktop wrapper may be considered as the final implementation step only if playback investigation demonstrates an unresolved browser limitation; it must reuse the same UI. Native desktop and Slint development are retired.
 
@@ -65,16 +65,16 @@ Deploy one server initially, on a Linux host or other supported host with access
 
 ```text
 crates/
-  iptv-providers/      # existing provider protocol implementation
-  iptv-library/        # existing SQLite/storage
-  iptv-core/           # existing domain and application use cases
-  iptv-server/         # NEW: composition root, HTTP/WS, config
+  media-hub-providers/      # existing provider protocol implementation
+  media-hub-library/        # existing SQLite/storage
+  media-hub-core/           # existing domain and application use cases
+  media-hub-server/         # NEW: composition root, HTTP/WS, config
 apps/
   web-ui/              # NEW: production React UI, derived from mockup
   android-tv/          # NEW: Kotlin host and Media3 integration
   desktop/             # existing GTK reference, retain
 mockup/                # approved visual/interaction baseline, retain
-src/stalker_tui/       # Python terminal/protocol reference, retain
+src/media_hub_tui/     # Python terminal/protocol reference, retain
 tests/                 # existing Python tests, retain
 docs/                  # architecture, decisions, verification and plan
 ```
@@ -129,7 +129,7 @@ Use opaque IDs, explicit account/profile scope, pagination, consistent timestamp
 
 ## 6. Protocol preservation (release blocker)
 
-Read [PROTOCOL.md](PROTOCOL.md) and [protocol verification](PROTOCOL-VERIFICATION.md) first. Keep src/stalker_tui/lib/stalker.py and stbemu.py as authoritative reference implementations. The existing Rust adapter is not a reason to invent a simplified Stalker variant.
+Read [PROTOCOL.md](PROTOCOL.md) and [protocol verification](PROTOCOL-VERIFICATION.md) first. Keep src/media_hub_tui/lib/stalker.py and stbemu.py as authoritative reference implementations. The existing Rust adapter is not a reason to invent a simplified Stalker variant.
 
 1. Record existing Python and Rust test results and enumerate any known differences.
 2. Preserve the existing Rust provider and build a differential fixture harness: run Python and Rust against identical synthetic portal responses; compare request sequence, methods, paths, ordered query serialization where significant, headers, cookies, body fields, retry and cleanup.

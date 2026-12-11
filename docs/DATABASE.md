@@ -24,9 +24,9 @@ Episode watch keys remain JSON arrays of portal series ID, season ID and episode
 
 ## Implemented schema v5
 
-`transfers` stores the portal account, title, media kind and identity, transfer state, bytes written and an optional error. Episode identities use the same series, season and episode tuple as watch state. A saved episode uses the same profile resume state as a streamed episode. A live recording uses its transfer ID for local playback progress.
+`transfers` stores the portal account, title, media kind and identity, transfer state, bytes written and an optional error. Episode identities use the same series, season and episode tuple as watch state. A saved episode uses the same profile resume state as a streamed episode. Live recordings and catch-up downloads use their transfer IDs for local playback progress. Schema v16 adds catch-up transfer identities (channel ID, archive date and programme ID), a snapshot of the channel title, and the original start time as Unix seconds.
 
-The queue resolves media links when a job starts. SQLite stores no signed transfer URLs or media headers. Temporary files use numeric transfer IDs. Startup reconciles files published before a database commit and requeues interrupted movie and episode downloads. Interrupted live recordings are marked failed.
+The queue resolves media links when a job starts. SQLite stores no signed transfer URLs or media headers. Temporary files use numeric transfer IDs. Startup reconciles files published before a database commit and requeues interrupted movie, episode and catch-up downloads. Interrupted live recordings are marked failed.
 
 ## Implemented schema v6
 
@@ -59,3 +59,7 @@ A nullable `media.updated_at` records the last observed change to a catalog reco
 ## Schema v12 — Live TV channel ordering
 
 Two partial expression indexes on live media support channel-number ascending and descending, with missing or invalid numbers last. The number is read from the cached provider `number` field, never from the opaque media ID. Non-live catalog rows are excluded from these indexes.
+
+## Schema v15 — episode history lookup
+
+`episode_identity_by_watch` indexes existing episode watch IDs by portal account. Recent history, Continue Watching, and Watch Next can resolve episodes from a profile's watch records. The migration preserves stored watch IDs and progress.

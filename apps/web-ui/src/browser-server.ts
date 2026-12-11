@@ -2,7 +2,7 @@ import { ServerApi, type ServerEvent, type Transport } from './server-api';
 import { adultSessionAccess, type SavedGrant, type ServerBridge } from './server-bridge';
 
 type Grant = SavedGrant & { token: string };
-const key = 'stalker-browser-grants';
+const key = 'media-hub-browser-grants';
 
 export class BrowserServer implements ServerBridge {
   readonly platform = 'browser';

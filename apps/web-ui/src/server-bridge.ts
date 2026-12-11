@@ -1,7 +1,7 @@
 import type { Method, ServerEvent, Transport } from './server-api';
 
 type Bridge = { postMessage(message: string): void; onmessage?: (event: MessageEvent<string>) => void };
-declare global { interface Window { stalkerServer?: Bridge } }
+declare global { interface Window { mediaHubServer?: Bridge } }
 export type SavedGrant = { id: string; label: string; url: string; allowHttpMedia?: boolean };
 export interface ServerBridge {
   readonly platform: 'android' | 'browser';
@@ -104,4 +104,4 @@ export class NativeServerBridge implements ServerBridge {
     return () => { this.listeners.delete(listener); };
   }
 }
-export const nativeServer = window.stalkerServer ? new NativeServerBridge(window.stalkerServer) : undefined;
+export const nativeServer = window.mediaHubServer ? new NativeServerBridge(window.mediaHubServer) : undefined;

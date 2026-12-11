@@ -1,6 +1,6 @@
 # Repository guide
 
-This project is a Stalker IPTV client with [Android TV](docs/ANDROID-TV.md) and [browser](docs/A4-VERIFICATION.md) clients. The Rust workspace contains a UI-independent backend and a GTK/GStreamer reference client. The browser is the desktop client; develop common features in the shared React UI for both production clients. A desktop wrapper is conditional on unresolved browser playback compatibility and must reuse the UI. The Python/Textual client remains runnable as a protocol and behavior reference. See the [Android TV-first implementation plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) for current architecture and [roadmap](docs/ROADMAP.md) for sequencing. See [known issues](docs/KNOWN-ISSUES.md).
+Media Hub is a media player with Stalker IPTV support and [Android TV](docs/ANDROID-TV.md) and [browser](docs/A4-VERIFICATION.md) clients. The Rust workspace contains a UI-independent backend and a GTK/GStreamer reference client. The browser is the desktop client; develop common features in the shared React UI for both production clients. A desktop wrapper is conditional on unresolved browser playback compatibility and must reuse the UI. The Python/Textual client remains runnable as a protocol and behavior reference. See the [Android TV-first implementation plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) for current architecture and [roadmap](docs/ROADMAP.md) for sequencing. See [known issues](docs/KNOWN-ISSUES.md).
 
 ## Required engineering principles
 
@@ -12,15 +12,15 @@ This project is a Stalker IPTV client with [Android TV](docs/ANDROID-TV.md) and 
 
 | Path | Responsibility |
 | --- | --- |
-| `crates/iptv-providers/` | Stalker transport and request profiles |
-| `crates/iptv-library/` | SQLite schema, migrations, and library queries |
-| `crates/iptv-core/` | Shared application services and typed commands and events |
-| `crates/iptv-server/` | Standalone Axum/Tokio server (A2 accepted) |
+| `crates/media-hub-providers/` | Stalker transport and request profiles |
+| `crates/media-hub-library/` | SQLite schema, migrations, and library queries |
+| `crates/media-hub-core/` | Shared application services and typed commands and events |
+| `crates/media-hub-server/` | Standalone Axum/Tokio server (A2 accepted) |
 | `apps/web-ui/` | Shared React UI, fixtures and client contracts |
 | `apps/android-tv/` | Kotlin TV host and Media3 playback |
 | `apps/desktop/` | GTK/GStreamer reference only |
 | `mockup/` | Approved interactive UI baseline and Playwright visual and workflow tests |
-| `src/stalker_tui/` and `tests/` | Python/Textual client and its unit tests |
+| `src/media_hub_tui/` and `tests/` | Python/Textual client and its unit tests |
 
 Start with targeted searches and read the docs relevant to the change. Keep protocol and library logic UI-independent. Use the shared core interfaces for frontend behavior and keep GTK and GStreamer in the desktop app. Preserve existing user data across schema migrations. Use fixtures with redacted secrets and identifiers, and use authorized portal accounts for live verification.
 
@@ -30,9 +30,9 @@ Start with targeted searches and read the docs relevant to the change. Keep prot
 
 - Follow the [Android TV guide](docs/ANDROID-TV.md) to build the APK and the [verification record](docs/A0-A1-VERIFICATION.md#re-run-checks) to test the shared UI.
 - See [A2 verification](docs/A2-VERIFICATION.md) for server and differential checks; A2 is accepted for the provisioned MAG520 configuration; see the recorded exceptions.
-- Run Rust backend tests with `cargo test --locked -p iptv-core -p iptv-library -p iptv-providers`.
+- Run Rust backend tests with `cargo test --locked -p media-hub-core -p media-hub-library -p media-hub-providers`.
 - Run `cargo test --locked --workspace` for GTK reference or cross-workspace changes. See the native prerequisites and launch instructions in [Desktop](docs/DESKTOP.md).
-- Run the Python client with `uv run stalker-tui`. With its environment synced, run the unit tests with `uv run --no-sync python -m unittest discover -s tests -q`.
+- Run the Python client with `uv run media-hub-tui`. With its environment synced, run the unit tests with `uv run --no-sync python -m unittest discover -s tests -q`.
 
 Before finishing, run the checks relevant to the change, review the diff for scope and unintended effects, and report any checks you could not complete.
 
