@@ -12,3 +12,5 @@ Media Hub is a media player with Stalker IPTV support, a Rust server and one sha
 See the [requirements](docs/REQUIREMENTS.md), [current architecture](docs/ARCHITECTURE.md), [database](docs/DATABASE.md), [roadmap](docs/ROADMAP.md), and [protocol migration status](docs/PROTOCOL.md).
 
 Build and serve the browser client using the [A4 verification guide](docs/A4-VERIFICATION.md#build-serve-and-test). See the [known issues](docs/KNOWN-ISSUES.md). A desktop wrapper is conditional on unresolved browser playback limitations, not a planned separate interface.
+
+Release versioning, container publishing and signed APK distribution: [release procedure](docs/RELEASE.md).

@@ -4,7 +4,7 @@ These are independent: sideloading a release APK does not require publishing to 
 
 ## 1. Build and sign the APK for sideloading
 
-Install JDK 17, Node 22, FFmpeg, Android SDK platform 36 and build-tools 36.0.0 as in the [Android TV guide](ANDROID-TV.md). Use the existing application ID top.aalay.mediahub. Increment versionCode and update versionName in apps/android-tv/app/build.gradle for subsequent releases.
+Install JDK 17, Node 22, FFmpeg, Android SDK platform 36 and build-tools 36.0.0 as in the [Android TV guide](ANDROID-TV.md). Use the existing application ID top.aalay.mediahub. Use the [shared versioning procedure](RELEASE.md) to update versionName and increment versionCode together.
 
 Create a signing key **once** (skip if you already have the release key):
 
@@ -24,7 +24,7 @@ export MEDIA_HUB_ANDROID_KEY_ALIAS=media-hub
 make apk-release
 ```
 
-The signing tool prompts for passwords (for unattended signing, inject MEDIA_HUB_ANDROID_STORE_PASSWORD and MEDIA_HUB_ANDROID_KEY_PASSWORD through a private secret manager; do not put them in Git or the shared server .env). The target compiles the shared UI and release APK, aligns, signs, verifies the certificate and writes:
+GitHub Actions also builds the signed release APK on version tags and attaches it and its checksum to GitHub Releases. Configure the signing secrets in [release setup](RELEASE.md) before pushing a release tag. The signing tool prompts for passwords (for unattended signing, inject MEDIA_HUB_ANDROID_STORE_PASSWORD and MEDIA_HUB_ANDROID_KEY_PASSWORD through a private secret manager; do not put them in Git or the shared server .env). The target compiles the shared UI and release APK, aligns, signs, verifies the certificate and writes:
 - apps/android-tv/app/build/outputs/apk/release/app-release.apk
 - apps/android-tv/app/build/outputs/apk/release/app-release.apk.sha256
 

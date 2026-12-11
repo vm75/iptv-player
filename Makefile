@@ -12,9 +12,11 @@ run-gtk:
 run-mock:
 	cd mockup && npm run build && npm run dev
 
+MEDIA_HUB_CONFIG ?= $(HOME)/.config/media-hub/server.json
+
 run-server:
 	npm --prefix apps/web-ui run build:browser
-	cargo run --locked -p media-hub-server -- "${MEDIA_HUB_CONFIG:-$HOME/.config/media-hub/server.json}"
+	cargo run --locked -p media-hub-server -- "$(MEDIA_HUB_CONFIG)"
 
 test:
 	cargo test --locked --workspace
