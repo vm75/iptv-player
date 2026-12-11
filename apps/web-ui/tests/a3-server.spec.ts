@@ -1447,6 +1447,7 @@ test('YouTube uses category-style subscriptions and inline channel icons', async
   await expect(page.getByRole('searchbox',{name:'Search videos',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Remove from Watch Next',exact:true})).toHaveCount(0);
   const actions=page.getByRole('group',{name:'Channel actions',exact:true});
+  await expect(actions.locator('svg').first()).toHaveCSS('color', 'rgb(239, 68, 68)');
   const firstVideo=page.locator('.youtube-feed .card-link').first();
   await expect(firstVideo).toBeVisible();
   await channel.focus();
@@ -1855,4 +1856,23 @@ test('live recording uses record and stop glyphs instead of download', async ({ 
   await record.click();
   await expect(page.getByRole('button', { name: 'Stop recording', exact: true }).locator('[data-icon="stop-recording"]')).toBeVisible();
   await expect(page.locator('.download-row')).toContainText('Recording');
+});
+
+test('category keyboard focus stays inside the scrollport', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Live TV', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit categories', exact: true }).click();
+  const checkbox = page.getByRole('dialog', { name: 'Edit categories' }).getByRole('checkbox').first();
+  await page.keyboard.press('Tab');
+  await checkbox.focus();
+  await expect.poll(() => checkbox.evaluate(async (element: Element) => {
+    const row = element.closest('label')!;
+    const list = row.closest('.checkbox-list')!;
+    const style = getComputedStyle(row);
+    const rect = row.getBoundingClientRect(), bounds = list.getBoundingClientRect();
+    return element.matches(':focus-visible') && style.outlineStyle === 'solid' &&
+      parseFloat(style.outlineOffset) <= -parseFloat(style.outlineWidth) &&
+      getComputedStyle(element).outlineStyle === 'none' &&
+      rect.left >= bounds.left && rect.right <= bounds.right;
+  })).toBe(true);
 });

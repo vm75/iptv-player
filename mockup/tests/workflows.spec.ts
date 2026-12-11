@@ -61,7 +61,7 @@ test('browse, hide categories, search, favorite and switch profile', async ({ pa
   await expect(page.getByRole('button', { name: 'Dune: Part Two', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Manage Movies categories' }).click();
   await page.getByRole('checkbox', { name: /Sci-Fi/ }).uncheck();
-  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Dune: Part Two', exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: 'Search' }).click();
   await page.getByRole('searchbox').fill('inception');
@@ -584,6 +584,7 @@ test('YouTube channel icons and Watch Next popup match the shared UI', async ({ 
   const subscription = page.locator('.subscriptions button').filter({ hasText: 'Veritasium' });
   const video = page.locator('.youtube-feed .card-link').first();
   const actions = page.getByRole('group', { name: 'Channel actions' });
+  await expect(actions.locator('svg').first()).toHaveCSS('color', 'rgb(239, 68, 68)');
   await subscription.focus();
   await page.keyboard.press('ArrowRight');
   await expect(video).toBeFocused();
@@ -614,4 +615,32 @@ test('live recording uses the same record and stop controls as production', asyn
   await expect(stop.locator('[data-icon="stop-recording"]')).toBeVisible();
   await stop.click();
   await expect(stop).toHaveCount(0);
+});
+
+test('category dialog uses a full inset focus ring and immediate save in both layouts', async ({ page }) => {
+  for (const layout of ['', '?layout=tv']) {
+    await page.goto('/' + layout + '#movies');
+    await page.getByRole('button', { name: 'Manage Movies categories' }).click();
+    const editor = page.getByRole('dialog', { name: 'Edit categories' });
+    const checkbox = editor.getByRole('checkbox').first();
+    await page.keyboard.press('Tab');
+    await checkbox.focus();
+    await expect.poll(() => checkbox.evaluate(async (element: Element) => {
+    const row = element.closest('label')!;
+    const list = row.closest('.checkbox-list')!;
+    const style = getComputedStyle(row);
+    const rect = row.getBoundingClientRect(), bounds = list.getBoundingClientRect();
+    return element.matches(':focus-visible') && style.outlineStyle === 'solid' &&
+      parseFloat(style.outlineOffset) <= -parseFloat(style.outlineWidth) &&
+      getComputedStyle(element).outlineStyle === 'none' &&
+      rect.left >= bounds.left && rect.right <= bounds.right;
+  })).toBe(true);
+    const before = await checkbox.isChecked();
+    await page.keyboard.press('Space');
+    await expect(checkbox).toBeChecked({ checked: !before });
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Manage Movies categories' }).click();
+    await expect(checkbox).toBeChecked({ checked: !before });
+    await editor.getByRole('button', { name: 'Done', exact: true }).click();
+  }
 });

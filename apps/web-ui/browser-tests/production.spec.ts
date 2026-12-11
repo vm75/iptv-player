@@ -684,3 +684,22 @@ test('catalog header returns to the content that opened it', async ({ page }) =>
     await expect(content).toBeFocused();
   }
 });
+
+test('browser category editor shows an inset row focus ring', async ({ page }) => {
+  await signIn(page, 'b'.repeat(64));
+  await page.getByRole('link', { name: 'Movies', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit categories', exact: true }).click();
+  const checkbox = page.getByRole('dialog', { name: 'Edit categories' }).getByRole('checkbox').first();
+  await page.keyboard.press('Tab');
+  await checkbox.focus();
+  await expect.poll(() => checkbox.evaluate(async (element: Element) => {
+    const row = element.closest('label')!;
+    const list = row.closest('.checkbox-list')!;
+    const style = getComputedStyle(row);
+    const rect = row.getBoundingClientRect(), bounds = list.getBoundingClientRect();
+    return element.matches(':focus-visible') && style.outlineStyle === 'solid' &&
+      parseFloat(style.outlineOffset) <= -parseFloat(style.outlineWidth) &&
+      getComputedStyle(element).outlineStyle === 'none' &&
+      rect.left >= bounds.left && rect.right <= bounds.right;
+  })).toBe(true);
+});

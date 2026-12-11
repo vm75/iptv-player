@@ -205,7 +205,7 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .detail-icon-action { position: relative; }
 .detail-icon-action.selected { background: transparent; border-color: transparent; }
 .detail-icon-action:focus-visible::after, .detail-icon-action:hover::after { content: attr(data-action-label); position: absolute; z-index: 8; left: 50%; bottom: calc(100% + 7px); transform: translateX(-50%); width: max-content; max-width: min(250px, 75vw); padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); font-size: 12px; font-weight: 500; line-height: 1.3; text-align: center; white-space: normal; pointer-events: none; }
-.detail-hero .actions svg, .season-list svg, .episode-list svg { color: var(--accent); }
+.detail-hero .actions svg, .season-list svg, .episode-list svg, .youtube-channel-actions svg { color: var(--accent); }
 .title-details { max-width: 730px; margin-top: 24px; border-top: 1px solid var(--line); padding-top: 20px; }
 .title-details h3 { font-size: 17px; }
 .title-details .synopsis { margin-top: 8px; font-size: 16px; line-height: 1.65; }
@@ -478,6 +478,18 @@ dialog::backdrop { background: #080a10a8; }
 .checkbox-list { max-height: 396px; overflow: auto; scrollbar-width: thin; margin-top: -6px; }
 .checkbox-list label { min-height: 44px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .checkbox-list small { margin-left: auto; min-width: 70px; }
+/* The scrollport clips outward outlines. Highlight the focused category
+   inside the entire row instead of drawing a ring outside its checkbox. */
+.category-dialog .checkbox-list label { padding: 0 8px; border-radius: 6px; }
+.category-dialog .checkbox-list input:focus-visible { outline: none; }
+.category-dialog .checkbox-list label:has(input:focus-visible) {
+  background: color-mix(in srgb, var(--accent) 18%, var(--panel));
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+@media (forced-colors: active) {
+  .category-dialog .checkbox-list label:has(input:focus-visible) { outline-color: Highlight; }
+}
 .browse-load-marker { height: 1px; margin-top: -1px; pointer-events: none; }
 .show-more { display: flex; justify-content: center; margin: 24px 0 0; }
 .show-more.search-more { justify-content: start; }
@@ -859,11 +871,9 @@ dialog::backdrop { background: #080a10a8; }
 :where(.server-shell) .youtube-feed-label h3 { margin: 0; overflow-wrap: anywhere; font-size: 20px; }
 :where(.server-shell) .youtube-feed-label small { display: block; margin-top: 4px; color: var(--muted); }
 :where(.server-shell) .youtube-feed-label .youtube-next-status { color: var(--accent); }
-:where(.server-shell) .youtube-channel-menu { flex: none; font-size: 14px; min-height: 40px; }
 @media (max-width: 650px) {
   :where(.server-shell) .youtube-browse .youtube-subscriptions { max-width: 100%; }
   :where(.server-shell) .youtube-feed-heading { margin-bottom: 10px; }
-  :where(.server-shell) .youtube-channel-menu { font-size: 13px; }
 }
 
 /* Shared global search and YouTube result lists. */
