@@ -798,7 +798,17 @@ impl Stalker {
         let data = page(self.request("epg","get_simple_data_table",vec![
             ("ch_id",channel.into()),("date",date.into()),("p",p.to_string())
         ]).await?)?;
-        if data.rows.iter().any(|row| archive_program(row,channel,now).is_some()) { return Ok(Some(true)); }
+        let available = data.rows.iter().any(|row| archive_program(row,channel,now).is_some());
+        if std::env::var("MEDIA_HUB_TRACE").is_ok_and(|v| v == "1") {
+            let marked = data.rows.iter().filter(|row| enabled(&row["mark_archive"])).count();
+            eprintln!("trace archive probe page={p} rows={} reported_total={:?} page_size={} marked={marked} playable={available}",
+                data.rows.len(), data.reported_total, data.page_size);
+        }
+        if available { return Ok(Some(true)); }
+        // A page that contradicts the reported item count cannot establish absence.
+        if data.rows.is_empty() && data.reported_total.is_some_and(|total| total > (p-1).saturating_mul(data.page_size)) {
+            return Err(Error::Response("incomplete archive page"));
+        }
         if data.total_pages() > 200 { return Err(Error::Response("archive page limit")); }
         Ok((p >= data.total_pages()).then_some(false))
     }
