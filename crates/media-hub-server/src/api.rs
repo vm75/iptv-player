@@ -21,7 +21,6 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/password", get(crate::login::password_status).put(crate::login::set_password))
         .route("/api/v1/parental", get(crate::parental::status).put(crate::parental::set_pin))
         .route("/api/v1/parental/unlock", post(crate::parental::unlock).delete(crate::parental::lock))
-        .route("/api/v1/parental/override", put(crate::parental::set_override))
         .route("/api/v1/youtube/status", get(crate::youtube::status))
         .route("/api/v1/youtube/connect", post(crate::youtube::connect).delete(crate::youtube::disconnect))
         .route("/api/v1/youtube/subscriptions", get(crate::youtube::subscriptions))
@@ -55,6 +54,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/details", get(crate::media::details))
         .route("/api/v1/epg", get(crate::media::epg))
         .route("/api/v1/catchup", get(crate::media::archive))
+        .route("/api/v1/catchup/channels", get(crate::archive::channels))
+        .route("/api/v1/catchup/refresh", get(crate::archive::status).post(crate::archive::refresh))
         .route("/api/v1/transfers", get(crate::transfers::list).post(crate::transfers::enqueue))
         .route("/api/v1/transfers/{id}", put(crate::transfers::change).delete(crate::transfers::remove))
         .route("/api/v1/saved/stream/{client}/{ticket}", get(crate::transfers::stream))
@@ -189,11 +190,12 @@ pub(crate) fn identifier(value: &str) -> bool {
 }
 
 // The raw provider JSON may contain commands, credentials or signed URLs.
-pub(crate) fn entry(app: &Shared, row: Entry, artwork_base: &str) -> Value {
+pub(crate) fn entry(app: &Shared, row: Entry, artwork_base: &str, portal: &crate::portals::Portal) -> Value {
     let raw = serde_json::from_str(&row.item.raw).unwrap_or(Value::Null);
     let artwork = resolve_entry_artwork(&raw, artwork_base);
     let logo_available = row.item.kind == "live" && app.channel_logos.has_logo(&row.item.title, &raw);
-    let catchup = row.item.kind == "live" && media_hub_providers::stalker::archive_enabled(&raw);
+    let catchup = row.item.kind == "live" && media_hub_providers::stalker::archive_enabled(&raw)
+        && app.archive_cache.available(&portal.archive_scope(), &row.item.id);
     let year = media_hub_providers::stalker::field(&raw, &["year"]);
     let mut obj = json!({"id": row.item.id, "kind": row.item.kind, "parent": row.item.parent,
         "title": row.item.title, "channel_number": row.channel_number, "added": row.item.added, "favorite": row.favorite, "portal_favorite": row.portal_favorite,
@@ -206,10 +208,11 @@ pub(crate) fn entry_with_extras(
     app: &Shared,
     row: Entry,
     artwork_base: &str,
+    portal: &crate::portals::Portal,
     progress: Option<f32>,
     seasons: Option<usize>,
 ) -> Value {
-    let mut obj = entry(app, row, artwork_base);
+    let mut obj = entry(app, row, artwork_base, portal);
     if let Some(progress) = progress { obj["progress"] = json!(progress); }
     if let Some(seasons) = seasons { obj["seasons"] = json!(seasons); }
     obj
@@ -451,7 +454,7 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
     Ok(Json(json!({"items": rows.into_iter().map(|row| {
         let progress = progresses.get(&(row.item.kind.clone(), row.item.id.clone())).copied();
         let seasons = if row.item.kind == "series" { season_counts.get(&crate::media::series_id(&row)).copied() } else { None };
-        entry_with_extras(&app, row, &artwork_base, progress, seasons)
+        entry_with_extras(&app, row, &artwork_base, &portal, progress, seasons)
     }).collect::<Vec<_>>(), "limit": limit})))
 }
 
@@ -477,7 +480,8 @@ async fn adjacent_live_channel(State(app): State<Shared>, headers: HeaderMap, Qu
         return Err(Error::invalid());
     }
     let sort = browse_sort(query.sort.as_deref(), Some("live"))?;
-    let artwork_base = app.portal(&grant).artwork_base();
+    let portal = app.portal(&grant);
+    let artwork_base = portal.artwork_base();
     let locked = grant.adult_session.is_none();
     let adjacent = app.reads.run(move |db| {
         let mut rows = db.with_parental_lock(locked, |db| {
@@ -501,7 +505,7 @@ async fn adjacent_live_channel(State(app): State<Shared>, headers: HeaderMap, Qu
         };
         Ok::<_, rusqlite::Error>(index.map(|index| rows.swap_remove(index)))
     }).await.map_err(|_| Error::internal())?;
-    Ok(Json(adjacent.map_or(Value::Null, |row| entry(&app, row, &artwork_base))))
+    Ok(Json(adjacent.map_or(Value::Null, |row| entry(&app, row, &artwork_base, &portal))))
 }
 
 async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Refresh>) -> Result<Json<Value>> {
@@ -655,8 +659,9 @@ async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Quer
         let progress=db.resume_progress(grant.profile,kind,&query.id)?;
         Ok(Some((row,hidden,tracked,progress)))
     }).await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
-    let artwork_base = app.portal(&grant).artwork_base();
-    let mut value=entry_with_extras(&app,row,&artwork_base,progress,None);
+    let portal = app.portal(&grant);
+    let artwork_base = portal.artwork_base();
+    let mut value=entry_with_extras(&app,row,&artwork_base,&portal,progress,None);
     value["watch_next_hidden"]=json!(hidden);
     value["watch_next_tracked"]=json!(tracked);
     Ok(Json(value))
@@ -774,7 +779,7 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
                 (None, None) => None,
             };
             let progress = progresses.get(&(row.entry.item.kind.clone(), row.entry.item.id.clone())).copied();
-            rows.push(json!({"item": entry_with_extras(&app, row.entry, &artwork_base, progress, None), "episode": row.episode,
+            rows.push(json!({"item": entry_with_extras(&app, row.entry, &artwork_base, &portal, progress, None), "episode": row.episode,
                 "catalog_id": catalog_id, "last_played": row.last_played}));
         }
         Ok::<_, rusqlite::Error>(rows)

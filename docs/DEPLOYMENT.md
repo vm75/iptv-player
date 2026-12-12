@@ -70,6 +70,82 @@ The transfer queue stores filenames relative to its configured media root; prese
 
 The state volume holds JSON, SQLite/WAL, logo and artwork caches, managed portal files and encrypted OAuth credentials. The media volume holds recordings and downloads. Named volumes avoid host bind-mount UID and SELinux labeling problems: the image seeds both with ownership 10001; the runtime maps that ID when rootless. If first-use permissions fail, inspect with `docker compose run --rm --no-deps --entrypoint id media-hub` and `docker compose run --rm --no-deps --entrypoint ls media-hub -ld /var/lib/media-hub /media`. Do not chmod private files 777 or run the application as root. On SELinux hosts use runtime-managed named volumes; custom bind mounts require correct mapped ownership and private :Z labeling. Never mount the Docker/Podman socket.
 
+### Rootless Podman with existing host directories
+
+If you prefer bind mounts over named volumes, use this standalone `compose.yaml` with a recent rootless Podman and a Compose provider that supports `userns_mode` and logging options. It uses the published image, without a source checkout or build. Run as the regular host user, not with sudo.
+
+```yaml
+services:
+  media-hub:
+    image: ${MEDIA_HUB_IMAGE:-docker.io/vm75/media-hub:latest}
+    userns_mode: "keep-id:uid=10001,gid=10001"
+    user: "10001:10001"
+    env_file:
+      - ${DATA_ROOT}/media-hub/media-hub.env
+    environment:
+      MEDIA_HUB_DOWNLOAD_DIR: /media
+    ports:
+      - "${MEDIA_HUB_BIND_ADDRESS:-127.0.0.1}:${MEDIA_HUB_BIND_PORT:-8080}:8080"
+    volumes:
+      - ${DATA_ROOT}/media-hub/data:/var/lib/media-hub:Z
+      - ${DATA_ROOT}/media-hub/downloads:/media:Z
+    restart: unless-stopped
+    stop_grace_period: 60s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: k8s-file
+      options:
+        max-size: "10kb"
+```
+
+Set `DATA_ROOT` to an absolute host directory in the Compose project's `.env` (or export it in your shell). Put application variables, including the existing YouTube credentials and encryption key, in `$DATA_ROOT/media-hub/media-hub.env`. The latter is the service environment file, not the source of Compose path interpolation.
+
+Create the host directories as the regular user, and keep the environment file private:
+
+```sh
+# Replace with your actual storage root; match DATA_ROOT in .env.
+export DATA_ROOT="$HOME/storage"
+umask 077
+mkdir -p "$DATA_ROOT/media-hub/data" "$DATA_ROOT/media-hub/downloads"
+# For a new env file only; preserve an existing file and its secrets.
+test -e "$DATA_ROOT/media-hub/media-hub.env" || touch "$DATA_ROOT/media-hub/media-hub.env"
+chmod 600 "$DATA_ROOT/media-hub/media-hub.env"
+```
+
+For a native migration, stop the native server, back up its data and copy the complete configuration/database directory into `data` (including `server.json` directly at its root). Adjust the copied JSON as described in the migration instructions above. Copy existing downloads into `downloads` with their original relative paths. No tar import or database migration is needed for bind mounts. Keep both directories writable by the host user running Podman; keep sensitive JSON files mode 600. The keep-id mapping makes that user's host UID/GID appear as 10001:10001 inside the container. The private `:Z` label allows access on SELinux hosts; use dedicated directories, not shared system paths. Do not apply recursive chown, chmod 777, or disable SELinux as a workaround.
+
+```sh
+podman info --format '{{.Host.Security.Rootless}}' # must be true
+podman compose version
+podman compose pull
+# Check access without starting the server; do not print credentials.
+podman compose run --rm --no-deps --entrypoint /bin/sh media-hub -c 'id; test -r /var/lib/media-hub/server.json && test -w /var/lib/media-hub && test -w /media'
+podman compose up -d --force-recreate
+podman compose logs --tail=100 media-hub
+curl --fail http://127.0.0.1:8080/api/v1/health
+```
+
+If the server reports `Cannot open configuration file`, confirm that `data/server.json` exists, the launching host user owns/can access it, the container reports UID/GID 10001, and the above read/write check succeeds. If the Compose provider rejects or ignores the keep-id or log options, update Podman/provider or use the named-volume setup. Back up the host directories and both environment files privately while the server is stopped. See [Podman run options](https://docs.podman.io/en/stable/markdown/podman-run.1.html).
+
+### Limit container logs
+
+The rootless example above uses Podman's file-based `k8s-file` driver with a 10 KB maximum-size setting. Older messages may be discarded when the limit is reached; this is a log-file size setting, not a guarantee of exact total disk usage. For a Podman named-volume deployment, add just that `logging` block under the service (no keep-id change is necessary).
+
+For Docker (including rootless Docker), instead use its JSON log driver:
+
+```yaml
+    logging:
+      driver: json-file
+      options:
+        max-size: "10k"
+        max-file: "1"
+```
+
+Insert this under `services.media-hub`, at the same indentation as `volumes`. Recreate the container with `docker compose up -d --force-recreate` or `podman compose up -d --force-recreate` as appropriate. Do not remove volumes. These settings bound container stdout/stderr logs, not reverse-proxy, system journal or application-managed files. Keep trace logging off unless troubleshooting. See [Docker log rotation](https://docs.docker.com/engine/logging/drivers/json-file/).
+
 ### Backup and upgrade
 
 ```sh

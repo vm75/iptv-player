@@ -1,7 +1,10 @@
-.PHONY: run-tui run-gtk run-mock run-server test regression apk-dev apk-install apk-release
+.PHONY: run-tui run-gtk run-mock run-server test regression apk-dev apk-install apk-release apk-emulator apk-emulator-install
 
 DEV_APK := apps/android-tv/app/build/outputs/apk/debug/app-debug.apk
 ADB := adb $(if $(strip $(DEVICE_SERIAL)),-s "$(DEVICE_SERIAL)")
+EMULATOR_ABI ?= x86_64
+EMULATOR_APK := apps/android-tv/app/build/emulator-$(EMULATOR_ABI)/outputs/apk/debug/app-debug.apk
+EMULATOR_ADB := adb $(if $(strip $(DEVICE_SERIAL)),-s "$(DEVICE_SERIAL)",-e)
 
 run-tui:
 	uv run media-hub-tui
@@ -31,6 +34,17 @@ apk-dev:
 apk-install:
 	@test -f "$(DEV_APK)" || { echo "Run make apk-dev first"; exit 1; }
 	$(ADB) install -r "$(DEV_APK)"
+
+# Local Android Studio emulator build (Intel/AMD x86_64 or legacy x86).
+apk-emulator:
+	@case "$(EMULATOR_ABI)" in x86|x86_64) ;; *) echo "EMULATOR_ABI must be x86 or x86_64"; exit 1;; esac
+	npm --prefix apps/web-ui ci
+	apps/android-tv/gradlew -p apps/android-tv -PmediaHubEmulatorAbi=$(EMULATOR_ABI) :app:assembleDebug
+	@echo "Emulator APK: $(EMULATOR_APK)"
+
+apk-emulator-install:
+	@test -f "$(EMULATOR_APK)" || { echo "Run make apk-emulator EMULATOR_ABI=$(EMULATOR_ABI) first"; exit 1; }
+	$(EMULATOR_ADB) install -r "$(EMULATOR_APK)"
 
 # Requires a private release keystore and Android SDK build-tools 36.0.0.
 apk-release:

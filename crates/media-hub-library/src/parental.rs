@@ -3,25 +3,21 @@
 use super::*;
 
 fn category_protected(alias:&str)->String {
-    format!("COALESCE((SELECT o.protected FROM adult_overrides o WHERE o.account={alias}.account
-        AND o.target='category' AND o.id={alias}.id),
-        (lower({alias}.name) LIKE '%adult%' OR lower({alias}.name) LIKE '%xxx%'
+    format!("(lower({alias}.name) LIKE '%adult%' OR lower({alias}.name) LIKE '%xxx%'
          OR lower({alias}.name) LIKE '%18+%' OR lower({alias}.name) LIKE '%porn%'
-         OR lower({alias}.name) LIKE '%erotic%'))")
+         OR lower({alias}.name) LIKE '%erotic%')")
 }
 
 fn item_protected()->String {
     let category=category_protected("ac");
-    format!("COALESCE((SELECT o.protected FROM adult_overrides o WHERE o.account=m.account
-        AND o.target='channel' AND o.id=m.id),
-        ((CASE WHEN json_valid(m.raw) THEN
+    format!("((CASE WHEN json_valid(m.raw) THEN
             COALESCE(CAST(json_extract(m.raw,'$.censored') AS TEXT) IN ('1','true'),0)
             OR COALESCE(CAST(json_extract(m.raw,'$.is_adult') AS TEXT) IN ('1','true'),0)
             OR COALESCE(CAST(json_extract(m.raw,'$.adult') AS TEXT) IN ('1','true'),0)
             ELSE 0 END)
          OR EXISTS(SELECT 1 FROM membership am JOIN categories ac
             ON ac.account=am.account AND ac.kind=am.kind AND ac.id=am.category
-            WHERE am.account=m.account AND am.kind='live' AND am.id=m.id AND {category})))")
+            WHERE am.account=m.account AND am.kind='live' AND am.id=m.id AND {category}))")
 }
 
 impl Library {
@@ -59,19 +55,7 @@ impl Library {
             WHERE p.id=?1 AND m.kind='live' AND m.id=?2",item_protected());
         Ok(self.db.query_row(&sql,params![profile,id],|r|r.get::<_,bool>(0)).optional()?.unwrap_or(true))
     }
-    pub fn set_adult_override(&self,profile:i64,target:&str,id:&str,protected:Option<bool>)->Result<bool>{
-        let account=self.profile_account(profile)?;
-        let table=match target {"category"=>"categories","channel"=>"media",_=>return Err(rusqlite::Error::InvalidQuery)};
-        if !self.db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE account=?1 AND kind='live' AND id=?2 AND id!='*')"),
-            params![account,id],|r|r.get::<_,bool>(0))?{return Ok(false);}
-        if let Some(value)=protected {
-            self.db.execute("INSERT INTO adult_overrides VALUES(?1,?2,?3,?4)
-                ON CONFLICT(account,target,id) DO UPDATE SET protected=excluded.protected",params![account,target,id,value])?;
-        }else{
-            self.db.execute("DELETE FROM adult_overrides WHERE account=?1 AND target=?2 AND id=?3",params![account,target,id])?;
-        }
-        Ok(true)
-    }
+
 }
 #[cfg(test)]
 mod tests {
@@ -97,9 +81,15 @@ mod tests {
             Ok(())
         }).unwrap();
         assert!(db.entry(p,"live","restricted").unwrap().is_some());
-        db.set_adult_override(p,"channel","restricted",Some(false)).unwrap();
-        assert!(!db.adult_channel(p,"restricted").unwrap());
-        db.set_adult_override(p,"channel","restricted",None).unwrap();
         assert!(db.adult_channel(p,"restricted").unwrap());
+        db.merge_category("portal","live","normal",&[Item{id:"flagged".into(),kind:"live".into(),title:"Flagged".into(),parent:None,raw:r#"{"censored":1}"#.into(),added:None},row("normal"),row("restricted")],true).unwrap();
+        assert!(db.adult_channel(p,"flagged").unwrap());
+        assert!(!db.adult_channel(p,"normal").unwrap());
+        db.with_parental_lock(true,|db|->Result<()>{
+            assert!(db.entry(p,"live","flagged")?.is_none());
+            assert!(db.entry(p,"live","normal")?.is_some());
+            Ok(())
+        }).unwrap();
+        assert!(db.entry(p,"live","flagged").unwrap().is_some());
     }
 }

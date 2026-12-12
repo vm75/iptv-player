@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { Circle, ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Settings, Volume2, VolumeX } from 'lucide-react';
+import { ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RefreshCw, RotateCcw, RotateCw, Settings, Volume2, VolumeX } from 'lucide-react';
 import { channels, clock, getMedia, recorded, times, type Media } from './catalog';
 import { Categories, useBrowse } from './library';
 import { isDirectionalSelection } from './navigation';
 import { useSession } from './session';
-import { ActionDialog, Artwork, Button, DownloadGlyph, Empty, Favorite, Heading, HoldButton, IconButton, MaterialIcon, Meter, Row } from './ui';
+import { ActionDialog, Artwork, Button, DownloadGlyph, RecordGlyph, Empty, Favorite, Heading, HoldButton, IconButton, MaterialIcon, Meter, Row } from './ui';
 
 function isTvLayout() {
   return new URLSearchParams(window.location.search).get('layout') === 'tv';
@@ -162,18 +162,25 @@ function PlaybackOverlay({
   </>;
 }
 
+const mockLiveSelections = new Map<string, string>();
+
 export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
-  const { route, go, open, profile, favorite, download } = useSession();
+  const { route, go, open, profile, favorite, download, state } = useSession();
   const { tools, category, setCategory, items: available, list, more } = useBrowse('Live TV');
   const selected = getMedia(route[1] ?? 'sky');
-  const channel = selected.kind === 'Live TV' ? selected : getMedia('sky');
+  const memoryKey = (name: string) => JSON.stringify([state.active, name]);
+  const channel = available.find(item => item.id === route[1]) ?? available.find(item => item.id === mockLiveSelections.get(memoryKey(category))) ?? available[0] ?? selected;
+  function changeCategory(next: string) {
+    if (next === category) return;
+    if (available.length) mockLiveSelections.set(memoryKey(category), channel.id);
+    setCategory(next);
+    go(`live/${mockLiveSelections.get(memoryKey(next)) ?? ''}`.replace(/\/$/, ''), true);
+  }
   const [playing, setPlaying] = useState(true);
   const [muted, setMuted] = useState(false);
   const [captions, setCaptions] = useState(false);
   const [full, setFull] = useState(false);
   const [actionChannel, setActionChannel] = useState<Media | null>(null);
-  const previewTimer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(previewTimer.current), []);
   const opener = useRef<HTMLButtonElement>(null);
   const restoring = useRef(false);
   const channelList = useRef<HTMLElement>(null);
@@ -199,24 +206,24 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
   }, [focusChannels]);
   return <div className="live-page"><Heading title="Live TV" browseToolbar>{tools}</Heading>
     <div className="live-layout">
-      <Categories section="Live TV" value={category} change={setCategory} />
+      <Categories section="Live TV" value={category} change={changeCategory} />
       <section ref={channelList} data-browse-pane="channels" className={`panel channel-list ${list ? 'compact-channels' : ''}`}><h3>{category} {category === 'All Channels' && '(684)'}</h3>
         {available.length ? available.map(item => <div key={item.id} className={`channel-row ${channel.id === item.id ? 'selected' : ''}`}>
           <HoldButton data-navigation="preview-on-focus" aria-current={channel.id === item.id || undefined}
             onFocus={() => {
-              window.clearTimeout(previewTimer.current);
               if (!isDirectionalSelection() || item.id === channel.id || full || actionChannel) return;
-              previewTimer.current = window.setTimeout(() => go(`live/${item.id}`, true), 350);
-            }} onBlur={() => window.clearTimeout(previewTimer.current)}
-            onHold={() => { window.clearTimeout(previewTimer.current); setActionChannel(item); }}
-            onClick={() => { window.clearTimeout(previewTimer.current); open(item); }}>
+              mockLiveSelections.set(memoryKey(category), item.id);
+              go(`live/${item.id}`, true);
+            }}
+            onHold={() => setActionChannel(item)}
+            onClick={() => { mockLiveSelections.set(memoryKey(category), item.id); open(item); }}>
             <small>{String(channels.indexOf(item) + 1).padStart(3, '0')}</small><b>{item.logo || <MaterialIcon name="crop_16_9" />}</b><span>{item.title}{item.catchup && <small className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up</small>}</span>
           </HoldButton><Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />
         </div>) : <Empty />}
         {more}
       </section>
       <section className="live-preview" data-browse-pane="preview">
-        {full ? <div ref={overlayRef} className="live-video fixture-fullscreen player-overlay">
+        {!available.length ? <Empty>No channels available.</Empty> : <>{full ? <div ref={overlayRef} className="live-video fixture-fullscreen player-overlay">
           <PlaybackOverlay
             title={channel.title}
             subtitle={<p className="muted">{channel.id === 'sky' ? 'Premier League: Man City vs Liverpool' : 'Now playing · Live programming'}</p>}
@@ -239,12 +246,13 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
         <div className="live-title"><h2>{channel.title}</h2><div className="live-channel-actions">
           <IconButton className="detail-icon-action" label="Play channel" onClick={event => { opener.current = event.currentTarget; setPlaying(true); setFull(true); }}><Play fill="currentColor" /></IconButton>
           {channel.catchup && <IconButton className="detail-icon-action" label="Open catch-up" onClick={() => go(`catchup/${channel.id}`)}><History /></IconButton>}
-          <IconButton className="detail-icon-action" label="Record channel" onClick={() => { download(channel, `recording-${channel.id}`, 'Live TV recording'); go('downloads'); }}><Circle fill="currentColor" /></IconButton>
+          <IconButton className="detail-icon-action" label="Start recording" onClick={() => { download(channel, `recording-${channel.id}`, 'Live TV recording'); go('downloads'); }}><RecordGlyph /></IconButton>
         </div></div>
         <p className="muted">{channel.id === 'sky' ? 'Premier League: Man City vs Liverpool' : 'Now playing · Live programming'}</p>
         <div className="epg-progress"><span>14:00 – 16:00</span><Meter value={.68} /><span className="accent">Live</span></div>
         <h3>Upcoming programs</h3>
         {['Premier League Highlights', 'Football Today', 'EFL: Leicester vs Leeds', 'The Locker Room'].map((name, i) => <div className="epg-row" key={name}><span>{['16:00 – 17:00', '17:00 – 18:00', '18:00 – 20:00', '20:00 – 21:00'][i]}</span>{channel.id === 'sky' ? name : ['Afternoon update', 'Today on TV', 'Evening program', 'Late edition'][i]}</div>)}
+        </>}
       </section>
     </div>
     {actionChannel && <ActionDialog title={actionChannel.title} subtitle="Live TV · Channel" close={() => setActionChannel(null)} actions={[
@@ -257,7 +265,18 @@ const dates = ['Wed 2', 'Thu 3', 'Fri 4', 'Sat 5', 'Sun 6', 'Mon 7', 'Today'];
 export function Catchup() {
   const { route, go, visible, profile, favorite, download } = useSession();
   const channel = getMedia(route[1] ?? 'sky');
-  const [day, setDay] = useState(5);
+  const [day, setDay] = useState(dates.length - 1);
+  const guide = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    setDay(dates.length - 1);
+    guide.current?.scrollTo({ top: 0, behavior: 'instant' });
+  }, [channel.id]);
+  const [scanRunning, setScanRunning] = useState(false);
+  useEffect(() => {
+    if (!scanRunning) return;
+    const timer = window.setTimeout(() => setScanRunning(false), 1200);
+    return () => window.clearTimeout(timer);
+  }, [scanRunning]);
   const channelList = useRef<HTMLElement>(null);
   const available = channels.filter(item => item.catchup && visible(item));
   useEffect(() => {
@@ -268,9 +287,9 @@ export function Catchup() {
     target?.scrollIntoView({ block: 'nearest' });
   }, []);
   return <><Heading title="Live TV / Catch-up" browseToolbar="heading" back={() => go(`live/${channel.id}`)} />
-    <div className="catch-layout"><aside ref={channelList} className="panel catch-channels" data-browse-pane="categories"><h3>Catch-up channels</h3><small>Only channels with recordings</small>
-      {available.length ? available.map(item => <div className={item.id === channel.id ? 'selected' : ''} key={item.id}><Row selectOnFocus selected={item.id === channel.id} title={item.title} detail="Catch-up available" open={() => { if (channel.id !== item.id) go(`catchup/${item.id}`); }} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} /></div>) : <Empty />}
-    </aside><section className="panel guide" data-browse-pane="results"><h2>{channel.title}</h2><p className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up available · Up to 7 days (example)</p>
+    <div className="catch-layout"><aside ref={channelList} className="panel catch-channels" data-browse-pane="categories"><div className="catchup-list-header"><h3>Catch-up channels</h3><IconButton label="Refresh catch-up availability" aria-busy={scanRunning} aria-disabled={scanRunning} data-list-config="" onClick={() => setScanRunning(true)}><RefreshCw className={scanRunning ? 'catchup-refresh-spinning' : ''} /></IconButton></div><small>Channels with advertised or verified recordings</small>{scanRunning && <small role="status">Checking yesterday’s recordings…</small>}
+      <div className="catchup-channel-rows">{available.length ? available.map(item => <div className={item.id === channel.id ? 'selected' : ''} key={item.id}><Row selectOnFocus selected={item.id === channel.id} title={item.title} detail="Catch-up available" open={() => { if (channel.id !== item.id) go(`catchup/${item.id}`); }} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} /></div>) : <Empty />}</div>
+    </aside><section ref={guide} className="panel guide" data-browse-pane="results"><h2>{channel.title}</h2><p className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up available · Up to 7 days (example)</p>
       <div className="dates" data-browse-toolbar="results"><IconButton label="Previous day" disabled={day === 0} onClick={() => setDay(day - 1)}><ChevronLeft /></IconButton>
         {dates.map((date, index) => <Button selectOnFocus key={date} primary={index === day} aria-pressed={index === day} onClick={() => setDay(index)}>{date}</Button>)}
         <IconButton label="Next day" disabled={day === dates.length - 1} onClick={() => setDay(day + 1)}><ChevronRight /></IconButton>
@@ -387,7 +406,6 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
         <Button aria-label="Back 10 seconds" onClick={() => seek(-10)}><RotateCcw />10</Button>
         <Button aria-label="Forward 10 seconds" onClick={() => seek(10)}><RotateCw />10</Button>
         <span className="playback-time">{clock(position)} / {clock(duration)}</span>
-        <Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />
         <IconButton label="Playback settings" onClick={() => setOptions(!options)}><Settings /></IconButton>
         {!isTv && <IconButton label={browserFullscreen ? 'Exit fullscreen' : 'Fullscreen'} onClick={() => toggleBrowserFullscreen(frame.current)}>{browserFullscreen ? <Minimize /> : <Maximize />}</IconButton>}
         {options && <select aria-label="Playback speed" value={speed} onChange={event => setSpeed(Number(event.target.value))}><option value={.5}>0.5×</option><option value={1}>1×</option><option value={1.5}>1.5×</option><option value={2}>2×</option></select>}

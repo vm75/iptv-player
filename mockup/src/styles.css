@@ -198,7 +198,7 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .detail-icon-action { position: relative; }
 .detail-icon-action.selected { background: transparent; border-color: transparent; }
 .detail-icon-action:focus-visible::after, .detail-icon-action:hover::after { content: attr(aria-label); position: absolute; z-index: 8; left: 50%; bottom: calc(100% + 7px); transform: translateX(-50%); width: max-content; max-width: min(250px, 75vw); padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); font-size: 12px; font-weight: 500; line-height: 1.3; text-align: center; white-space: normal; pointer-events: none; }
-.detail-hero .actions svg, .season-list svg, .episode-list svg { color: var(--accent); }
+.detail-hero .actions svg, .season-list svg, .episode-list svg, .youtube-channel-actions svg { color: var(--accent); }
 .title-details { max-width: 730px; margin-top: 24px; border-top: 1px solid var(--line); padding-top: 20px; }
 .title-details h3 { font-size: 17px; }
 .title-details .synopsis { margin-top: 8px; font-size: 16px; line-height: 1.65; }
@@ -220,8 +220,6 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .season-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .episode-list header .button { font-size: 14px; min-height: 35px; }
 .episode { display: flex; justify-content: space-between; gap: 6px; padding: 6px 14px; min-height: 59px; border-radius: 6px; align-items: center; }
-.episode:has(> :focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 10px; }
-.episode > :focus-visible { outline: none; }
 .episode > button:first-child { flex: 1; font-size: 15px; }
 .episode > button > span, .episode > button > svg { margin-left: 12px; }
 .episode > .button:not(.selected):not(.icon-button) { background: var(--bg); min-height: 28px; font-size: 13px; }
@@ -458,6 +456,18 @@ dialog::backdrop { background: #080a10a8; }
 .checkbox-list { max-height: 396px; overflow: auto; scrollbar-width: thin; margin-top: -6px; }
 .checkbox-list label { min-height: 44px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .checkbox-list small { margin-left: auto; min-width: 70px; }
+/* The scrollport clips outward outlines. Highlight the focused category
+   inside the entire row instead of drawing a ring outside its checkbox. */
+.category-dialog .checkbox-list label { padding: 0 8px; border-radius: 6px; }
+.category-dialog .checkbox-list input:focus-visible { outline: none; }
+.category-dialog .checkbox-list label:has(input:focus-visible) {
+  background: color-mix(in srgb, var(--accent) 18%, var(--panel));
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+@media (forced-colors: active) {
+  .category-dialog .checkbox-list label:has(input:focus-visible) { outline-color: Highlight; }
+}
 .browse-load-marker { height: 1px; margin-top: -1px; pointer-events: none; }
 .show-more { display: flex; justify-content: center; margin: 24px 0 0; }
 .show-more.search-more { justify-content: start; }
@@ -674,3 +684,175 @@ dialog::backdrop { background: #080a10a8; }
     scrollbar-width: thin;
   }
 }
+
+
+/* Navigation: show a clear focused fill/leading accent without nested rings.
+   Selected but inactive automatic menus retain their quieter selected color. */
+[data-navigation="select-on-focus"]:is([aria-current="page"], [aria-pressed="true"]):focus-visible,
+[data-navigation="preview-on-focus"][aria-current="true"]:focus-visible {
+  outline: none;
+  filter: none;
+  background: color-mix(in srgb, var(--accent) 58%, var(--panel));
+  box-shadow: inset 4px 0 0 var(--text);
+  border-radius: 8px;
+  color: var(--text);
+}
+.row:has(> .row-main:focus-visible),
+.catchup-program:has(> .program:focus-visible),
+.episode:has(> button:first-child:focus-visible) {
+  background: color-mix(in srgb, var(--accent) 20%, var(--panel));
+  border-radius: 8px;
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+.row > .row-main:focus-visible,
+.catchup-program > .program:focus-visible,
+.episode > button:first-child:focus-visible {
+  outline: none;
+}
+:is(.row, .catchup-program, .episode) .icon-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel));
+}
+.episode-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.episode-progress svg { width: 16px; height: 16px; margin: 0; }
+.episode > button:first-child { min-width: 0; overflow-wrap: anywhere; }
+.episode > button > .episode-progress { margin-inline-start: 10px; }
+.episode-progress small { font-size: .86em; }
+.catch-channels .selected > .row:has(> .row-main:focus-visible) {
+  background: color-mix(in srgb, var(--accent) 58%, var(--panel));
+  box-shadow: inset 4px 0 0 var(--text);
+}
+.catch-channels .row-main[data-navigation="select-on-focus"]:focus-visible {
+  background: transparent;
+  box-shadow: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .row:not(:focus-within):has(> .row-main:hover),
+  .catchup-program:not(:focus-within):has(> .program:hover),
+  .episode:not(:focus-within):has(> button:first-child:hover) {
+    background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+    border-radius: 8px;
+  }
+}
+@media (max-width: 650px) {
+  .episode-progress { white-space: normal; }
+  .episode > button > .episode-progress { margin-inline-start: 6px; }
+}
+@media (min-width: 651px) {
+  .shell.page-youtube .browse-layout > .youtube-feed {
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: auto;
+    scrollbar-color: var(--muted) var(--panel);
+    scrollbar-gutter: stable;
+  }
+  .shell.page-youtube .browse-layout > .youtube-feed::-webkit-scrollbar { width: 8px; }
+  .shell.page-youtube .browse-layout > .youtube-feed::-webkit-scrollbar-track { background: var(--panel); border-radius: 8px; }
+  .shell.page-youtube .browse-layout > .youtube-feed::-webkit-scrollbar-thumb { background: var(--muted); border-radius: 8px; }
+}
+@media (forced-colors: active) {
+  [data-navigation="select-on-focus"]:focus-visible,
+  [data-navigation="preview-on-focus"]:focus-visible,
+  .row > .row-main:focus-visible,
+  .catchup-program > .program:focus-visible,
+  .episode > button:first-child:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+.youtube-feed-heading {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 10px 16px; min-height: 44px; margin-bottom: 12px;
+}
+.youtube-feed-label { flex: 1 1 140px; min-width: 0; }
+.youtube-feed-label h3 { margin: 0; overflow-wrap: anywhere; font-size: 20px; }
+.youtube-feed-label small { display: block; margin-top: 4px; color: var(--muted); }
+.youtube-feed-label .youtube-next-status { color: var(--accent); }
+
+
+/* One full-width focus surface; no highlight inside another highlight. */
+.channel-row:has(> button:first-child:focus-visible),
+.episode:has(> button:first-child:focus-visible) {
+  background: color-mix(in srgb, var(--accent) 46%, var(--panel));
+  border-radius: 8px;
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+.channel-row > button[data-navigation="preview-on-focus"]:focus-visible {
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+.favorite-readonly {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  min-height: 32px;
+  flex: none;
+  color: var(--muted);
+  pointer-events: none;
+}
+.favorite-readonly.is-favorite { color: var(--accent); }
+@media (min-width: 651px) {
+  .shell .browse-layout > section[data-browse-pane="results"] {
+    scrollbar-width: auto;
+    scrollbar-color: var(--muted) var(--panel);
+    scrollbar-gutter: stable;
+  }
+  .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar { width: 8px; }
+  .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar-track { background: var(--panel); }
+  .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar-thumb { background: var(--muted); border-radius: 8px; }
+}
+html.tv:not(.browser-client) .shell .browse-layout > section[data-browse-pane="results"] {
+  scrollbar-width: none;
+  scrollbar-gutter: auto;
+}
+html.tv:not(.browser-client) .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar { display: none; }
+@media (forced-colors: active) {
+  .channel-row > button[data-navigation="preview-on-focus"]:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+
+.youtube-channel-actions { display: flex; flex: none; align-items: center; gap: 8px; }
+.youtube-channel-actions .icon-button { width: 42px; min-width: 42px; min-height: 42px; }
+.youtube-channel-actions .detail-icon-action:focus-visible::after, .youtube-channel-actions .detail-icon-action:hover::after { bottom: auto; top: calc(100% + 7px); }
+.youtube-channel-actions .detail-icon-action:last-child::after { left: auto; right: 0; transform: none; }
+
+/* Desktop browser scrollbars must stay visible independently of TV styling. */
+@media (min-width: 651px) {
+  html:not(.tv) .shell .browse-layout > section[data-browse-pane="results"] {
+    scrollbar-width: auto;
+    scrollbar-gutter: stable;
+    overflow-y: auto;
+  }
+  html:not(.tv) .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar { display: block; width: 8px; }
+}
+
+.catchup-list-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.catchup-list-header h3 { margin: 0; }
+.catchup-list-header .icon-button { flex: none; color: var(--accent); }
+.catchup-refresh-spinning { animation: catchup-spin 1s linear infinite; }
+@keyframes catchup-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .catchup-refresh-spinning { animation: none; } }
+
+/* The Catch-up page and its list header stay fixed; only rows scroll. */
+@media (min-width: 651px) {
+  .shell.page-catchup { grid-template-rows: minmax(0,1fr); }
+  .shell.page-catchup > main { display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden; }
+  .shell.page-catchup .heading { flex:none; }
+  .shell.page-catchup .catch-layout { flex:1; min-height:0; grid-template-rows:minmax(0,1fr); align-items:stretch; }
+  .shell.page-catchup .catch-layout > .panel { min-height:0; min-width:0; height:auto; overflow-y:auto; }
+}
+.shell .catch-layout > .catch-channels { display:flex; flex-direction:column; overflow:hidden; }
+.catch-channels > :not(.catchup-channel-rows) { flex:none; }
+.catchup-channel-rows { flex:1; min-height:0; overflow-y:auto; scrollbar-width:thin; padding:3px; margin:-3px; }
+html.tv .catchup-channel-rows { scrollbar-width:none; }
+html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
+@media (max-width:650px) { .catchup-channel-rows { max-height:40dvh; } }

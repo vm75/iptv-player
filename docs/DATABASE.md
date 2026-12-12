@@ -68,3 +68,9 @@ Two partial expression indexes on live media support channel-number ascending an
 ## Schema v17 — persistent password sessions
 
 `client_sessions` stores SHA-256 session-token digests keyed to a client password record. The server restores sessions whose password binding still matches the provisioned client and deletes invalid sessions at startup. Signing out deletes the individual session. Updating a client password and deleting that client's sessions happen in one transaction.
+
+## Schema v18 — automatic adult detection only
+
+The migration drops the obsolete `adult_overrides` table. Existing manual classification rules are discarded; the global parental PIN, profiles and category exclusions are unchanged.
+
+Schema v19 adds `archive_availability` (portal identity, channel ID, last verified availability) and `archive_scan` (portal identity, last daily scan date). Only channels in a real category enabled in at least one account profile are scanned. Failed provider requests preserve previous results. Neither table contains stream URLs or credentials.

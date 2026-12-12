@@ -1,53 +1,59 @@
 import { useState } from 'react';
-import { Grid2X2, Heart, List, ListVideo, RefreshCw, Smartphone } from 'lucide-react';
+import { Eye, EyeOff, Grid2X2, Heart, List, ListVideo, RefreshCw, Smartphone } from 'lucide-react';
 import { BrowseOrderControls, type BrowseSort } from './browse-order';
 import { subscriptions, videos } from './catalog';
 import { MediaActionRow, useCards } from './library';
 import { matches, useSession } from './session';
-import { browsePageSize, Button, Empty, Filter, Heading, BrowseLoadMarker, Row, IconButton } from './ui';
+import { browsePageSize, Button, Empty, Filter, Heading, BrowseLoadMarker, Row, IconButton, WatchNextGlyph } from './ui';
 
 export function YouTube() {
-  const { route, go, state, profile, setModal } = useSession();
+  const { route, go, state, profile, updateProfile, setModal } = useSession();
   const card = useCards();
   const channel = route[1] ?? '';
-  const favorites = videos.filter(item => profile.favorites.includes(item.id) || profile.channelFavorites.includes(item.category));
+  const latest = videos.find(item => item.category === channel);
+  const watched = !!latest && profile.progress[latest.id] >= 1;
+  const hidden = (profile.youtubeHiddenChannels ?? []).includes(channel);
+  const channelFavorite = profile.channelFavorites.includes(channel);
+  const favorites = subscriptions.filter(name => profile.channelFavorites.includes(name));
+  const aggregate = !channel || channel === 'Favorites';
+  const [unwatchedOnly, setUnwatchedOnly] = useState(false);
   const [text, setText] = useState('');
   const [sort, setSort] = useState<BrowseSort>('name');
-  const [pinFavorites, setPinFavorites] = useState(true);
   const [list, setList] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [pageSize, setPageSize] = useState(browsePageSize);
-  const filtered = videos.filter(item => matches(item.title, text) && (!channel || (channel === 'Favorites'
-    ? profile.favorites.includes(item.id) || profile.channelFavorites.includes(item.category)
-    : item.category === channel)))
-    .sort((a, b) => {
-      if (pinFavorites) {
-        const pinned = Number(profile.favorites.includes(b.id)) - Number(profile.favorites.includes(a.id));
-        if (pinned) return pinned;
-      }
-      return sort === 'updated' ? videos.indexOf(a) - videos.indexOf(b) : a.title.localeCompare(b.title) * (sort === 'name_desc' ? -1 : 1);
-    });
+  const source = aggregate
+    ? videos.filter((item, index) => subscriptions.includes(item.category) && videos.findIndex(v => v.category === item.category) === index && (channel !== 'Favorites' || favorites.includes(item.category)))
+    : videos.filter(item => item.category === channel);
+  const filtered = source.filter(item => matches(item.title + ' ' + item.category, text) && (!aggregate || !unwatchedOnly || (profile.progress[item.id] ?? 0) < 1))
+    .sort((a, b) => aggregate || sort === 'updated' ? videos.indexOf(a) - videos.indexOf(b) : a.title.localeCompare(b.title) * (sort === 'name_desc' ? -1 : 1));
   return <><Heading title="YouTube" browseToolbar="results">{state.google && <>
     <Filter label="Search videos..." value={text} change={value => { setText(value); setPageSize(browsePageSize); }} />
     <div className="browse-actions" role="group" aria-label="Video controls">
       <IconButton label={refreshing ? 'Refreshing…' : 'Refresh'} aria-busy={refreshing} onClick={() => { setRefreshing(true); window.setTimeout(() => setRefreshing(false), 650); }}><RefreshCw /></IconButton>
       <IconButton label="List view" aria-pressed={list} onClick={() => setList(true)}><List /></IconButton>
       <IconButton label="Grid view" aria-pressed={!list} onClick={() => setList(false)}><Grid2X2 /></IconButton>
-      <BrowseOrderControls kind="movie" sort={sort} pinFavorites={pinFavorites} favoritesOnly={false}
-        changeSort={value => { setSort(value); setPageSize(browsePageSize); }}
-        changePin={value => { setPinFavorites(value); setPageSize(browsePageSize); }} />
+      {aggregate ? <Button primary={unwatchedOnly} aria-pressed={unwatchedOnly} onClick={() => { setUnwatchedOnly(value => !value); setPageSize(browsePageSize); }}>Unwatched only</Button>
+        : <BrowseOrderControls kind="movie" sort={sort} pinFavorites={false} favoritesOnly hidePin changeSort={value => { setSort(value); setPageSize(browsePageSize); }} changePin={() => {}} />}
     </div>
   </>}</Heading>
     {!state.google ? <section className="panel connection-empty"><h2>Connect YouTube</h2><p>Sign in with one Google account to load your subscriptions.</p><Button primary onClick={() => setModal({ type: 'google' })}>Connect Google</Button></section> :
-      <div className="browse-layout">
-        <aside className="panel categories subscriptions" data-browse-pane="subscriptions"><header><h3>Subscriptions (42)</h3></header>
-        {['', 'Favorites', ...subscriptions].map(name => <Button selectOnFocus key={name} primary={channel === name} aria-pressed={channel === name} onClick={() => { if (channel === name) return; setPageSize(browsePageSize); go(name ? `youtube/${name}` : 'youtube'); }}>
-            {name === '' ? <ListVideo size={16} /> : name === 'Favorites' ? <Heart size={16} /> : null}<strong>{name || 'All subscriptions'}</strong><small>{name === 'Favorites' ? favorites.length : name ? ({ Veritasium: 3, 'Technology Connections': 2, 'Linus Tech Tips': 5, 'Marques Brownlee': 1, '3Blue1Brown': 1, 'Smarter Every Day': 2, Computerphile: 4, 'Tom Scott': 0 } as Record<string, number>)[name] : 42}</small>
+      <div className="browse-layout youtube-browse">
+        <aside className="panel categories subscriptions youtube-subscriptions" data-browse-pane="subscriptions"><header><h3>Subscriptions (42)</h3></header>
+        {['', 'Favorites', ...[...subscriptions].sort((a,b) => Number(favorites.includes(b)) - Number(favorites.includes(a)) || a.localeCompare(b))].map(name => <Button selectOnFocus key={name} primary={channel === name} aria-pressed={channel === name} onClick={() => { if (channel === name) return; setText(''); setPageSize(browsePageSize); go(name ? `youtube/${name}` : 'youtube'); }}>
+            {name === '' ? <ListVideo size={16} /> : name === 'Favorites' ? <Heart size={16} /> : favorites.includes(name) ? <Heart className="accent" fill="currentColor" size={16} aria-hidden="true" /> : null}<strong>{name || 'All subscriptions'}</strong><small className="subscription-count">{name === 'Favorites' ? favorites.length : name ? ({ Veritasium: 3, 'Technology Connections': 2, 'Linus Tech Tips': 5, 'Marques Brownlee': 1, '3Blue1Brown': 1, 'Smarter Every Day': 2, Computerphile: 4, 'Tom Scott': 0 } as Record<string, number>)[name] : 42}</small>
         </Button>)}</aside>
         <section className="youtube-feed" data-browse-pane="results" aria-label="YouTube videos">
-        {filtered.length ? list ? filtered.slice(0, pageSize).map(item => <MediaActionRow key={item.id} item={item} detail={`${item.category} · ${item.meta}`} open={() => go(`youtube-player/${item.id}`)} subtitle={`YouTube · ${item.category}`} />)
-          : <div className="poster-grid video-grid">{filtered.slice(0, pageSize).map(item => card(item, { favorite: true, caption: `${item.category} · ${item.meta}` }))}</div> : <Empty />}
-        <BrowseLoadMarker shown={pageSize} total={filtered.length} loadMore={() => setPageSize(current => current + browsePageSize)} />
+        {aggregate && <div className="youtube-feed-heading"><div className="youtube-feed-label"><h3>{channel === 'Favorites' ? 'Favorites' : 'All subscriptions'}</h3><small>Latest upload per channel · Newest first</small></div></div>}
+        {!aggregate && <div className="youtube-feed-heading"><div className="youtube-feed-label"><h3>{channel}</h3><small>Channel uploads</small>{hidden && <small className="youtube-next-status">Hidden from Watch Next</small>}</div>
+          <div className="youtube-channel-actions" data-browse-toolbar="results" role="group" aria-label="Channel actions">
+            <IconButton className={`favorite detail-icon-action ${channelFavorite ? 'is-favorite' : ''}`} label={channelFavorite ? 'Remove channel from favorites' : 'Add channel to favorites'} aria-pressed={channelFavorite} onClick={() => updateProfile(p => ({ ...p, channelFavorites: channelFavorite ? p.channelFavorites.filter(id => id !== channel) : [...p.channelFavorites, channel] }))}><Heart fill={channelFavorite ? 'currentColor' : 'none'} /></IconButton>
+            <IconButton className={`detail-icon-action ${watched ? 'selected' : ''}`} label={watched ? 'Mark latest unwatched' : 'Mark latest watched'} aria-pressed={watched} disabled={!latest} onClick={() => latest && updateProfile(p => ({ ...p, progress: { ...p.progress, [latest.id]: watched ? 0 : 1 }, history: watched ? p.history.filter(id => id !== latest.id) : [...new Set([latest.id, ...p.history])] }))}>{watched ? <Eye /> : <EyeOff />}</IconButton>
+            {hidden && <IconButton className="detail-icon-action" label="Add to Watch Next" onClick={event => { event.currentTarget.parentElement?.querySelector<HTMLButtonElement>('button')?.focus(); updateProfile(p => ({ ...p, youtubeHiddenChannels: (p.youtubeHiddenChannels ?? []).filter(id => id !== channel) })); }}><WatchNextGlyph /></IconButton>}
+          </div></div>}
+        {filtered.length ? list ? filtered.slice(0, pageSize).map(item => <MediaActionRow key={item.id} item={item} detail={`${item.category} · ${item.meta}${profile.progress[item.id] >= 1 ? ' · Watched' : ''}`} open={() => go(`youtube-player/${item.id}`)} subtitle={`YouTube · ${item.category}`} />)
+          : <div className="poster-grid video-grid">{filtered.slice(0, pageSize).map(item => card(item, { watched: profile.progress[item.id] >= 1, caption: `${item.category} · ${item.meta}${profile.progress[item.id] >= 1 ? ' · Watched' : ''}` }))}</div> : <Empty />}
+        <BrowseLoadMarker shown={pageSize} total={filtered.length} batchSize={browsePageSize} loadMore={() => setPageSize(current => current + browsePageSize)} />
         </section>
       </div>}
   </>;

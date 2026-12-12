@@ -788,6 +788,21 @@ impl Stalker {
         }
         Ok(link)
     }
+    /// Probe a single page; Some(true) proves availability, Some(false)
+    /// means the final page was empty of recordings, None means continue.
+    pub async fn archive_probe(&mut self, channel: &str, date: &str, p: usize) -> Result<Option<bool>> {
+        if !numeric_id(channel) || !valid_archive_date(date) || !(1..=200).contains(&p) {
+            return Err(Error::Response("archive selection"));
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+        let data = page(self.request("epg","get_simple_data_table",vec![
+            ("ch_id",channel.into()),("date",date.into()),("p",p.to_string())
+        ]).await?)?;
+        if data.rows.iter().any(|row| archive_program(row,channel,now).is_some()) { return Ok(Some(true)); }
+        if data.total_pages() > 200 { return Err(Error::Response("archive page limit")); }
+        Ok((p >= data.total_pages()).then_some(false))
+    }
+
     /// Read only provider-marked, completed archive entries for one channel/day.
     pub async fn archive_programs(&mut self, channel: &str, date: &str) -> Result<Vec<ArchiveProgram>> {
         if !numeric_id(channel) || !valid_archive_date(date) { return Err(Error::Response("archive selection")); }

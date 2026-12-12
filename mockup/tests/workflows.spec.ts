@@ -59,9 +59,9 @@ test('browse, hide categories, search, favorite and switch profile', async ({ pa
   await page.goto('/#movies');
   await page.getByRole('searchbox', { name: 'Filter movies' }).fill('dune');
   await expect(page.getByRole('button', { name: 'Dune: Part Two', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Manage Movies categories' }).click();
+  await page.getByRole('button', { name: 'Edit categories' }).click();
   await page.getByRole('checkbox', { name: /Sci-Fi/ }).uncheck();
-  await page.getByRole('button', { name: 'Apply changes' }).click();
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Dune: Part Two', exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: 'Search' }).click();
   await page.getByRole('searchbox').fill('inception');
@@ -147,6 +147,7 @@ test('browse toolbar sorts both favorite groups and restores focus when closed',
   await expect(channelRows.nth(2)).toContainText('Dune Extra');
   await pin.uncheck();
   await expect(channelRows.nth(0)).toContainText('Dune Extra');
+  await expect(channelRows).toHaveCount(15);
   await channelRows.last().scrollIntoViewIfNeeded();
   await expect(page.getByRole('button', { name: 'Remove BBC One HD from favorites' })).toBeVisible();
 
@@ -268,7 +269,7 @@ test('mobile layouts and TV directional focus', async ({ page }) => {
   expect(await page.locator(':focus-visible').count()).toBe(1);
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Live TV', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Manage Live TV categories' }).click();
+  await page.getByRole('button', { name: 'Edit categories' }).click();
   await page.keyboard.press('ArrowDown');
   expect(await page.getByRole('dialog').locator(':focus').count()).toBe(1);
   await page.keyboard.press('Escape');
@@ -277,51 +278,67 @@ test('mobile layouts and TV directional focus', async ({ page }) => {
   await page.goto('/?layout=tv#catchup/sky');
   const catchupLink = page.getByRole('link', { name: 'Catch-up', exact: true });
   const sky = page.getByRole('button', { name: /^Sky Sports Main Event HD/ });
-  const classic = page.getByRole('button', { name: 'Watch Premier League: Classic Match', exact: true });
+  const firstRecording = page.getByRole('button', { name: 'Watch Sports News', exact: true });
+  const download = page.getByRole('button', { name: 'Download Sports News', exact: true });
   const back = page.getByRole('button', { name: 'Back', exact: true });
+  const dateStrip = page.locator('.dates');
+  const today = dateStrip.getByRole('button', { name: 'Today', exact: true });
   await expect(sky).toBeFocused();
+  await expect(today).toHaveAttribute('aria-pressed','true');
   await page.keyboard.press('ArrowLeft');
   await expect(catchupLink).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(sky).toBeFocused();
   await page.keyboard.press('ArrowRight');
-  await expect(classic).toBeFocused();
-  await page.keyboard.press('ArrowLeft');
-  await expect(sky).toBeFocused();
+  await expect(firstRecording).toBeFocused();
   await page.keyboard.press('ArrowRight');
-  await page.keyboard.press('ArrowRight');
-  await expect(page.getByRole('button', { name: 'Download Premier League: Classic Match', exact: true })).toBeFocused();
-  for (const title of ['Football Today', 'Premier League Highlights', 'Sports News']) {
-    await page.keyboard.press('ArrowUp');
-    await expect(page.getByRole('button', { name: `Download ${title}`, exact: true })).toBeFocused();
-  }
+  await expect(download).toBeFocused();
   await page.keyboard.press('ArrowUp');
-  await expect(page.getByRole('button', { name: 'Mon 7' })).toBeFocused();
-  await page.keyboard.press('ArrowLeft');
-  await expect(page.getByRole('button', { name: 'Sun 6' })).toBeFocused();
+  await expect(today).toBeFocused();
   await page.keyboard.press('ArrowRight');
-  await expect(page.getByRole('button', { name: 'Mon 7' })).toBeFocused();
+  await expect(today).toBeFocused();
+  for(let i=0;i<9;i++) await page.keyboard.press('ArrowLeft');
+  await expect(dateStrip.locator('button:focus')).toHaveCount(1);
+  for(let i=0;i<9;i++) await page.keyboard.press('ArrowRight');
+  await expect(today).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(back).toBeFocused();
-  for (const direction of ['Left', 'Right', 'Up']) {
+  for (const direction of ['Left','Right','Up']) {
     await page.keyboard.press(`Arrow${direction}`);
     await expect(back).toBeFocused();
   }
   await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('button', { name: 'Mon 7' })).toBeFocused();
+  await expect(today).toBeFocused();
   await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('button', { name: 'Download Sports News', exact: true })).toBeFocused();
+  await expect(download).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(sky).toBeFocused();
-  for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowUp');
+  await page.keyboard.down('ArrowUp');
+  for(let i=0;i<12;i++) await page.keyboard.down('ArrowUp');
+  await page.keyboard.up('ArrowUp');
+  const firstChannel = page.locator('.catchup-channel-rows .row-main').first();
+  await expect(firstChannel).toBeFocused();
+  const refresh = page.getByRole('button',{name:'Refresh catch-up availability',exact:true});
+  await page.keyboard.press('ArrowUp');
+  await expect(refresh).toBeFocused();
+  await page.keyboard.down('ArrowUp');
+  for(let i=0;i<8;i++) await page.keyboard.down('ArrowUp');
+  await page.keyboard.up('ArrowUp');
+  await expect(refresh).toBeFocused();
+  await page.keyboard.press('ArrowUp');
   await expect(back).toBeFocused();
   await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('button', { name: /^BBC One HD/ })).toBeFocused();
+  await expect(refresh).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(firstChannel).toBeFocused();
   await page.keyboard.press('ArrowRight');
-  await expect(classic).toBeFocused();
+  await expect(firstRecording).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(today).toBeFocused();
   await page.keyboard.press('ArrowLeft');
-  await expect(page.getByRole('button', { name: /^BBC One HD/ })).toBeFocused();
-  await expect(page.getByRole('button', { name: /^BBC One HD/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(dateStrip.getByRole('button',{pressed:true})).not.toHaveText('Today');
+  await sky.click();
+  await expect(today).toHaveAttribute('aria-pressed','true');
   await sky.click();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Live TV', exact: true })).toBeVisible();
@@ -412,4 +429,270 @@ test('automatic navigation uses selected fill rather than a focus box', async ({
   await expect(card).toHaveCount(1);
   await expect(card).toHaveCSS('outline-style', 'solid');
   await expect(page.locator('.detail-hero')).toHaveCount(0);
+});
+
+test('mockup restores category channel selection and distinguishes active focus', async ({ page }) => {
+  await page.goto('/#live');
+  const categories = page.locator('.categories');
+  const channels = page.locator('.channel-list');
+  const sports = categories.getByRole('button', { name: /^Sports/ });
+  const news = categories.getByRole('button', { name: /^News/ });
+  await sports.click();
+  const first = channels.locator('.channel-row > button:first-child').first();
+  const second = channels.locator('.channel-row > button:first-child').nth(1);
+  await expect(first).toHaveAttribute('aria-current', 'true');
+  await first.focus();
+  await page.keyboard.press('ArrowDown');
+  const label = await second.textContent();
+  await expect(second).toBeFocused();
+  await expect(second).toHaveAttribute('aria-current', 'true');
+  await expect(second).toHaveCSS('outline-style', 'none');
+  await news.click();
+  await expect(channels.locator('.channel-row > button:first-child').first()).toHaveAttribute('aria-current', 'true');
+  await sports.click();
+  await expect(channels.locator('button[aria-current="true"]')).toHaveText(label);
+});
+
+test('series navigation includes the season toolbar in both directions', async ({ page }) => {
+  for (const layout of ['', '?layout=tv']) {
+    await page.goto('/' + layout + '#series/stranger');
+    const episodes = page.locator('.episode-list .episode > button:first-child');
+    const seasonMenu = page.locator('.season-actions button:enabled');
+    const showMenu = page.locator('.detail-hero .actions button:enabled');
+    const back = page.locator('.heading.with-back .icon-button');
+    const originalFirst = await episodes.first().textContent();
+    await episodes.nth(1).focus();
+    await page.keyboard.press('ArrowUp');
+    await expect(episodes.first()).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(seasonMenu.first()).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(seasonMenu.nth(1)).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(seasonMenu.nth(2)).toBeFocused();
+    await expect(seasonMenu.nth(2)).toHaveText('Newest first');
+    await page.keyboard.press('Enter');
+    await expect(seasonMenu.nth(2)).toHaveText('Oldest first');
+    await expect(episodes.first()).toContainText('4.');
+    const moreInfo = page.locator('.detail-hero .synopsis-toggle');
+    await page.keyboard.press('ArrowUp');
+    await expect(moreInfo).toBeFocused();
+    await expect(moreInfo).toHaveText('Show more');
+    await page.keyboard.press('Enter');
+    await expect(moreInfo).toHaveText('Show less');
+    await expect(moreInfo).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(showMenu.first()).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(back).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(showMenu.first()).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(moreInfo).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(moreInfo).toHaveText('Show more');
+    await page.keyboard.press('ArrowDown');
+    await expect(seasonMenu.nth(2)).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    // Retrace to the previously focused episode even after reversing order.
+    await expect(episodes.filter({ hasText: originalFirst! })).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(episodes.nth(await episodes.count() - 2)).toBeFocused();
+  }
+});
+
+test('held arrows clamp grids and episode lists, while a tap can leave', async ({ page }) => {
+  for (const layout of ['', '?layout=tv']) {
+    await page.goto('/' + layout + '#movies');
+    const cards = page.locator('.poster-grid .card-link');
+    const first = cards.first();
+    await first.focus();
+    try {
+      for (let i = 0; i < 8; i++) await page.keyboard.down('ArrowUp');
+      await expect(first).toBeFocused();
+    } finally { await page.keyboard.up('ArrowUp'); }
+    await expect(first).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(page.locator('.heading :focus')).toHaveCount(1);
+    await page.goto('/' + layout + '#series/stranger');
+    const episodes = page.locator('.episode-list .episode > button:first-child');
+    await episodes.first().focus();
+    try {
+      for (let i = 0; i < 10; i++) await page.keyboard.down('ArrowDown');
+      await expect(episodes.last()).toBeFocused();
+    } finally { await page.keyboard.up('ArrowDown'); }
+    try {
+      for (let i = 0; i < 10; i++) await page.keyboard.down('ArrowUp');
+      await expect(episodes.first()).toBeFocused();
+    } finally { await page.keyboard.up('ArrowUp'); }
+    await expect(episodes.first()).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(page.locator('.season-actions button:enabled').first()).toBeFocused();
+  }
+});
+
+test('reverse navigation follows the most recent season or episode branch', async ({ page }) => {
+  for (const layout of ['', '?layout=tv']) {
+    await page.goto('/' + layout + '#series/stranger');
+    const season = page.locator('.season-list > button').first();
+    const refresh = page.getByRole('button', { name: 'Refresh episodes', exact: true });
+    const info = page.locator('.synopsis-toggle');
+    const show = page.locator('.detail-hero .actions button:enabled');
+    const back = page.locator('.heading.with-back .icon-button');
+    const episode = page.locator('.episode-list .episode > button:first-child').first();
+    const sort = page.getByRole('button', { name: 'Newest first', exact: true });
+    await season.click();
+    await season.focus();
+    await page.keyboard.press('ArrowUp');
+    await expect(refresh).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(info).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(show.first()).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(show.nth(1)).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(back).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(show.nth(1)).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(info).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(refresh).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(season).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(episode).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(page.locator('.season-actions button:enabled').first()).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await expect(sort).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(info).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowUp');
+    await expect(back).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await expect(info).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(sort).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(episode).toBeFocused();
+  }
+});
+
+test('browse header returns to the original content on every media screen', async ({ page }) => {
+  for (const layout of ['', '?layout=tv']) {
+    for (const route of ['movies', 'series', 'youtube', 'live']) {
+      await page.goto('/' + layout + '#' + route);
+      const content = page.locator(route === 'live' ? '.channel-list .channel-row > button:first-child' : '.poster-grid .card-link').first();
+      await content.focus();
+      await page.keyboard.press('ArrowUp');
+      await expect(page.locator('.heading [data-browse-toolbar] :focus')).toHaveCount(1);
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowDown');
+      await expect(content).toBeFocused();
+    }
+  }
+});
+
+test('YouTube channel icons and Watch Next popup match the shared UI', async ({ page }) => {
+  await page.goto('/?layout=tv#youtube/Veritasium');
+  const subscription = page.locator('.subscriptions button').filter({ hasText: 'Veritasium' });
+  const video = page.locator('.youtube-feed .card-link').first();
+  const actions = page.getByRole('group', { name: 'Channel actions' });
+  await expect(actions.locator('svg').first()).toHaveCSS('color', 'rgb(239, 68, 68)');
+  await subscription.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(video).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(actions.getByRole('button', { name: 'Add channel to favorites' })).toBeFocused();
+  await actions.getByRole('button', { name: 'Mark latest watched' }).click();
+  await expect(actions.getByRole('button', { name: 'Mark latest unwatched' })).toBeVisible();
+  await actions.getByRole('button', { name: 'Mark latest unwatched' }).click();
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  const card = page.getByRole('region', { name: 'Watch Next' }).locator('.card-link', { hasText: 'The science of light' });
+  await card.click({ button: 'right' });
+  const dialog = page.getByRole('dialog', { name: 'The science of light' });
+  await expect(dialog.locator('footer button')).toHaveCount(2);
+  await expect(dialog.getByRole('button', { name: 'Mark latest watched' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Remove from Watch Next' }).click();
+  await expect(card).toHaveCount(0);
+  await page.goto('/?layout=tv#youtube/Veritasium');
+  await actions.getByRole('button', { name: 'Add to Watch Next' }).click();
+  await expect(actions.getByRole('button', { name: 'Add to Watch Next' })).toHaveCount(0);
+});
+
+test('live recording uses the same record and stop controls as production', async ({ page }) => {
+  await page.goto('/#live/sky');
+  const record = page.getByRole('button', { name: 'Start recording', exact: true });
+  await expect(record.locator('[data-icon="record"]')).toBeVisible();
+  await record.click();
+  const stop = page.getByRole('button', { name: 'Stop recording', exact: true });
+  await expect(stop.locator('[data-icon="stop-recording"]')).toBeVisible();
+  await stop.click();
+  await expect(stop).toHaveCount(0);
+});
+
+test('category dialog uses a full inset focus ring and immediate save in both layouts', async ({ page }) => {
+  for (const layout of ['', '?layout=tv']) {
+    await page.goto('/' + layout + '#movies');
+    await page.getByRole('button', { name: 'Edit categories' }).click();
+    const editor = page.getByRole('dialog', { name: 'Edit categories' });
+    const checkbox = editor.getByRole('checkbox').first();
+    await page.keyboard.press('Tab');
+    await checkbox.focus();
+    await expect.poll(() => checkbox.evaluate(async (element: Element) => {
+    const row = element.closest('label')!;
+    const list = row.closest('.checkbox-list')!;
+    const style = getComputedStyle(row);
+    const rect = row.getBoundingClientRect(), bounds = list.getBoundingClientRect();
+    return element.matches(':focus-visible') && style.outlineStyle === 'solid' &&
+      parseFloat(style.outlineOffset) <= -parseFloat(style.outlineWidth) &&
+      getComputedStyle(element).outlineStyle === 'none' &&
+      rect.left >= bounds.left && rect.right <= bounds.right;
+  })).toBe(true);
+    const before = await checkbox.isChecked();
+    await page.keyboard.press('Space');
+    await expect(checkbox).toBeChecked({ checked: !before });
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Edit categories' }).click();
+    await expect(checkbox).toBeChecked({ checked: !before });
+    await editor.getByRole('button', { name: 'Done', exact: true }).click();
+  }
+});
+
+test('YouTube aggregate views show one latest upload per channel and no video favorites', async ({page}) => {
+  await page.goto('/#youtube');
+  const feed=page.locator('.youtube-feed');
+  await expect(feed.locator('.card-link').filter({hasText:'The science of light'})).toBeVisible();
+  await expect(feed.locator('.card-link').filter({hasText:'An unexpected discovery'})).toHaveCount(0);
+  await page.locator('.subscriptions button').filter({hasText:'Veritasium'}).click();
+  await expect(feed.locator('.card-link').filter({hasText:'An unexpected discovery'})).toBeVisible();
+  await page.getByRole('button',{name:'Add channel to favorites',exact:true}).click();
+  await page.getByRole('button',{name:'Mark latest watched',exact:true}).click();
+  await page.locator('.subscriptions button').filter({hasText:'Favorites'}).click();
+  await expect(feed.locator('.card-link')).toHaveCount(1);
+  await page.getByRole('button',{name:'Unwatched only',exact:true}).click();
+  await expect(feed.locator('.card-link')).toHaveCount(0);
+});
+
+
+test('favorite removal keeps focus inside the list until it is empty', async ({page}) => {
+  await page.goto('/?layout=tv#favorites');
+  const rows=page.locator('[data-browse-pane="library"] .rows .row');
+  await expect(rows.first()).toBeVisible();
+  while(await rows.count()>1){
+    const first=rows.first(), next=await rows.nth(1).locator('.row-main').textContent();
+    await first.locator('.row-main').focus();
+    await first.locator('button.favorite').click();
+    await expect(rows.first().locator('.row-main')).toHaveText(next);
+    await expect(rows.first().locator('.row-main')).toBeFocused();
+  }
+  await rows.first().locator('.row-main').focus();
+  await rows.first().locator('button.favorite').click();
+  await expect(rows).toHaveCount(0);
+  await expect(page.locator('.library-tabs button:focus, .heading button:focus, .sidebar nav a:focus')).toHaveCount(1);
 });

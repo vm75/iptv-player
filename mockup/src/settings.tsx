@@ -3,7 +3,7 @@ import { Edit3, FolderOpen, MoreHorizontal, RefreshCw, Trash2 } from 'lucide-rea
 import { getMedia, groups, sections, type Section } from './catalog';
 import { matches, type Modal, useSession } from './session';
 import { emptyProfile, toggle, type DownloadStatus, type LibraryMediaType, type Portal } from './store';
-import { Button, Dialog, DownloadGlyph, Empty, Filter, Heading, IconButton, MaterialIcon, Meter, Row, Tabs } from './ui';
+import { Button, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Filter, Heading, IconButton, MaterialIcon, Meter, Row, Tabs } from './ui';
 
 export function ManageCategories() {
   const { profile, updateProfile } = useSession();
@@ -13,7 +13,7 @@ export function ManageCategories() {
   const names = section === 'Live TV' ? ['News', 'Sports', 'Adult', 'Religion', 'Shopping', ...group.values.slice(2).map(([name]) => name)] : [...group.values, ...group.extra].map(([name]) => name);
   return <div className="list-page category-page"><Heading title="Manage Categories" subtitle="Show or hide categories from navigation and search." />
     <Tabs options={sections} value={section} change={value => setSection(value as Section)} /><Filter label="Filter categories..." value={text} change={setText} />
-    <div className="rows">{[group.all, 'Favorites', ...names].filter(name => matches(name, text)).map(name => {
+    <div className="rows">{[group.all, 'Favorites', ...names].filter(name => matches(name, text) && (section !== 'Live TV' || name !== 'Adult' || profile.adultUnlocked)).map(name => {
       const fixed = name === group.all || name === 'Favorites';
       const visible = !profile.excluded[section].includes(name);
       return <Row key={name} title={name} detail={name === group.all ? 'Always shown' : visible ? 'Visible' : 'Excluded'} trailing={
@@ -30,7 +30,7 @@ function ManagementHeading({ title, subtitle, children }: { title: string; subti
 export function Profiles() {
   const { state, setModal, setState } = useSession();
   return <div className="list-page"><ManagementHeading title="Profile Management" subtitle="Manage IPTV profiles, favorites and history per profile."><Button primary onClick={() => setModal({ type: 'profile' })}>+ Add Profile</Button></ManagementHeading>
-    <div className="rows">{state.profiles.map((profile, index) => <Row key={index} title={profile.name} open={() => setState(current => ({ ...current, active: index }))} detail={index === state.active ? 'Active · Last used now' : index === 2 ? 'Last used 1 week ago' : 'Last used 2 days ago'}
+    <div className="rows">{state.profiles.map((profile, index) => <Row key={index} title={profile.name} open={() => setState(current => ({ ...current, active: index, profiles: current.profiles.map(entry => ({ ...entry, adultUnlocked: false })) }))} detail={index === state.active ? 'Active' : 'Switch profile'}
       trailing={<IconButton label={`Edit ${profile.name}`} onClick={() => setModal({ type: 'profile', index })}><Edit3 /></IconButton>} />)}</div>
   </div>;
 }
@@ -161,7 +161,7 @@ function PortalCredentials() {
       parentalPin: value,
       profiles: current.profiles.map(profile => ({
         ...profile,
-        excluded: { ...profile.excluded, 'Live TV': [...new Set([...profile.excluded['Live TV'], 'Adult'])] },
+        adultUnlocked: false,
       })),
     }));
     setNotice(isPin ? 'PIN saved. Adult channels are locked for all profiles.' : 'Demo password reset.');
@@ -266,12 +266,12 @@ export function Downloads() {
     <div className="panel storage"><header><strong>Server storage</strong><strong>240 GB free of 1 TB</strong></header><Meter value={.76} /><small>Server volume · Shared library</small></div>
     <Tabs options={statusTabs.map((name, index): [string, string] => [name, index === 4 ? name : `${name} (${state.downloads.filter(item => index === 0 || item.status === (index === 1 ? 'Downloading' : name)).length})`])} value={tab} change={setTab} />
     <div className="panel download-list">{items.length ? items.map(item => <div className="download-row" key={item.id}>
-      <span className="download-icon"><DownloadGlyph /></span><div><strong>{getMedia(item.mediaId).title}</strong><small>{item.detail}</small></div>
-      <div><span className="accent">{item.status}</span><Meter value={item.percent / 100} /><small>{item.size}</small></div>
+      <span className="download-icon">{item.id.startsWith('recording-') ? <RecordGlyph /> : <DownloadGlyph />}</span><div><strong>{getMedia(item.mediaId).title}</strong><small>{item.detail}</small></div>
+      <div><span className="accent">{item.id.startsWith('recording-') && item.status === 'Downloading' ? 'Recording' : item.status}</span><Meter value={item.percent / 100} /><small>{item.size}</small></div>
       <div className="download-actions"><Button onClick={() => {
         if (item.status === 'Completed') { start(getMedia(item.mediaId)); return; }
-        setState(current => ({ ...current, downloads: item.status === 'Queued' ? current.downloads.filter(entry => entry.id !== item.id) : current.downloads.map(entry => entry.id === item.id ? { ...entry, status: next[item.status] ?? item.status } : entry) }));
-      }}>{item.status === 'Downloading' ? <><MaterialIcon name="pause" />Pause</> : item.status === 'Completed' ? <><MaterialIcon name="play_arrow" />Play</> : item.status === 'Queued' ? <><MaterialIcon name="close" />Cancel</> : item.status === 'Failed' ? <><MaterialIcon name="refresh" />Retry</> : <><MaterialIcon name="play_arrow" />Resume</>}</Button>
+        setState(current => ({ ...current, downloads: item.status === 'Queued' ? current.downloads.filter(entry => entry.id !== item.id) : current.downloads.map(entry => entry.id === item.id ? { ...entry, status: entry.id.startsWith('recording-') && item.status === 'Downloading' ? 'Completed' : next[item.status] ?? item.status } : entry) }));
+      }}>{item.status === 'Downloading' ? item.id.startsWith('recording-') ? <><StopRecordingGlyph />Stop recording</> : <><MaterialIcon name="pause" />Pause</> : item.status === 'Completed' ? <><MaterialIcon name="play_arrow" />Play</> : item.status === 'Queued' ? <><MaterialIcon name="close" />Cancel</> : item.status === 'Failed' ? <><MaterialIcon name="refresh" />Retry</> : <><MaterialIcon name="play_arrow" />Resume</>}</Button>
       <IconButton label={`Delete ${getMedia(item.mediaId).title} download`} onClick={() => setState(current => ({ ...current, downloads: current.downloads.filter(entry => entry.id !== item.id) }))}><Trash2 /></IconButton></div>
     </div>) : <Empty>No downloads in this view</Empty>}</div>
   </div>;
@@ -362,10 +362,9 @@ function PortalEditor({ index, close }: { index?: number; close: () => void }) {
 
 export function ModalView({ modal }: { modal: Modal }) {
   const { profile, updateProfile, setModal, state, setState, download } = useSession();
-  const [hidden, setHidden] = useState(modal.type === 'categories' ? profile.excluded[modal.section] : []);
   const [skip, setSkip] = useState(true);
   const [name, setName] = useState(modal.type === 'profile' && modal.index !== undefined ? state.profiles[modal.index].name : '');
-  const adultWasEnabled = modal.type === 'profile' && modal.index !== undefined && !state.profiles[modal.index].excluded['Live TV'].includes('Adult');
+  const adultWasEnabled = modal.type === 'profile' && modal.index !== undefined && !!state.profiles[modal.index].adultUnlocked;
   const [adultEnabled, setAdultEnabled] = useState(adultWasEnabled);
   const [adultPin, setAdultPin] = useState('');
   const [adultPinError, setAdultPinError] = useState(false);
@@ -374,11 +373,14 @@ export function ModalView({ modal }: { modal: Modal }) {
   if (modal.type === 'categories') {
     const { section } = modal;
     const group = groups[section];
-    const names = (section === 'Live TV' ? [...group.values.slice(0, 6), ...group.extra, ...group.values.slice(6)] : [...group.values, ...group.extra]).map(([value]) => value);
-    return <Dialog title="Manage categories" className="category-dialog" close={close}>
-      <p className="muted">{section} · Choose which categories appear in browsing and search.</p>
-      <div className="checkbox-list">{names.map(value => <label key={value}><input type="checkbox" checked={!hidden.includes(value)} onChange={() => setHidden(toggle(hidden, value))} />{value}<small className={hidden.includes(value) ? 'muted' : 'good'}>{hidden.includes(value) ? 'Excluded' : 'Visible'}</small></label>)}</div>
-      {footer('Apply changes', () => { updateProfile(current => ({ ...current, excluded: { ...current.excluded, [section]: hidden } })); close(); })}
+    const names = [...group.values, ...group.extra].map(([value]) => value).filter(value => section !== 'Live TV' || value !== 'Adult' || profile.adultUnlocked).sort((a,b) => a.localeCompare(b));
+    return <Dialog title="Edit categories" className="category-dialog" close={close}>
+      <p className="muted">{section === 'TV Series' ? 'TV Shows' : section} · Choose which categories appear in browsing and search.</p>
+      <div className="checkbox-list">{names.map(value => {
+        const hidden = profile.excluded[section].includes(value);
+        return <div key={value}><label><input type="checkbox" checked={!hidden} onChange={() => updateProfile(current => ({ ...current, excluded: { ...current.excluded, [section]: toggle(current.excluded[section], value) } }))} />{value}<small className={hidden ? 'muted' : 'good'}>{hidden ? 'Excluded' : 'Visible'}</small></label></div>;
+      })}</div>
+      <footer><Button primary onClick={close}>Done</Button></footer>
     </Dialog>;
   }
   if (modal.type === 'download') {
@@ -409,18 +411,17 @@ export function ModalView({ modal }: { modal: Modal }) {
     }
     setState(current => {
       const entry = index === undefined ? emptyProfile(name.trim()) : current.profiles[index];
-      const excluded = entry.excluded['Live TV'].filter(category => category !== 'Adult');
       const next = {
         ...entry,
         name: name.trim(),
-        excluded: { ...entry.excluded, 'Live TV': adultEnabled ? excluded : [...excluded, 'Adult'] },
+        adultUnlocked: adultEnabled,
       };
       return { ...current, profiles: index === undefined ? [...current.profiles, next] : current.profiles.map((profile, i) => i === index ? next : profile) };
     });
     close();
   }
   return <Dialog title={`${editing ? 'Edit' : 'Add'} profile`} close={close}>
-    <form className="editor" onSubmit={submit}><label>Name<input required value={name} onChange={event => setName(event.target.value)} /></label>
+    <form className="editor" onSubmit={submit}><label>Profile name<input required value={name} onChange={event => setName(event.target.value)} /></label>
       <label className="editor-checkbox"><input type="checkbox" checked={adultEnabled} onChange={event => {
         setAdultEnabled(event.target.checked);
         setAdultPin('');

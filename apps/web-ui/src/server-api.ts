@@ -87,7 +87,7 @@ export type ServerEvent = { topic: string; account?: string; profile?: number; r
 export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null };
 export type YouTubeStatus = { configured: boolean; connected: boolean; can_manage: boolean; pending: boolean; reauthorization_required?: boolean };
 export type YouTubeChannel = { id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_hidden?: boolean; video_count?: number | null };
-export type YouTubeVideo = { id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; favorite?: boolean; automatic_next?: boolean };
+export type YouTubeVideo = { id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; automatic_next?: boolean };
 export type YouTubeLibraryItem = ({kind: 'video'; watched_at?: number | null} & YouTubeVideo) | ({kind: 'channel'} & YouTubeChannel);
 export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean; total?: number | null };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -124,6 +124,7 @@ export class ServerApi {
     const affected = topic === 'favorites' ? ['counts', 'favorites', 'catalog', 'search', 'watch', 'history']
       : topic === 'watch' ? ['history', 'watch', 'series', 'catalog', 'search', 'favorites']
       : topic === 'series' ? ['series', 'history', 'catalog', 'watch', 'search']
+      : topic === 'catchup' ? ['catalog', 'search', 'favorites', 'history', 'watch']
       : topic === 'catalog' ? ['categories', 'counts', 'catalog', 'search', 'favorites', 'history', 'watch', 'series']
       : topic === 'portals' ? ['capabilities', 'categories', 'counts', 'catalog', 'search', 'details', 'epg', 'series', 'favorites', 'history', 'watch']
       : [...cacheable];
@@ -132,6 +133,7 @@ export class ServerApi {
       if (!affected.includes(name)) continue;
       if ((topic === 'watch' || topic === 'series') && name === 'catalog' && path.includes('kind=live')) continue;
       if (topic === 'series' && name === 'catalog' && path.includes('kind=movie')) continue;
+      if (topic === 'catchup' && name === 'catalog' && !path.includes('kind=live')) continue;
       this.reads.delete(path);
     }
   }
@@ -172,15 +174,15 @@ export class ServerApi {
   youtubeConnect() { return this.call<{ url: string; user_code: string; expires_seconds: number }>('POST', endpoint('youtube/connect'), {}); }
   youtubeDisconnect() { return this.call<{ connected: false; revoked: boolean }>('DELETE', endpoint('youtube/connect')); }
   youtubeSubscriptions(page?: string) { return this.call<YouTubePage<YouTubeChannel>>('GET', endpoint('youtube/subscriptions', page ? { page } : undefined)); }
-  youtubeVideos(channel?: string, q?: string, page?: string) {
-    return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/videos', { ...(channel ? { channel } : {}), ...(q ? { q } : {}), ...(page ? { page } : {}) }));
+  youtubeVideos(channel?: string, q?: string, page?: string, favoritesOnly = false) {
+    return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/videos', { ...(channel ? { channel } : {}), ...(q ? { q } : {}), ...(page ? { page } : {}), ...(favoritesOnly ? { favorites_only: true } : {}) }));
   }
   youtubeLibrary(view: 'favorites' | 'history', page?: string) { return this.call<YouTubePage<YouTubeLibraryItem>>('GET', endpoint('youtube/library', {view, ...(page ? {page} : {})})); }
   youtubeQueue() { return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/queue')); }
   changeYouTubeWatchNext(id: string, action: 'hide' | 'restore' | 'latest') { return this.call<{updated: boolean}>('PUT', endpoint('youtube/watch-next'), {id, action}); }
   setYouTubeQueue(id: string, add: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/queue'), { id, add }); }
   setYouTubeWatched(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/watched'), { id, value }); }
-  setYouTubeFavorite(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/favorite'), { id, value }); }
+  setYouTubeChannelFavorite(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/favorite'), { id, value }); }
   parentalStatus() { return this.call<ParentalStatus>('GET', endpoint('parental')); }
   async setParentalPin(pin: string, token: string) {
     const result = await this.call<ParentalStatus>('PUT', endpoint('parental'), { pin, token });
@@ -197,9 +199,6 @@ export class ServerApi {
   }
   clearAdultSession() { this.transport.setAdultSession?.(); this.invalidate(); }
   isAdultUnlocked() { return !!this.transport.getAdultSession?.(); }
-  adultOverride(target: 'category' | 'channel', id: string, protectedValue: boolean | null) {
-    return this.call<{updated: boolean}>('PUT', endpoint('parental/override'), {target, id, protected: protectedValue});
-  }
   passwordStatus() { return this.call<{ configured: boolean; can_reset: boolean }>('GET', endpoint('password')); }
   setPassword(password: string, token: string) { return this.call<{ configured: boolean; can_reset: boolean }>('PUT', endpoint('password'), { password, token }); }
   health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }
@@ -261,6 +260,9 @@ export class ServerApi {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'series', id, watched });
   }
   archive(id: string, date: string) { return this.call<{items: ArchiveProgram[]}>('GET', endpoint('catchup', { id, date })); }
+  catchupChannels() { return this.call<{items: ServerItem[]}>('GET', endpoint('catchup/channels')); }
+  catchupRefreshStatus() { return this.call<{running: boolean}>('GET', endpoint('catchup/refresh')); }
+  refreshCatchup() { return this.call<{running: boolean}>('POST', endpoint('catchup/refresh'), {}); }
   transfers() { return this.call<{items: Transfer[]}>('GET', endpoint('transfers')); }
   enqueueTransfer(selection: TransferSelection) { return this.call<{id?: number; added?: number}>('POST', endpoint('transfers'), selection); }
   changeTransfer(id: number, action: 'stop' | 'retry') { return this.call<{updated: boolean}>('PUT', endpoint('transfers/' + id), { action }); }

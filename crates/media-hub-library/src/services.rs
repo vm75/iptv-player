@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 17 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 19 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -199,10 +199,61 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         PRAGMA user_version=17;")?;
         tx.commit()?;
     }
+    if version < 18 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch("DROP TABLE IF EXISTS adult_overrides;
+            PRAGMA user_version=18;")?;
+        tx.commit()?;
+    }
+    if version < 19 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS archive_availability(
+            scope TEXT NOT NULL, channel TEXT NOT NULL, available INTEGER NOT NULL,
+            PRIMARY KEY(scope,channel));
+            CREATE TABLE IF NOT EXISTS archive_scan(scope TEXT PRIMARY KEY, day TEXT NOT NULL);
+            PRAGMA user_version=19;")?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
 impl Library {
+    pub fn archive_availability(&self) -> Result<Vec<(String,String,bool)>> {
+        let mut stmt = self.db.prepare("SELECT scope,channel,available FROM archive_availability")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        rows.collect()
+    }
+    pub fn set_archive_availability(&self, scope: &str, channel: &str, available: bool) -> Result<()> {
+        self.db.execute("INSERT INTO archive_availability VALUES(?1,?2,?3)
+            ON CONFLICT(scope,channel) DO UPDATE SET available=excluded.available",params![scope,channel,available])?;
+        Ok(())
+    }
+    pub fn archive_scan_day(&self, scope: &str) -> Result<Option<String>> {
+        self.db.query_row("SELECT day FROM archive_scan WHERE scope=?1",[scope],|r|r.get(0)).optional()
+    }
+    pub fn set_archive_scan_day(&self, scope: &str, day: &str) -> Result<()> {
+        self.db.execute("INSERT INTO archive_scan VALUES(?1,?2) ON CONFLICT(scope) DO UPDATE SET day=excluded.day",params![scope,day])?;
+        Ok(())
+    }
+    pub fn archive_clock(&self) -> Result<(String,String,String)> {
+        self.db.query_row("SELECT date('now','localtime'),strftime('%H:%M','now','localtime'),date('now','localtime','-1 day')",[],
+            |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
+    }
+    // Check only real categories enabled by at least one account profile.
+    // A channel belonging to multiple enabled categories is still scanned once.
+    pub fn archive_candidates(&self, account: &str) -> Result<Vec<(String,String)>> {
+        let mut stmt=self.db.prepare("SELECT m.id,m.raw FROM media m
+            WHERE m.account=?1 AND m.kind='live' AND EXISTS(
+                SELECT 1 FROM membership c JOIN profiles p ON p.account=c.account
+                WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id
+                AND c.category!='*' AND NOT EXISTS(
+                    SELECT 1 FROM exclusions x WHERE x.profile=p.id
+                    AND x.kind=c.kind AND x.category=c.category))
+            ORDER BY m.id")?;
+        let rows=stmt.query_map([account],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        rows.collect()
+    }
+
     /// Server authentication only: the binding ties a password to its provisioned grant.
     pub fn client_password(&self, client: &str, binding: &[u8;32]) -> Result<Option<String>> {
         self.db.query_row("SELECT hash FROM client_passwords WHERE client=?1 AND binding=?2",
@@ -458,6 +509,30 @@ mod migration_tests {
     }
 
     #[test]
+    fn archive_scan_respects_union_of_enabled_profile_categories() {
+        let lib=Library::memory().unwrap();
+        let a=lib.profile("portal","Default").unwrap();
+        let b=lib.profile("portal","Other").unwrap();
+        lib.profile("different","Unrelated").unwrap();
+        lib.db.execute_batch("INSERT INTO categories(account,kind,id,name) VALUES
+          ('portal','live','sports','Sports'),('portal','live','news','News'),('portal','live','*','All');
+          INSERT INTO media(account,kind,id,title,raw) VALUES
+          ('portal','live','sports-only','Sports only','{}'),
+          ('portal','live','shared','Shared','{}'),
+          ('portal','live','all-only','All only','{}');
+          INSERT INTO membership VALUES
+          ('portal','live','sports-only','sports'),('portal','live','shared','sports'),
+          ('portal','live','shared','news'),('portal','live','all-only','*');").unwrap();
+        let ids=||lib.archive_candidates("portal").unwrap().into_iter().map(|(id,_)|id).collect::<Vec<_>>();
+        lib.exclude(a,"live","sports",true).unwrap();
+        assert_eq!(ids(),vec!["shared","sports-only"]);
+        lib.exclude(b,"live","sports",true).unwrap();
+        assert_eq!(ids(),vec!["shared"]);
+        lib.exclude(a,"live","news",true).unwrap();
+        lib.exclude(b,"live","news",true).unwrap();
+        assert!(ids().is_empty());
+    }
+    #[test]
     fn legacy_database_preserves_watch_and_is_idempotent() {
         let db=Connection::open_in_memory().unwrap();
         db.execute_batch(include_str!("../schema.sql")).unwrap();
@@ -467,7 +542,19 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db, server_favorites:false, adult_locked:false };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),17);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),19);
+    }
+    #[test]
+    fn v17_upgrade_removes_manual_adult_rules_and_preserves_pin() {
+        let db=Connection::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        db.execute_batch("CREATE TABLE adult_overrides(account TEXT,target TEXT,id TEXT,protected INTEGER);
+            INSERT INTO adult_overrides VALUES('account','category','adult',0);
+            INSERT INTO parental_pin VALUES(1,'saved-pin-hash');
+            PRAGMA user_version=17;").unwrap();
+        migrate(&db).unwrap();
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='adult_overrides'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(db.query_row("SELECT hash FROM parental_pin WHERE singleton=1",[],|r|r.get::<_,String>(0)).unwrap(),"saved-pin-hash");
     }
     #[test]
     fn v2_episode_cache_and_legacy_watch_upgrade_without_losing_state() {

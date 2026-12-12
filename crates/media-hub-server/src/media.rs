@@ -194,7 +194,7 @@ pub async fn search(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
         .await.map_err(|_| Error::internal())?;
     let portal = app.portal(&grant);
     let artwork_base = portal.artwork_base();
-    Ok(Json(json!({"items":rows.into_iter().map(|row| api::entry(&app, row, &artwork_base)).collect::<Vec<_>>(),"limit":limit})))
+    Ok(Json(json!({"items":rows.into_iter().map(|row| api::entry(&app, row, &artwork_base, &portal)).collect::<Vec<_>>(),"limit":limit})))
 }
 
 #[derive(Deserialize)]
@@ -235,7 +235,7 @@ pub async fn favorites(State(app): State<Shared>, headers: HeaderMap, Query(q): 
     Ok(Json(json!(rows.into_iter().map(|r| {
         let progress = progresses.get(&(r.item.kind.clone(), r.item.id.clone())).copied();
         let seasons = if r.item.kind == "series" { season_counts.get(&series_id(&r)).copied() } else { None };
-        api::entry_with_extras(&app, r, &artwork_base, progress, seasons)
+        api::entry_with_extras(&app, r, &artwork_base, &portal, progress, seasons)
     }).collect::<Vec<_>>())))
 }
 
@@ -268,7 +268,7 @@ pub async fn portal_favorites(State(app): State<Shared>, headers: HeaderMap) -> 
         .await.map_err(|_|Error::internal())?;
     let portal = app.portal(&grant);
     let artwork_base = portal.artwork_base();
-    Ok(Json(json!(rows.into_iter().map(|r| api::entry(&app, r, &artwork_base)).collect::<Vec<_>>())))
+    Ok(Json(json!(rows.into_iter().map(|r| api::entry(&app, r, &artwork_base, &portal)).collect::<Vec<_>>())))
 }
 
 #[derive(Deserialize)]
@@ -364,3 +364,4 @@ pub async fn maintain_favorites(app: Shared, grant: Grant) {
         delay=std::time::Duration::from_secs(if complete {300} else {30});
     }
 }
+

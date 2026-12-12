@@ -59,6 +59,8 @@ export function MaterialIcon({ name, className = '' }: { name: MaterialIconName;
 }
 
 export function DownloadGlyph() { return <MaterialIcon name="download" />; }
+export function RecordGlyph() { return <svg className="material-icon recording-glyph" data-icon="record" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="7" fill="#ef5350" /></svg>; }
+export function StopRecordingGlyph() { return <svg className="material-icon recording-glyph" data-icon="stop-recording" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="5" width="14" height="14" rx="1" fill="#ef5350" /></svg>; }
 export function WatchNextGlyph() { return <MaterialIcon name="playlist_add" />; }
 
 export function Filter({ label, value, change }: { label: string; value: string; change: (value: string) => void }) {
@@ -89,6 +91,10 @@ export function Artwork({ item, progress, badge, watched }: { item: Media; progr
     {watched && <span className="watched-badge">Watched</span>}
     {progress !== undefined && <Meter value={progress} />}
   </div>;
+}
+
+export function FavoriteIndicator({ active }: { active: boolean }) {
+  return <span className={`favorite favorite-readonly ${active ? 'is-favorite' : ''}`} role="img" aria-label={active ? 'Favorite' : 'Not a favorite'}><Heart fill={active ? 'currentColor' : 'none'} /></span>;
 }
 
 export function Favorite({ title, active, action }: { title: string; active: boolean; action: () => void }) {
@@ -196,20 +202,46 @@ export function ActionDialog({ title, subtitle, actions, close }: {
 
 export const browsePageSize = 8;
 
-export function BrowseLoadMarker({ shown, total, loadMore }: { shown: number; total: number; loadMore: () => void }) {
+export function BrowseLoadMarker({ shown, total, loadMore, batchSize, busy = false }: {
+  shown: number; total?: number; loadMore: () => void; batchSize?: number; busy?: boolean;
+}) {
   const marker = useRef<HTMLDivElement>(null);
+  const callback = useRef(loadMore);
+  callback.current = loadMore;
+  const triggered = useRef<number | undefined>(undefined);
   useEffect(() => {
     const element = marker.current;
-    if (!element) return;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return;
+    if (!element || busy || triggered.current === shown) return;
+    const pane = element.closest('[data-browse-pane]') ?? element.parentElement;
+    const cards = pane?.querySelectorAll('.poster-grid .card-link, .row-main, .channel-row > button:first-child');
+    const midpoint = batchSize && cards?.length
+      ? cards[Math.max(0, cards.length - Math.ceil(batchSize / 2) - 1)] : undefined;
+    function trigger() {
+      if (triggered.current === shown) return;
+      triggered.current = shown;
       observer.disconnect();
-      loadMore();
-    });
+      callback.current();
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) trigger();
+    }, { rootMargin: '0px' });
     observer.observe(element);
-    return () => observer.disconnect();
-  }, [shown, total, loadMore]);
-  return shown < total ? <div ref={marker} className="browse-load-marker" aria-hidden="true" /> : null;
+    if (midpoint) observer.observe(midpoint);
+    // A scrollbar drag or rapid scroll can skip the midpoint's intersection.
+    function checkPassedMidpoint() {
+      if (!midpoint || !pane || !midpoint.isConnected) return;
+      const bounds = pane.getBoundingClientRect();
+      const bottom = Math.min(window.innerHeight, bounds.bottom);
+      if (bottom > Math.max(0, bounds.top) && midpoint.getBoundingClientRect().top < bottom) trigger();
+    }
+    window.addEventListener('scroll', checkPassedMidpoint, true);
+    checkPassedMidpoint();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('scroll', checkPassedMidpoint, true);
+    };
+  }, [shown, total, batchSize, busy]);
+  return total === undefined || shown < total ? <div ref={marker} className="browse-load-marker" aria-hidden="true" /> : null;
 }
 
 export function Empty({ children = 'No matches found' }: { children?: ReactNode }) {

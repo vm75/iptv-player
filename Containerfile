@@ -13,7 +13,7 @@ COPY apps/desktop/ apps/desktop/
 RUN cargo build --locked --release -p media-hub-server
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 mediahub && useradd -r -u 10001 -g 10001 -d /var/lib/media-hub mediahub \
     && install -d -o 10001 -g 10001 -m 0700 /var/lib/media-hub /media \

@@ -6,7 +6,7 @@ const axes: Record<string, [number, number]> = {
   ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
 };
 const textInputTypes = ['search', 'text', 'password', 'url', 'email', 'number', 'tel'];
-const scrollable = 'main,.rail,.sidebar nav,.channel-list,.phone-queue,.browse-layout > .categories,.browse-layout > section,.live-layout > .categories,.live-preview,.catch-channels,.guide,.settings-nav,.settings-main';
+const scrollable = 'main,.rail,.sidebar nav,.channel-list,.phone-queue,.browse-layout > .categories,.browse-layout > section,.live-layout > .categories,.live-preview,.catch-channels,.catchup-channel-rows,.guide,.settings-nav,.settings-main';
 const surface = () => document.querySelector('dialog[open], .player-overlay, .fixture-fullscreen, .tv-fullscreen') ?? document;
 const controls = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>(selector)].filter(element =>
   element.tabIndex >= 0 && !element.closest('[inert],details:not([open]) > :not(summary)') &&
@@ -14,7 +14,8 @@ const controls = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>(se
 const identity = (element: HTMLElement) =>
   element.dataset.focusId || (element.getAttribute('aria-label') || element.getAttribute('href') || element.textContent?.trim());
 
-function focus(element: HTMLElement, behavior: ScrollBehavior = 'instant') {
+function focus(element: HTMLElement, behavior: ScrollBehavior = 'instant', resolve = true) {
+  if (resolve) element = directionalDestination?.(element) ?? element;
   element.focus({ preventScroll: true });
   element.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior });
 }
@@ -37,10 +38,11 @@ export function deferBrowseRead(run: () => void, delay: number) {
 }
 
 function focusForDirection(element: HTMLElement, behavior: ScrollBehavior = 'instant') {
+  element = directionalDestination?.(element) ?? element;
   directionalOrigin = element.matches('.sidebar nav a') ? captureFocus() : undefined;
   directionalSelection = true;
   try {
-    focus(element, behavior);
+    focus(element, behavior, false);
     if (document.activeElement === element && element.dataset.navigation === 'select-on-focus' &&
         !element.matches('[aria-pressed="true"], [aria-current="page"], :disabled, [aria-disabled="true"]')) element.click();
   } finally { directionalSelection = false; directionalOrigin = undefined; }
@@ -106,11 +108,168 @@ function directionalTarget(active: HTMLElement, candidates: HTMLElement[], [dx, 
   return best;
 }
 
+// Keep repeated vertical movement inside the current collection.
+function verticalCollection(active: HTMLElement) {
+  const catchChannels = active.closest('.catch-channels');
+  if (catchChannels) {
+    // Header controls are single-tap exits, never part of a held scroll.
+    if (active.matches('[data-list-config]')) return { scope: active, items: [active] };
+    if (active.matches('.row-main')) return { scope: catchChannels, items: controls(catchChannels).filter(item => item.matches('.row-main')) };
+  }
+  if (active.closest('dialog[open], .player-overlay, .fixture-fullscreen, .tv-fullscreen, [data-browse-toolbar], .season-actions')) return;
+  const grid = active.closest('.poster-grid');
+  if (grid && active.matches('.card-link')) return { scope: grid, items: controls(grid).filter(item => item.matches('.card-link')) };
+  const row = active.closest('.episode, .catchup-program, .channel-row, .row');
+  if (row) {
+    const scope = row.closest('.episode-list, .guide, .channel-list, .catch-channels, [data-browse-pane="library"], [data-browse-pane="results"], .rows, .list-results') ?? row.parentElement;
+    const rowClass = ['episode', 'catchup-program', 'channel-row', 'row'].find(name => row.classList.contains(name));
+    if (scope && rowClass) return { scope, items: controls(scope).filter(item => item.closest('.' + rowClass) && !item.closest('[data-browse-toolbar]')) };
+  }
+  const list = active.closest('.categories, .season-list, .subscriptions');
+  if (list && active.dataset.navigation === 'select-on-focus')
+    return { scope: list, items: controls(list).filter(item => item.dataset.navigation === 'select-on-focus') };
+}
+
+// Remember only crossings between navigation regions, not individual
+// arrow presses within a grid, list or toolbar.
+const regionSelector = '.season-actions,.season-list header,.season-list,.categories header,.episode-list,.detail-hero .actions,.synopsis-toggle,.heading.with-back,.youtube-channel-actions,.youtube-feed-heading,[data-browse-toolbar],.poster-grid,.list-results,.rows,.rail,.sidebar nav,.profile-control,.settings-nav,.settings-main,[data-browse-pane]';
+const oppositeDirection: Record<string, string> = { ArrowUp: 'ArrowDown', ArrowDown: 'ArrowUp', ArrowLeft: 'ArrowRight', ArrowRight: 'ArrowLeft' };
+function navigationRegion(element: HTMLElement) {
+  return element.closest(regionSelector) ?? element.closest('main');
+}
+function navigationScreen() {
+  return document.querySelector('main .route-view > div:last-child') ?? document.querySelector('main > .heading') ?? document.querySelector('main');
+}
+function rememberControl(element: HTMLElement) {
+  const id = element.dataset.focusId ?? element.getAttribute('aria-label') ?? element.getAttribute('href') ?? element.textContent?.trim();
+  const scroll: { node: HTMLElement; top: number; left: number }[] = [];
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    if (node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth)
+      scroll.push({ node, top: node.scrollTop, left: node.scrollLeft });
+  }
+  return { element, id, region: navigationRegion(element), scroll };
+}
+type RegionOrigin = ReturnType<typeof rememberControl>;
+function availableOrigin(origin: RegionOrigin) {
+  if (!origin.region?.isConnected) return;
+  const candidates = controls(origin.region).filter(element => navigationRegion(element) === origin.region);
+  if (origin.region instanceof HTMLElement && origin.region.matches(selector) && origin.region.tabIndex >= 0 && origin.region.getClientRects().length) candidates.unshift(origin.region);
+  if (origin.element.isConnected && candidates.includes(origin.element)) return origin.element;
+  if (!origin.id) return;
+  const matches = candidates.filter(element => (element.dataset.focusId ?? element.getAttribute('aria-label') ?? element.getAttribute('href') ?? element.textContent?.trim()) === origin.id);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+let directionalDestination: ((target: HTMLElement) => HTMLElement) | undefined;
+
+
+// Restore focus after a mutation removes a focused media item (including
+// actions performed in a modal). Keep the next surviving item, then the
+// previous one; never move to an unrelated section simply by DOM index.
+const recoveryCollections = [
+  ['.poster-grid, .rail', '.card', '.card-link'],
+  ['.episode-list', '.episode', 'button'],
+  ['.guide', '.catchup-program', '.program'],
+  ['.channel-list', '.channel-row', 'button'],
+  ['.catch-channels, .list-results, .rows, [data-browse-pane="library"], [data-browse-pane="results"], .settings-main, .saved-connections', '.row', '.row-main'],
+  ['.download-list', '.download-row', 'button'],
+  ['.youtube-subscriptions, .subscriptions', '.subscription-row', 'button'],
+  ['.categories, .season-list, .subscriptions', '[data-navigation="select-on-focus"]', ''],
+] as const;
+function installRemovalRecovery(recover: (target: HTMLElement, select: boolean) => void) {
+  type Snapshot = { screen: Element | null; route: string; scope: Element; pane: Element | null;
+    scopeSelector: string; itemSelector: string; primarySelector: string; item: HTMLElement;
+    active: HTMLElement; index: number; entries: HTMLElement[]; keys: string[] };
+  let saved: Snapshot | undefined;
+  let timer: number | undefined;
+  function primary(item: HTMLElement, query: string) {
+    const available = controls(item);
+    if (item.matches(selector) && item.tabIndex >= 0 && item.getClientRects().length) return item;
+    return available.find(control => query && control.matches(query)) ?? available[0];
+  }
+  function key(item: HTMLElement, query: string) {
+    // Identity lookup does not measure every item in a long collection.
+    const control = item.matches(selector) ? item : item.querySelector<HTMLElement>(query || selector) ?? item.querySelector<HTMLElement>(selector);
+    return control?.dataset.focusId ?? control?.getAttribute('aria-label') ?? control?.textContent?.trim() ?? item.textContent?.trim() ?? '';
+  }
+  function capture(target: HTMLElement) {
+    if (target.closest('dialog, .player-overlay, .tv-fullscreen, .fixture-fullscreen')) return;
+    saved = undefined;
+    for (const [scopeSelector,itemSelector,primarySelector] of recoveryCollections) {
+      const item = target.closest<HTMLElement>(itemSelector);
+      const scope = item?.closest(scopeSelector);
+      if (!item || !scope || scope === item) continue;
+      const entries = [...scope.querySelectorAll<HTMLElement>(itemSelector)].filter(candidate => candidate.closest(scopeSelector) === scope);
+      const index = entries.indexOf(item);
+      if (index < 0) continue;
+      saved = {screen:navigationScreen(),route:location.hash,scope,pane:scope.closest('[data-browse-pane],.shelf,.settings-main'),
+        scopeSelector,itemSelector,primarySelector,item,active:target,index,entries,keys:entries.map(entry=>key(entry,primarySelector))};
+      return;
+    }
+  }
+  const onFocus = (event: FocusEvent) => { if (event.target instanceof HTMLElement && event.target !== document.body) capture(event.target); };
+  const onPointer = (event: PointerEvent) => {
+    if (!(event.target instanceof Element) || event.target.closest('dialog')) return;
+    const target=event.target.closest<HTMLElement>('button,a[href],[role="button"]');
+    if (target) capture(target);
+    else saved=undefined;
+  };
+  function restore() {
+    const snapshot=saved;
+    if (!snapshot || document.querySelector('dialog[open], .player-overlay, .tv-fullscreen, .fixture-fullscreen')) return;
+    if (snapshot.route!==location.hash || snapshot.screen!==navigationScreen()) { saved=undefined; return; }
+    const active=document.activeElement;
+    if (active && active!==document.body && active!==document.documentElement) return;
+    if (snapshot.active.isConnected && snapshot.item.isConnected && snapshot.active.getClientRects().length && !snapshot.active.matches(':disabled')) return;
+    const scope=snapshot.scope.isConnected ? snapshot.scope :
+      snapshot.pane?.isConnected ? (snapshot.pane.matches(snapshot.scopeSelector) ? snapshot.pane : snapshot.pane.querySelector(snapshot.scopeSelector)) : null;
+    const entries=scope ? [...scope.querySelectorAll<HTMLElement>(snapshot.itemSelector)].filter(candidate=>candidate.closest(snapshot.scopeSelector)===scope) : [];
+    const targetAt=(index:number) => {
+      const old=snapshot.entries[index], id=snapshot.keys[index];
+      const entry=entries.includes(old) ? old : id ? entries.find(candidate=>key(candidate,snapshot.primarySelector)===id) : undefined;
+      return entry && primary(entry,snapshot.primarySelector);
+    };
+    let target=targetAt(snapshot.index);
+    for(let i=snapshot.index+1;!target && i<snapshot.entries.length;i++) target=targetAt(i);
+    for(let i=snapshot.index-1;!target && i>=0;i--) target=targetAt(i);
+    target ??= entries.length ? primary(entries[Math.min(snapshot.index,entries.length-1)],snapshot.primarySelector) : undefined;
+    if(target) { recover(target,true); return; }
+    // A loading placeholder is not an empty collection. Let the final
+    // result settle before falling back to its controlling navigation.
+    const parent=snapshot.pane?.isConnected ? snapshot.pane : scope;
+    if(parent?.querySelector('[role="status"]') && /loading/i.test(parent.querySelector('[role="status"]')?.textContent ?? '')) return;
+    const main=document.querySelector('main');
+    const category=main?.querySelector('[data-browse-pane="categories"]');
+    const parentControl=(parent && controls(parent).find(control=>control.hasAttribute('data-list-config') || control.closest('header,[data-browse-toolbar]')))
+      ?? (category && category!==parent ? controls(category).find(control=>control.matches('[aria-pressed="true"],.selected > button')) : undefined)
+      ?? (main && controls(main).find(control=>control.closest('.library-tabs') && control.getAttribute('aria-pressed')==='true'))
+      ?? (main && controls(main).find(control=>control.closest('.heading,[data-browse-toolbar="heading"],.library-tabs,.season-list')))
+      ?? document.querySelector<HTMLElement>('.sidebar nav [aria-current="page"]');
+    saved=undefined;
+    if(parentControl) recover(parentControl,false);
+  }
+  const observer=new MutationObserver(()=>{
+    if(!saved) return;
+    if(timer===undefined) timer=window.setTimeout(()=>{timer=undefined;restore();},50);
+  });
+  observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open','disabled','hidden']});
+  window.addEventListener('focusin',onFocus);
+  window.addEventListener('pointerdown',onPointer,true);
+  return ()=>{observer.disconnect();window.clearTimeout(timer);window.removeEventListener('focusin',onFocus);window.removeEventListener('pointerdown',onPointer,true);};
+}
+
 export function useDirectionalFocus() {
   useEffect(() => {
+    const cleanupRecovery = installRemovalRecovery((target, select) => select ? focusForDirection(target) : focus(target));
     const toolbarOrigins = new WeakMap<Element, HTMLElement>();
     const paneOrigins = new WeakMap<Element, HTMLElement>();
     const playbackOrigins = new WeakMap<Element, HTMLElement>();
+    let lastGridFocus: { pane: Element; id?: string } | undefined;
+    function rememberFocus(event: FocusEvent) {
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      const pane = target.closest('[data-browse-pane="results"]');
+      lastGridFocus = pane && target.closest('.poster-grid') ? { pane, id: target.dataset.focusId } : undefined;
+    }
     let paneObserver: MutationObserver | undefined;
     let paneTimer: number | undefined;
     function cancelPaneEntry() {
@@ -218,7 +377,7 @@ export function useDirectionalFocus() {
         function move(target?: HTMLElement | null) {
           event.preventDefault();
           if (!target) return;
-          (axis ? focusForDirection : focus)(target, event.repeat ? 'instant' : isTv ? 'smooth' : 'instant');
+          (axis ? focusForDirection : focus)(target, 'instant');
         }
 
         function enterPane(destination?: Element | null) {
@@ -256,33 +415,57 @@ export function useDirectionalFocus() {
         if (axis && category?.matches('.catch-channels') && result?.matches('.guide')) {
           const [horizontal, vertical] = axis;
           const dates = result.querySelector('.dates');
-          const selectedChannel = category.querySelector<HTMLElement>('.selected .row-main')
-            ?? category.querySelector<HTMLElement>('.row-main');
-          const firstRecordingControl = result.querySelector<HTMLElement>('.program, [role="alert"] button');
-
+          const channels = controls(category).filter(item => item.matches('.row-main'));
+          const selectedChannel = channels.find(item => item.getAttribute('aria-pressed') === 'true') ?? channels[0];
+          const refresh = category.querySelector<HTMLElement>('[data-list-config]');
+          const programs = controls(result).filter(item => item.matches('.program'));
+          const firstRecording = programs[0];
+          const rows = [...result.querySelectorAll('.catchup-program')];
           if (toolbar && toolbar === top) {
             const origin = toolbarOrigins.get(toolbar);
-            return move(vertical > 0 ? (origin?.isConnected ? origin : selectedChannel) : undefined);
+            return move(vertical > 0 ? (origin?.isConnected ? origin : refresh ?? selectedChannel) : undefined);
           }
-          if (category.contains(active) && horizontal > 0) {
-            if (firstRecordingControl) return enterPane(result);
-            paneOrigins.set(result, active);
-            return enterToolbar(dates);
+          if (active === refresh) {
+            if (vertical > 0) return move(channels[0]);
+            if (vertical < 0) return enterToolbar();
+            return move(horizontal < 0 ? sidebarEntry : undefined);
           }
-          if (dates && toolbar === dates && vertical > 0) {
+          if (category.contains(active)) {
+            if (horizontal < 0) return move(sidebarEntry);
+            if (horizontal > 0) {
+              // No deferred entry, date fallback, or error-button fallback.
+              // A new Right press is required once recordings are ready.
+              if (!firstRecording || result.getAttribute('aria-busy') === 'true') return move();
+              paneOrigins.set(result, active);
+              return move(firstRecording);
+            }
+            const rowControl = active.closest('.row')?.querySelector<HTMLElement>('.row-main');
+            const index = rowControl ? channels.indexOf(rowControl) : -1;
+            if (index === 0 && vertical < 0) return move(refresh);
+            return move(index >= 0 ? channels[index + vertical] : undefined);
+          }
+          if (dates && toolbar === dates) {
+            if (horizontal) {
+              const buttons = controls(dates);
+              return move(buttons[buttons.indexOf(active) + horizontal]);
+            }
+            if (vertical < 0) return enterToolbar();
+            if (result.getAttribute('aria-busy') === 'true' || !firstRecording) return move();
             const origin = toolbarOrigins.get(dates);
-            if (firstRecordingControl) return move(origin && result.contains(origin) ? origin : firstRecordingControl);
-            const channelOrigin = paneOrigins.get(result);
-            return move(channelOrigin?.isConnected ? channelOrigin : selectedChannel);
+            return move(origin?.isConnected && origin.closest('.catchup-program') ? origin : firstRecording);
           }
-          if (result.contains(active) && !toolbar) {
+          if (result.contains(active)) {
             const row = active.closest('.catchup-program');
-            if (vertical < 0 && !row?.previousElementSibling?.matches('.catchup-program')) return enterToolbar(dates);
+            if (!row) return move(horizontal < 0 ? selectedChannel : undefined);
             if (horizontal < 0) {
               const origin = paneOrigins.get(result);
-              return move(origin?.isConnected ? origin : selectedChannel);
+              return move(origin?.isConnected && category.contains(origin) ? origin : selectedChannel);
             }
-            if (horizontal > 0) return move(row ? directionalTarget(active, controls(row), axis, true) : undefined);
+            if (horizontal > 0) return move(directionalTarget(active, controls(row), axis, true));
+            const index = rows.indexOf(row);
+            if (index === 0 && vertical < 0) return enterToolbar(dates);
+            const adjacent = rows[index + vertical];
+            return move(adjacent ? nearestByX(active, controls(adjacent)) : undefined);
           }
         }
 
@@ -296,8 +479,10 @@ export function useDirectionalFocus() {
           if (event.key === 'ArrowDown' || event.key === 'Escape' || event.key === 'BrowserBack') {
             const origin = toolbarOrigins.get(toolbar);
             const content = toolbar.getAttribute('data-browse-toolbar') === 'results'
-              ? result : toolbar.closest('[data-browse-pane]') ?? category ?? result ?? main;
-            const fallback = content && controls(content).find(item => !item.closest('[data-browse-toolbar]') && !item.hasAttribute('data-list-config'));
+              ? result : toolbar.closest('[data-browse-pane]') ?? result ?? category ?? main;
+            const contentControls = content ? controls(content).filter(item => !item.closest('[data-browse-toolbar]') && !item.hasAttribute('data-list-config')) : [];
+            const fallback = contentControls.find(item => item.matches('.channel-row.selected > button:first-child, [data-navigation="select-on-focus"][aria-pressed="true"]'))
+              ?? contentControls.find(item => item.matches('.card-link, .row-main, .channel-row > button:first-child, .program')) ?? contentControls[0];
             const resultsFallback = toolbar !== libraryTabs && libraryTabs
               ? controls(libraryTabs).find(item => item.getAttribute('aria-pressed') === 'true') : undefined;
             return move(origin?.isConnected && origin.getClientRects().length ? origin : resultsFallback ?? fallback ?? sidebarEntry);
@@ -414,6 +599,16 @@ export function useDirectionalFocus() {
             return move(items[index + vertical]);
           }
 
+          // A grid advances by actual rows, never to another card in the same row.
+          const grid = active.closest('.poster-grid');
+          if (vertical && grid) {
+            const rows = visualRows(items.filter(item => grid.contains(item)));
+            const index = rows.findIndex(row => row.includes(active));
+            const nextRow = rows[index + vertical];
+            if (index >= 0 && nextRow) return move(nearestByX(active, nextRow));
+            if (index >= 0 && vertical > 0) return move();
+            if (index >= 0 && vertical < 0) return enterToolbar(pane.querySelector('[data-browse-toolbar]') ?? top);
+          }
           const next = directionalTarget(active, items, axis, !!horizontal);
           if (next) return move(next);
           if (horizontal < 0) {
@@ -431,7 +626,13 @@ export function useDirectionalFocus() {
       if (!isTv && active instanceof HTMLSelectElement) return;
       const candidates = controls(surface());
       if (!candidates.includes(active)) {
-        if (candidates[0]) focusForDirection(candidates[0]);
+        // Never auto-activate a sidebar link when a card loses focus.
+        const remembered = lastGridFocus?.pane.isConnected ? lastGridFocus : undefined;
+        const pane = remembered?.pane ?? document.querySelector('main [data-browse-pane="results"]');
+        const cards = pane ? controls(pane).filter(item => item.matches('.card-link, .row-main')) : [];
+        const target = cards.find(item => item.dataset.focusId === remembered?.id) ?? cards[0];
+        if (target) focus(target);
+        else if (!pane && candidates[0]) focus(candidates[0]);
         event.preventDefault();
         return;
       }
@@ -526,6 +727,39 @@ export function useDirectionalFocus() {
       const detailActionButtons = actionBar ? candidates.filter(element => actionBar.contains(element)) : [];
       const showEpisodeLayout = document.querySelector('.episode-layout');
       const backToShows = candidates.find(element => element.matches('.heading.with-back .icon-button'));
+      // Series vertical navigation is explicit, independent of visual geometry.
+      // The season toolbar is a separate tier from episode rows.
+      if (showEpisodeLayout) {
+        const seasonMenu = showEpisodeLayout.querySelector('.season-actions');
+        const seasonButtons = seasonMenu ? controls(seasonMenu) : [];
+        const firstRow = showEpisodeLayout.querySelector('.episode-list :is(.row, .episode)');
+        const firstEpisodeButton = firstRow ? controls(firstRow)[0] : undefined;
+        const moveTier = (target?: HTMLElement | null) => {
+          event.preventDefault();
+          if (target) focus(target);
+        };
+        if (active === backToShows && dy < 0) { moveTier(); return; }
+        if (detailsToolbar && dy > 0) {
+          moveTier(showMore ?? seasonButtons[0] ?? firstEpisodeButton); return;
+        }
+        if (seasonMenu?.contains(active)) {
+          if (dx) moveTier(seasonButtons[seasonButtons.indexOf(active) + dx]);
+          else if (dy < 0) moveTier(showMore ?? detailActionButtons[0] ?? backToShows);
+          else if (dy > 0) moveTier(firstEpisodeButton);
+          return;
+        }
+        if (episodeRow && dy) {
+          const adjacent = dy < 0 ? episodeRow.previousElementSibling : episodeRow.nextElementSibling;
+          if (adjacent?.matches('.row, .episode')) {
+            const buttons = controls(adjacent);
+            const index = Math.max(0, controls(episodeRow).indexOf(active));
+            moveTier(buttons[Math.min(index, buttons.length - 1)]);
+          } else if (dy < 0) moveTier(seasonButtons[0] ?? showMore ?? detailActionButtons[0] ?? backToShows);
+          else moveTier();
+          return;
+        }
+        if (active === showMore && dy > 0) { moveTier(seasonButtons[0] ?? firstEpisodeButton); return; }
+      }
       if ((showEpisodeLayout || movieDetails) && active === backToShows && dy > 0) {
         if (detailActionButtons[0]) focus(detailActionButtons[0]);
         event.preventDefault();
@@ -541,18 +775,6 @@ export function useDirectionalFocus() {
         if (previous) { focusForDirection(previous); event.preventDefault(); return; }
         const refresh = candidates.find(element => element.matches('.season-list header .icon-button'));
         const target = active === refresh ? showMore ?? detailActionButtons[0] ?? backToShows : refresh ?? showMore ?? detailActionButtons[0] ?? backToShows;
-        if (target) focus(target);
-        event.preventDefault();
-        return;
-      }
-      if (episodeLayout && dy < 0 && episodeList) {
-        if (episodeRow?.previousElementSibling?.matches('.row, .episode')) {
-          const previous = controls(episodeRow.previousElementSibling);
-          const index = controls(episodeRow).indexOf(active);
-          const target = previous[Math.min(Math.max(index, 0), previous.length - 1)];
-          if (target) { focus(target); event.preventDefault(); return; }
-        }
-        const target = showMore ?? detailActionButtons[0] ?? backToShows;
         if (target) focus(target);
         event.preventDefault();
         return;
@@ -590,12 +812,118 @@ export function useDirectionalFocus() {
       }
 
       const best = directionalTarget(active, candidates, axis);
-      if (best) focusForDirection(best, event.repeat ? 'instant' : isTv ? 'smooth' : 'instant');
+      if (best) focusForDirection(best, 'instant');
       if (best || dx || isTv) event.preventDefault();
     }
-    window.addEventListener('keydown', navigate);
+    let memoryScreen: Element | null = null;
+    let regionOrigins = new WeakMap<Element, Map<string, RegionOrigin>>();
+    function runNavigation(event: KeyboardEvent) {
+      const reverse = oppositeDirection[event.key];
+      const active = document.activeElement;
+      if (!reverse || !(active instanceof HTMLElement) || event.defaultPrevented ||
+          event.altKey || event.ctrlKey || event.metaKey ||
+          active.closest('dialog[open], .player-overlay, .fixture-fullscreen, .tv-fullscreen') ||
+          document.querySelector('dialog[open], .player-overlay, .fixture-fullscreen, .tv-fullscreen')) {
+        navigate(event); return;
+      }
+      // Catch-up owns its strict directional graph. Generic reverse-region
+      // memory must not override a blocked edge or jump into the date strip.
+      if (active.closest('.catch-layout, .page-catch-up .heading, .page-catchup .heading')) {
+        navigate(event); return;
+      }
+      const screen = navigationScreen();
+      if (screen !== memoryScreen) { memoryScreen = screen; regionOrigins = new WeakMap(); }
+      const region = navigationRegion(active);
+      if (!screen || !region) { navigate(event); return; }
+      const source = rememberControl(active);
+      const origin = regionOrigins.get(region)?.get(event.key);
+      let proposed = false;
+      function restoreOrigin() {
+        const target = origin && availableOrigin(origin);
+        if (!target || !origin) return;
+        for (const { node, top, left } of origin.scroll) {
+          if (node.isConnected) { node.scrollTop = top; node.scrollLeft = left; }
+        }
+        return target;
+      }
+      const previousResolver = directionalDestination;
+      directionalDestination = target => {
+        proposed = true;
+        // Inside a region the normal navigation rules always win.
+        return navigationRegion(target) === region ? target : restoreOrigin() ?? target;
+      };
+      try {
+        navigate(event);
+        // Some branches intentionally have no default exit in one direction.
+        // A remembered reverse crossing still makes that exit available.
+        if (!proposed && event.defaultPrevented && document.activeElement === active && origin) {
+          const target = restoreOrigin();
+          if (target) focusForDirection(target);
+        }
+      } finally { directionalDestination = previousResolver; }
+      const target = document.activeElement;
+      const destination = target instanceof HTMLElement ? navigationRegion(target) : null;
+      if (destination && destination !== region && navigationScreen() === screen) {
+        const paths = regionOrigins.get(destination) ?? new Map<string, RegionOrigin>();
+        paths.set(reverse, source);
+        regionOrigins.set(destination, paths);
+      }
+    }
+
+    // At a collection boundary, wait for keyup to distinguish a tap from
+    // the beginning of a hold. Repeated keydowns cancel the pending exit.
+    let held: { key: string; scope: Element; origin: HTMLElement; pendingExit: boolean; repeated: boolean } | undefined;
+    function clearHold() { held = undefined; }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) {
+        if (held && event.key !== held.key) clearHold();
+        runNavigation(event);
+        return;
+      }
+      const active = document.activeElement;
+      const collection = active instanceof HTMLElement ? verticalCollection(active) : undefined;
+      if (held?.key !== event.key) clearHold();
+      if (event.repeat && held) {
+        held.repeated = true;
+        held.pendingExit = false;
+        if (!collection || collection.scope !== held.scope) {
+          event.preventDefault();
+          return;
+        }
+      }
+      if (!collection || !(active instanceof HTMLElement)) { runNavigation(event); return; }
+      const rows = visualRows(collection.items);
+      const index = rows.findIndex(row => row.includes(active));
+      if (index < 0) { runNavigation(event); return; }
+      const adjacent = rows[index + (event.key === 'ArrowUp' ? -1 : 1)];
+      if (!held || !event.repeat) held = {
+        key: event.key, scope: collection.scope, origin: active, pendingExit: !adjacent && !event.repeat, repeated: event.repeat
+      };
+      if (event.repeat) {
+        event.preventDefault();
+        const target = adjacent && nearestByX(active, adjacent);
+        if (target) focusForDirection(target);
+        return;
+      }
+      if (!adjacent) { event.preventDefault(); return; }
+      runNavigation(event);
+    }
+    function handleKeyUp(event: KeyboardEvent) {
+      if (held?.key !== event.key) return;
+      const previous = held;
+      clearHold();
+      if (previous.pendingExit && !previous.repeated && previous.origin.isConnected && document.activeElement === previous.origin) {
+        event.preventDefault();
+        runNavigation(new KeyboardEvent('keydown', { key: event.key, cancelable: true }));
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', clearHold);
+    window.addEventListener('pointerdown', clearHold);
+    window.addEventListener('focusin', rememberFocus);
     window.addEventListener('pointerdown', cancelPaneEntry);
-    return () => { cancelPaneEntry(); window.removeEventListener('keydown', navigate); window.removeEventListener('pointerdown', cancelPaneEntry); };
+    return () => { cleanupRecovery(); cancelPaneEntry(); window.removeEventListener('focusin', rememberFocus); window.removeEventListener('keydown', handleKeyDown); window.removeEventListener('keyup', handleKeyUp); window.removeEventListener('blur', clearHold); window.removeEventListener('pointerdown', clearHold); window.removeEventListener('pointerdown', cancelPaneEntry); };
   }, []);
 }
 

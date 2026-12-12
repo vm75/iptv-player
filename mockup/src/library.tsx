@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { BrowseOrderControls, type BrowseSort } from './browse-order';
-import { Check, Clapperboard, Eye, EyeOff, Film, Grid2X2, Heart, List, ListVideo, MoreHorizontal, Play, RefreshCw, Settings, Tv } from 'lucide-react';
-import { channels, episodes, getMedia, groups, media, movies, recentChannels, series, titleDetails, type Media, type Section } from './catalog';
+import { Check, Clapperboard, Clock, Eye, EyeOff, Film, Grid2X2, Heart, List, ListVideo, Play, RefreshCw, Settings, Tv } from 'lucide-react';
+import { channels, clock, episodes, getMedia, groups, media, movies, recentChannels, series, titleDetails, videos, type Media, type Section } from './catalog';
 import { matches, useSession } from './session';
-import { ActionDialog, Artwork, browsePageSize, Button, Card, Dialog, DownloadGlyph, Empty, Favorite, Filter, Heading, IconButton, Row, Shelf, BrowseLoadMarker, Tabs, WatchNextGlyph } from './ui';
+import { ActionDialog, Artwork, browsePageSize, Button, Card, Dialog, DownloadGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Row, Shelf, BrowseLoadMarker, Tabs, WatchNextGlyph } from './ui';
 
 const defaultWatchNext = ['westworld', 'calculus', 'succession', 'mandalorian', 'slow', 'expanse', 'thrones'];
 
@@ -13,8 +13,8 @@ export function useCards() {
     options.favorite || options.menu ? <BrowseCard key={item.id} item={item} open={() => open(item)}
       active={profile.favorites.includes(item.id)} favorite={() => favorite(item.id)} caption={options.caption} progress={options.progress} watched={options.watched} menu={options.menu} showFavoriteIndicator={!!options.favorite} />
       : <Card key={item.id} item={item} open={() => options.play ? start(item) : open(item)}
-        active={profile.favorites.includes(item.id)} favorite={options.favorite ? () => favorite(item.id) : undefined}
-        caption={options.caption} progress={options.progress} />;
+        active={item.kind !== 'YouTube' && profile.favorites.includes(item.id)} favorite={options.favorite && item.kind !== 'YouTube' ? () => favorite(item.id) : undefined}
+        caption={options.caption} progress={options.progress} watched={options.watched} />;
 }
 
 function BrowseCard({ item, open, active, favorite, caption, progress, watched, menu, showFavoriteIndicator }: {
@@ -25,7 +25,7 @@ function BrowseCard({ item, open, active, favorite, caption, progress, watched, 
   const close = () => setOpenMenu(false);
   function markNextWatched() {
     if (item.kind !== 'TV Series') {
-      updateProfile(current => ({ ...current, progress: { ...current.progress, [item.id]: 1 } }));
+      updateProfile(current => ({ ...current, progress: { ...current.progress, [item.id]: 1 }, history: item.kind === 'YouTube' ? [...new Set([item.id, ...current.history])] : current.history }));
       close();
       return;
     }
@@ -43,10 +43,10 @@ function BrowseCard({ item, open, active, favorite, caption, progress, watched, 
   const actions = [
     ...(menu === 'continue' ? [{ label: 'Mark as watched', primary: true, run: () => { updateProfile(current => ({ ...current, progress: { ...current.progress, [item.id]: 1 } })); close(); } }] : []),
     ...(menu === 'next' ? [
-      { label: item.kind === 'TV Series' ? 'Mark next episode watched' : 'Mark as watched', primary: true, run: markNextWatched },
-      { label: 'Remove from Watch Next', run: () => { updateProfile(current => ({ ...current, watchNext: (current.watchNext ?? (current.name === 'Personal' ? defaultWatchNext : [])).filter(id => id !== item.id) })); close(); } },
+      { label: item.kind === 'TV Series' ? 'Mark next episode watched' : item.kind === 'YouTube' ? 'Mark latest watched' : 'Mark as watched', primary: true, run: markNextWatched },
+      { label: 'Remove from Watch Next', run: () => { updateProfile(current => item.kind === 'YouTube' ? ({ ...current, youtubeHiddenChannels: [...new Set([...(current.youtubeHiddenChannels ?? []), item.category])] }) : ({ ...current, watchNext: (current.watchNext ?? (current.name === 'Personal' ? defaultWatchNext : [])).filter(id => id !== item.id) })); close(); } },
     ] : []),
-    { label: active ? 'Remove from favorites' : 'Add to favorites', primary: menu !== 'continue' && menu !== 'next', run: () => { favorite(); close(); } },
+    ...(item.kind === 'YouTube' ? [] : [{ label: active ? 'Remove from favorites' : 'Add to favorites', primary: menu !== 'continue' && menu !== 'next', run: () => { favorite(); close(); } }]),
     ...(!menu && profile.watchNext?.includes(item.id) ? [{ label: 'Remove from Watch Next', run: () => { updateProfile(current => ({ ...current, watchNext: (current.watchNext ?? []).filter(id => id !== item.id) })); close(); } }] : []),
   ];
   const mediaLabel = item.kind === 'Movies' ? 'Movie' : item.kind === 'YouTube' ? 'YouTube' : item.kind === 'Live TV' ? 'Live TV' : 'TV show';
@@ -54,7 +54,7 @@ function BrowseCard({ item, open, active, favorite, caption, progress, watched, 
     : menu === 'next' ? `${mediaLabel} · Watch Next`
     : item.kind === 'Live TV' ? 'Live TV · Recently opened'
     : item.kind === 'YouTube' ? `YouTube · ${item.category}` : `${item.kind === 'Movies' ? 'Movie' : 'TV show'}${item.category ? ` · ${item.category}` : ''}`;
-  return <><Card item={item} open={open} active={active} caption={caption} progress={progress} watched={watched} passiveFavorite={showFavoriteIndicator} onHold={() => setOpenMenu(true)} />
+  return <><Card item={item} open={open} active={item.kind !== 'YouTube' && active} caption={caption} progress={progress} watched={watched} passiveFavorite={item.kind !== 'YouTube' && showFavoriteIndicator} onHold={() => setOpenMenu(true)} />
     {openMenu && <ActionDialog title={item.title} subtitle={subtitle} close={close} actions={actions} />}</>;
 }
 
@@ -64,7 +64,8 @@ export function Home() {
   const recent = profile.recentChannels ?? (profile.name === 'Personal' ? recentChannels : []);
   const resume = [...new Set(['breaking', 'light', 'dune', 'stranger', 'hidden', ...profile.history])];
   const tracked = profile.watchNext ?? (profile.name === 'Personal' ? defaultWatchNext : []);
-  const next = tracked.map(id => ({ id, episode: ({ westworld: 'S2 E4', succession: 'S3 E5', mandalorian: 'S2 E7', expanse: 'S2 E5', thrones: 'S1 E1' } as Record<string, string>)[id] ?? '' }));
+  const latestUploads = videos.filter((item, index) => videos.findIndex(v => v.category === item.category) === index && (profile.progress[item.id] ?? 0) < 1 && !(profile.youtubeHiddenChannels ?? []).includes(item.category));
+  const next = [...new Set([...tracked.filter(id => getMedia(id).kind !== 'YouTube'), ...latestUploads.map(item => item.id)])].map(id => ({ id, episode: ({ westworld: 'S2 E4', succession: 'S3 E5', mandalorian: 'S2 E7', expanse: 'S2 E5', thrones: 'S1 E1' } as Record<string, string>)[id] ?? '' }));
   const continuing = resume.map(getMedia).filter(item => visible(item) && profile.progress[item.id] > 0 && profile.progress[item.id] < 1 && (item.kind !== 'YouTube' || (state.google && state.includeContinue)));
   return <div className="home"><Heading title="Home" />
     <Shelf title="Recently Opened Channels">{recent.length ? recent.map(getMedia).filter(visible).map(item => card(item, { menu: 'favorite' })) : <Empty>No channels opened yet</Empty>}</Shelf>
@@ -80,9 +81,9 @@ export function Categories({ section, value, change }: { section: Section; value
   const { profile, setModal } = useSession();
   const group = groups[section];
   const count = { 'Live TV': 24, Movies: 58, 'TV Series': 42 }[section];
-  const rows: [string, string][] = [[group.all, group.total], ['Favorites', group.favorites], ...[...group.values, ...group.extra].filter(([key]) => !profile.excluded[section].includes(key))];
+  const rows: [string, string][] = [[group.all, group.total], ['Favorites', group.favorites], ...[...group.values, ...group.extra].filter(([key]) => !profile.excluded[section].includes(key) && (section !== 'Live TV' || key !== 'Adult' || profile.adultUnlocked))];
   return <aside className="panel categories" data-browse-pane="categories">
-    <header><h3>Categories ({count})</h3><IconButton data-list-config label={`Manage ${section} categories`} onClick={() => setModal({ type: 'categories', section })}><Settings /></IconButton></header>
+    <header><h3>Categories ({count})</h3><IconButton data-list-config label="Edit categories" onClick={() => setModal({ type: 'categories', section })}><Settings /></IconButton></header>
     {rows.map(([label, total]) => <Button selectOnFocus key={label} primary={value === label} aria-pressed={value === label} onClick={() => { if (value !== label) change(label); }}>{label === 'Favorites' ? <Heart size={14} /> : label === group.all ? <ListVideo size={16} /> : null}{label}<small>{total}</small></Button>)}
   </aside>;
 }
@@ -91,6 +92,7 @@ export function MediaActionRow({ item, detail, open, subtitle }: { item: Media; 
   const { profile, favorite } = useSession();
   const [show, setShow] = useState(false);
   const active = profile.favorites.includes(item.id);
+  if (item.kind === 'YouTube') return <Row title={item.title} detail={detail} open={open} />;
   return <><Row title={item.title} detail={detail} open={open} onHold={() => setShow(true)}
     trailing={<Favorite title={item.title} active={active} action={() => favorite(item.id)} />} />
     {show && <ActionDialog title={item.title} subtitle={subtitle} close={() => setShow(false)} actions={[
@@ -140,7 +142,7 @@ export function useBrowse(section: Section) {
     category: selected,
     setCategory: (value: string) => { setCategory(value); setLimit(browsePageSize); },
     items: items.slice(0, limit),
-    more: <BrowseLoadMarker shown={limit} total={items.length} loadMore={() => setLimit(current => current + browsePageSize)} />,
+    more: <BrowseLoadMarker key={JSON.stringify([section, selected, query, sort, pinFavorites])} shown={limit} total={items.length} batchSize={browsePageSize} loadMore={() => setLimit(current => current + browsePageSize)} />,
     list,
     tools,
   };
@@ -172,6 +174,7 @@ export function Details({ item }: { item: Media }) {
   const { go, start, favorite, profile, updateProfile, state, download, setModal } = useSession();
   const isMovie = item.kind === 'Movies';
   const [season, setSeason] = useState(item.id === 'stranger' ? 3 : 1);
+  const [reverseEpisodes, setReverseEpisodes] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [synopsisExpanded, setSynopsisExpanded] = useState(false);
   const count = Number.parseInt(item.meta) || 1;
@@ -237,13 +240,15 @@ export function Details({ item }: { item: Media }) {
   </section>
   {!isMovie && <div className="episode-layout">
       <div className="panel season-list"><header><h4>Seasons</h4><IconButton className="detail-icon-action" label={refreshing ? 'Refreshing episodes' : 'Refresh episodes'} disabled={refreshing} onClick={() => { setRefreshing(true); window.setTimeout(() => setRefreshing(false), 650); }}><RefreshCw /></IconButton></header>{Array.from({ length: count }, (_, index) => <Button selectOnFocus key={index} primary={season === index + 1} aria-pressed={season === index + 1} autoFocus={season === index + 1} onClick={() => setSeason(index + 1)}>Season {index + 1}<span>{index % 2 ? 9 : 8} Episodes</span></Button>)}</div>
-      <div className="panel episode-list"><header><h4>Season {season} · Episodes</h4><div className="season-actions"><IconButton className={`detail-icon-action ${seasonWatched ? 'selected' : ''}`} label={seasonWatched ? 'Mark season unwatched' : 'Mark season watched'} aria-pressed={seasonWatched} onClick={() => toggleWatched(seasonIds)}>{seasonWatched ? <Eye /> : <EyeOff />}</IconButton><IconButton className="detail-icon-action" label={`Download season ${season}`} onClick={() => setModal({ type: 'download', id: item.id, scope: 'season', season })}><DownloadGlyph /></IconButton></div></header>
-      {seasonIds.map((id, index) => {
+      <div className="panel episode-list"><header><h4>Season {season} · Episodes</h4><div className="season-actions"><IconButton className={`detail-icon-action ${seasonWatched ? 'selected' : ''}`} label={seasonWatched ? 'Mark season unwatched' : 'Mark season watched'} aria-pressed={seasonWatched} onClick={() => toggleWatched(seasonIds)}>{seasonWatched ? <Eye /> : <EyeOff />}</IconButton><IconButton className="detail-icon-action" label={`Download season ${season}`} onClick={() => setModal({ type: 'download', id: item.id, scope: 'season', season })}><DownloadGlyph /></IconButton><Button aria-pressed={reverseEpisodes} onClick={() => setReverseEpisodes(value => !value)}>{reverseEpisodes ? 'Oldest first' : 'Newest first'}</Button></div></header>
+      {(reverseEpisodes ? [...seasonIds].reverse() : seasonIds).map(id => {
+        const index = seasonIds.indexOf(id);
         const label = item.id === 'stranger' && season === 3 ? episodes[index] : `Episode ${index + 1}`;
         const saved = state.downloads.some(entry => entry.id === id) || (item.id === 'stranger' && season === 3 && index === 0);
-        const current = item.id === 'stranger' && season === 3 && index === 1;
-        return <div className={`episode ${current ? 'selected' : ''}`} key={id}>
-          <button onClick={() => start(item, `S${season} E${index + 1} · ${label}`)}>{index + 1}. {label} <span>· {index === 2 ? '49' : index === 3 ? '52' : '50'}m</span>{current && <Play size={13} fill="currentColor" />}{saved && <Check size={13} />}</button>
+        const progress = episodeProgress(id) ?? 0;
+        const current = progress > 0 && progress < 1;
+        return <div className="episode" key={id}>
+          <button onClick={() => start(item, `S${season} E${index + 1} · ${label}`)}>{index + 1}. {label} <span>· {index === 2 ? '49' : index === 3 ? '52' : '50'}m</span>{current && <span className="episode-progress" title="Partially watched"><Clock size={16} aria-label="Partially watched" role="img" /> <small>Resume at {clock(progress * (index === 2 ? 49 : index === 3 ? 52 : 50) * 60)}</small></span>}{saved && <Check size={13} />}</button>
           <IconButton className={`detail-icon-action ${isWatched(id) ? 'selected' : ''}`} label={isWatched(id) ? `Mark ${label} unwatched` : `Mark ${label} watched`} aria-pressed={isWatched(id)} onClick={() => toggleWatched([id])}>{isWatched(id) ? <Eye /> : <EyeOff />}</IconButton>
           <IconButton className="detail-icon-action" label={saved ? `Open ${label} in Downloads` : `Download ${label}`} onClick={() => saved ? go('downloads') : download(item, id, `S${season} E${index + 1} · Episode`)}><DownloadGlyph /></IconButton>
         </div>;
@@ -256,10 +261,9 @@ export function Details({ item }: { item: Media }) {
 const libraryArtworkIcon = { 'Live TV': Tv, Movies: Film, 'TV Series': Clapperboard, YouTube: Play };
 
 export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch History' }) {
-  const { route, state, profile, updateProfile, visible, favorite, open, start } = useSession();
+  const { route, state, profile, visible, favorite, open, start } = useSession();
   const [text, setText] = useState(route[1] ?? '');
   const [type, setType] = useState('All');
-  const [menu, setMenu] = useState('');
   const [showAll, setShowAll] = useState(false);
   const search = mode === 'Search';
   const history = mode === 'Watch History';
@@ -291,7 +295,7 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch Hi
       const ArtworkIcon = libraryArtworkIcon[item.kind];
       return <Row key={item.id} title={item.title} detail={details(item, index)}
       leading={<span className="library-artwork" aria-hidden="true"><ArtworkIcon /></span>} open={() => history ? start(item) : open(item)}
-      trailing={history ? <div className="row-actions">{menu === item.id && <Button onClick={() => { updateProfile(current => ({ ...current, history: current.history.filter(id => id !== item.id) })); setMenu(''); }}>Remove from history</Button>}<IconButton label={`Actions for ${item.title}`} onClick={() => setMenu(menu === item.id ? '' : item.id)}><MoreHorizontal /></IconButton></div>
+      trailing={item.kind === 'YouTube' ? undefined : history ? <FavoriteIndicator active={profile.favorites.includes(item.id)} />
         : <Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} />;
     }) : <Empty />}</div>}
     {showYouTubeHistory && <section className="youtube-history" aria-label="YouTube watch history">
@@ -302,7 +306,7 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch Hi
           detail={`${item.category} · YouTube · Watched`}
           leading={<span className="library-artwork" aria-hidden="true"><Play /></span>}
           open={() => open(item)}
-          trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} />)}</div>
+          /> )}</div>
           : <Empty>No YouTube watch history found</Empty>}
       </> : <Empty>Connect YouTube in Settings for this profile.</Empty>}
     </section>}

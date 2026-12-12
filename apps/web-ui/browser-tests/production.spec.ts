@@ -154,6 +154,16 @@ test('browser Back and Forward restore routes and catalog state without adding e
 });
 
 test('live preview expands and returns to the focused row with the same lease', async ({ page, browser, request }) => {
+  // Recent Chrome versions advertise native HLS. Exercise that capability
+  // even on Chromium builds where native HLS is not available.
+  if (process.env.MEDIA_HUB_BROWSER_TEST_FORMAT !== 'webm') {
+    await page.addInitScript(() => {
+      const original = HTMLMediaElement.prototype.canPlayType;
+      HTMLMediaElement.prototype.canPlayType = function (type: string) {
+        return type.toLowerCase() === 'application/vnd.apple.mpegurl' ? 'maybe' : original.call(this, type);
+      };
+    });
+  }
   let segment: string | undefined;
   page.on('response', response => { if (response.url().includes('?part=') && response.headers()['content-type'] === 'video/mp2t') segment = response.url(); });
   await signIn(page, 'b'.repeat(64));
@@ -166,7 +176,12 @@ test('live preview expands and returns to the focused row with the same lease', 
   await expect(channel.locator('img')).toHaveClass(/is-loaded/);
   const video = page.locator('video');
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0);
-  if (process.env.MEDIA_HUB_BROWSER_TEST_FORMAT !== 'webm') expect(segment).toBeTruthy();
+  if (process.env.MEDIA_HUB_BROWSER_TEST_FORMAT !== 'webm') {
+    expect(segment).toBeTruthy();
+    expect(await video.evaluate(element => element.canPlayType('application/vnd.apple.mpegurl'))).toBe('maybe');
+    // hls.js attaches a MediaSource blob rather than the native playlist URL.
+    expect(await video.evaluate(element => element.currentSrc)).toMatch(/^blob:/);
+  }
   const other = await browser.newPage({ baseURL: new URL(page.url()).origin });
   try {
     await signIn(other, 'b'.repeat(64));
@@ -252,7 +267,7 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
     const path = new URL(route.request().url()).pathname;
     let data: unknown = { items: [] };
     if (path.endsWith('/status')) data = { configured: true, connected: true, can_manage: true, pending: false };
-    if (path.endsWith('/videos')) data = { items: watched ? [] : [video] };
+    if (path.endsWith('/videos')) data = { items: [{ ...video, watched }] };
     if (path.endsWith('/watched')) { watched = true; data = { updated: true }; }
     await route.fulfill({ json: data });
   });
@@ -273,7 +288,7 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   const dialog = page.getByRole('dialog', { name: video.title });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Play on YouTube', exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Add to favorites', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Add to favorites', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   const [target, watchedUpdate] = await Promise.all([
@@ -286,6 +301,8 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   // Return to the IPTV tab before checking its refreshed UI in Firefox.
   await target.close();
   expect(watchedUpdate.ok()).toBe(true);
+  await expect(page.locator('.youtube-feed .card-link').first()).toContainText('Watched');
+  await page.getByRole('button', { name: 'Unwatched only', exact: true }).click();
   await expect(page.getByText('No videos found')).toBeVisible();
   expect(watched).toBe(true);
 });
@@ -317,7 +334,7 @@ test('Watch Next YouTube context menu fits desktop and narrow browser screens', 
       const box=element.getBoundingClientRect();
       const buttons=Array.from(element.querySelectorAll('footer button'));
       const first=buttons[0].getBoundingClientRect();
-      return buttons.length===3 && buttons.every((button,i)=>{
+      return buttons.length===2 && buttons.every((button,i)=>{
         const r=button.getBoundingClientRect();
         return r.left>=box.left && r.right<=box.right && button.scrollWidth<=button.clientWidth+1 &&
           Math.abs(r.left-first.left)<2 && Math.abs(r.width-first.width)<2 &&
@@ -326,7 +343,7 @@ test('Watch Next YouTube context menu fits desktop and narrow browser screens', 
     });
     expect(fits).toBe(true);
   }
-  await dialog.getByRole('button',{name:'Remove subscription from Watch Next'}).click();
+  await dialog.getByRole('button',{name:'Remove from Watch Next'}).click();
   await expect(card).toHaveCount(0);
 });
 
@@ -548,4 +565,177 @@ test('browser player supports Up/Down cycling for live TV and shows without focu
   await expect(heading).toContainText('S1 E1 · Episode 7');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Series', exact: true }).first()).toBeVisible();
+});
+
+test('browser Live TV selection is immediate and category switching restores the last channel', async ({ page }) => {
+  await signIn(page, 'b'.repeat(64));
+  await expect(page.getByText('Server connected')).toBeVisible();
+  await page.route('**/api/v1/catalog?*', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    if (new URL(route.request().url()).searchParams.get('kind') === 'live' && data.items?.length === 1)
+      data.items.push({ ...data.items[0], id: '2', title: 'Sports', channel_number: 13 });
+    await route.fulfill({ response, json: data });
+  });
+  await page.route('**/api/v1/browser/playback', async route => {
+    if (route.request().postDataJSON()?.id === '2') {
+      await route.fulfill({ json: { id: 99, url: '/api/v1/browser/stream/reader/missing', resume: 0, lease_seconds: 120, hls: false } });
+    } else await route.continue();
+  });
+  await page.getByRole('link', { name: 'Live TV', exact: true }).click();
+  const channels = page.locator('.channel-list');
+  const news = channels.getByRole('button', { name: 'News', exact: true });
+  const sports = channels.getByRole('button', { name: 'Sports', exact: true });
+  await expect(news).toHaveAttribute('aria-current', 'true');
+  await news.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(sports).toBeFocused();
+  await expect(sports).toHaveAttribute('aria-current', 'true');
+  await expect(sports).toHaveCSS('outline-style', 'none');
+  await expect(page.locator('.live-title h2')).toHaveText('Sports');
+  const categories = page.locator('.categories');
+  await categories.locator('button[data-focus-id^="category:"]').first().click();
+  await expect(news).toHaveAttribute('aria-current', 'true');
+  await categories.getByRole('button', { name: 'All Channels', exact: true }).click();
+  await expect(sports).toHaveAttribute('aria-current', 'true');
+  await expect(page.locator('.live-title h2')).toHaveText('Sports');
+});
+
+test('browser YouTube grid scrolls row by row while Down is held', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.route('**/api/v1/youtube/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    let data: unknown = { items: [] };
+    if (path.endsWith('/status')) data = { configured: true, connected: true, can_manage: true, pending: false };
+    if (path.endsWith('/videos')) data = { items: Array.from({ length: 48 }, (_, i) => ({
+      id: 'video' + String(i).padStart(6, '0'), title: 'Video ' + i, channel: 'Channel', published: '2026-01-01'
+    })) };
+    await route.fulfill({ json: data });
+  });
+  await signIn(page);
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  const feed = page.locator('.youtube-feed');
+  const cards = feed.locator('.card-link');
+  await expect(cards).toHaveCount(48);
+  await expect(feed).toHaveCSS('overflow-y', 'auto');
+  await expect(page.locator('html')).toHaveClass(/\bbrowser-client\b/);
+  await expect(page.locator('html')).not.toHaveClass(/\btv\b/);
+  // Playwright's headless Firefox can force scrollbars hidden even when
+  // the page requests auto. Compare with an independent native scrollport
+  // so a browser-wide override does not masquerade as an application bug.
+  const nativeWidth = await page.evaluate(() => {
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;left:-200px;top:0;width:100px;height:100px;overflow-y:scroll;scrollbar-width:auto;scrollbar-gutter:stable';
+    const child = document.createElement('div');
+    child.style.height = '300px';
+    probe.append(child);
+    document.body.append(probe);
+    try { return getComputedStyle(probe).getPropertyValue('scrollbar-width'); }
+    finally { probe.remove(); }
+  });
+  expect(['auto', 'none']).toContain(nativeWidth);
+  await expect(feed).toHaveCSS('scrollbar-width', nativeWidth);
+  // This app-specific gutter policy remains testable even when the engine
+  // suppresses native scrollbar painting. TV uses the default auto gutter.
+  await expect(feed).toHaveCSS('scrollbar-gutter', 'stable');
+  await cards.first().focus();
+  const position = () => feed.evaluate(el => document.activeElement!.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop);
+  let previous = await position();
+  try {
+    for (let i = 0; i < 5; i++) {
+      await page.keyboard.down('ArrowDown');
+      const next = await position();
+      expect(next).toBeGreaterThan(previous + 5);
+      previous = next;
+    }
+  } finally { await page.keyboard.up('ArrowDown'); }
+  await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+});
+
+test('series episode, season menu, show menu and Back navigate vertically', async ({ page }) => {
+  await signIn(page, 'b'.repeat(64));
+  await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
+  await page.getByRole('button', { name: 'Series', exact: true }).click();
+  const episode = page.locator('.episode-list .episode > button:first-child').first();
+  const seasonMenu = page.locator('.season-actions button:enabled');
+  const showMenu = page.locator('.detail-hero .actions button:enabled');
+  const back = page.locator('.heading.with-back .icon-button');
+  await episode.focus();
+  await page.keyboard.press('ArrowUp');
+  await expect(seasonMenu.first()).toBeFocused();
+  const count = await seasonMenu.count();
+  for (let index = 1; index < count; index++) {
+    await page.keyboard.press('ArrowRight');
+    await expect(seasonMenu.nth(index)).toBeFocused();
+  }
+  await expect(seasonMenu.last()).toHaveText('Newest first');
+  await page.keyboard.press('ArrowUp');
+  const moreInfo = page.locator('.detail-hero .synopsis-toggle');
+  if (await moreInfo.count()) {
+    await expect(moreInfo).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(moreInfo).toHaveText('Show less');
+    await page.keyboard.press('ArrowUp');
+  }
+  await expect(showMenu.first()).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(back).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(showMenu.first()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  if (await moreInfo.count()) {
+    await expect(moreInfo).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+  }
+  await expect(seasonMenu.last()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(episode).toBeFocused();
+});
+
+test('held vertical keys stop at series episode boundaries in the browser', async ({ page }) => {
+  await signIn(page, 'b'.repeat(64));
+  await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
+  await page.getByRole('button', { name: 'Series', exact: true }).click();
+  const first = page.locator('.episode-list .episode > button:first-child').first();
+  await first.focus();
+  try {
+    for (let i = 0; i < 8; i++) await page.keyboard.down('ArrowUp');
+    await expect(first).toBeFocused();
+  } finally { await page.keyboard.up('ArrowUp'); }
+  await expect(first).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.locator('.season-actions button:enabled').first()).toBeFocused();
+});
+
+test('catalog header returns to the content that opened it', async ({ page }) => {
+  await signIn(page, 'b'.repeat(64));
+  for (const name of ['Movies', 'TV Shows', 'Live TV']) {
+    await page.getByRole('link', { name, exact: true }).click();
+    const content = page.locator(name === 'Live TV' ? '.channel-list .channel-row > button:first-child' : '.poster-grid .card-link').first();
+    await content.focus();
+    await page.keyboard.press('ArrowUp');
+    await expect(page.locator('.heading [data-browse-toolbar] :focus')).toHaveCount(1);
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowDown');
+    await expect(content).toBeFocused();
+  }
+});
+
+test('browser category editor shows an inset row focus ring', async ({ page }) => {
+  await signIn(page, 'b'.repeat(64));
+  await page.getByRole('link', { name: 'Movies', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit categories', exact: true }).click();
+  const checkbox = page.getByRole('dialog', { name: 'Edit categories' }).getByRole('checkbox').first();
+  await page.keyboard.press('Tab');
+  await checkbox.focus();
+  await expect.poll(() => checkbox.evaluate(async (element: Element) => {
+    const row = element.closest('label')!;
+    const list = row.closest('.checkbox-list')!;
+    const style = getComputedStyle(row);
+    const rect = row.getBoundingClientRect(), bounds = list.getBoundingClientRect();
+    return element.matches(':focus-visible') && style.outlineStyle === 'solid' &&
+      parseFloat(style.outlineOffset) <= -parseFloat(style.outlineWidth) &&
+      getComputedStyle(element).outlineStyle === 'none' &&
+      rect.left >= bounds.left && rect.right <= bounds.right;
+  })).toBe(true);
 });

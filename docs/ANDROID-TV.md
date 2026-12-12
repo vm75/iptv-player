@@ -15,6 +15,21 @@ Alternatively, use `make apk-dev` to build and `DEVICE_SERIAL=TV_IP:5555 make ap
 
 The installable debug APK is `apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`. The app targets Android TV and requires Android API 26 or later and a Chromium 105 or newer Android System WebView with AndroidX WebMessageListener support. Use the same debug signing key for in-place upgrades. A signature mismatch requires a matching build or a reinstall that erases locally saved connections.
 
+### Android Studio emulator (local development)
+
+In Device Manager, create and start an Android TV or Google TV virtual device with an Intel Atom x86_64 system image (API 26 or newer, with Chromium 105+ WebView). From the repository root:
+
+```sh
+make apk-emulator
+make apk-emulator-install
+```
+
+The debug APK is written to `apps/android-tv/app/build/emulator-x86_64/outputs/apk/debug/app-debug.apk`. For an older 32-bit Intel Atom image use `make apk-emulator EMULATOR_ABI=x86` and `make apk-emulator-install EMULATOR_ABI=x86`. Check the emulator ABI with `adb -e shell getprop ro.product.cpu.abi`. The install target defaults to the running emulator; specify `DEVICE_SERIAL=emulator-5554` if more than one is running.
+
+The emulator uses `10.0.2.2` to reach the development host's loopback address; configure the app with your reachable server endpoint and its existing TLS settings. These targets are local-only and do not alter the standard debug/release APKs or add a CI workflow.
+
+### Physical Android TV
+
 On Chromecast with Google TV, enable developer options and debugging. With Wireless debugging, use the pairing address while the pairing code is showing and then the separate connection address displayed on the main debugging screen. Some versions expose network debugging directly on port 5555 and require approval on the TV.
 
 ```sh
@@ -37,6 +52,10 @@ Use the pencil beside **Categories** in Live TV, Movies or TV Series to hide or 
 
 Every Live TV, Movies and TV Series category (including All and Favorites) has **Sort** and **Pin favorites** controls in the top toolbar on the same non-wrapping action row as Refresh and List/Grid view. At narrower widths the filter or title can wrap, but the action controls stay together. The fixture preview uses the same controls; its channel numbers and update order follow the supplied fixture catalog. Movies and TV Series support Alphabetical (A–Z), Reverse alphabetical (Z–A), and Last update (newest first). Live TV supports both alphabetical directions and channel number ascending or descending instead of Last update. Channel numbers use the provider's numeric `number` field. Missing or invalid numbers sort last within each group. **Pin favorites** defaults to checked and moves the selected profile's favorites ahead of other titles, keeping the chosen sort within each group. Uncheck it to sort the whole category together. It is disabled inside Favorites, where every title is already a favorite. Both controls apply across server pages and are retained when navigating back to the browse view. Last update means the server's last observed change to the title's catalog record; for unchanged existing records it falls back to the provider's numeric added timestamp or the local first-seen time. It does not represent the time of an unchanged cache refresh.
 
+Across screens, reverse direction retraces the most recent crossing between navigation regions, restoring the originating control and scroll position. Moving within a toolbar does not erase its origin. If an origin is no longer available, use the normal navigation default (media results, selected live channel, episodes via the season menu, movie Play/Resume, or catch-up recordings). Memory is local to the current screen, not a history of individual key presses.
+
+Hold Up or Down to scroll rapidly within the current grid or list. Repeated movement stops at its first or last row, including while new pages load. Release and tap again to follow the normal navigation path into an adjacent toolbar or menu. A single press at the boundary takes effect on release.
+
 Select a sidebar item to open the section and move focus into it. On Home, each shelf shows its titles as soon as it loads. Up and Down move between shelves with available items. Press Left from the first item in a shelf to return to the sidebar. Hold the D-pad center button on a movie or episode in Continue Watching or Watch Next to open **Mark as watched**. Watch Next advances to the next eligible episode. Opening a series with an empty episode cache automatically fetches its seasons and episodes from the portal; a populated hierarchy opens from SQLite. Refresh episodes explicitly rechecks the portal. A genuinely empty result is shown as such, and a failed request exposes Retry.
 
 When a saved connection opens, the server fills missing or stale Live TV, Movies and TV Series categories in the background. Completed catalog snapshots are reused for six hours; manual refresh still requests fresh data. The client coalesces and caches reads per connection for 60 seconds (five minutes for details) and invalidates affected reads on server events. Fresh SQLite metadata and guides bypass the portal worker. Playback leases and signed URLs are never cached.
@@ -55,7 +74,7 @@ Series details provide Resume, Watched, Download series, Add to Watch Next, and 
 
 Provide downloads at series, season, and episode levels. Series and season download controls queue the corresponding scope; episode controls queue that episode. Confirm before queuing a whole series or season, and allow an episode download to queue directly. Always show the Refresh episodes icon at the top right of the Seasons panel. While a refresh is running, indicate progress and prevent duplicate requests; on failure, expose Retry.
 
-When a series opens, focus its selected season. Left from the Seasons panel returns focus to TV Shows in the sidebar; Right enters the selected season's episode list, and Left from an episode row returns to that season. Up from a season row moves to Refresh episodes, then Show more when available, the title action controls, and Back to TV Shows. Up from the episode list starts at Show more when available, then moves through the title actions to Back to TV Shows.
+When a series opens, focus its selected season. Left from the Seasons panel returns focus to TV Shows in the sidebar; Right enters the selected season's episode list, and Left from an episode row returns to that season. Up from a season row moves to Refresh episodes, then Show more when available, the title action controls, and Back to TV Shows. From the episode list, Up moves through episodes to the season menu (Watched, Download, Sort), then Show more / Show less (when available), then the show menu (title actions), then Back to TV Shows. Down retraces the branch used to reach the shared controls, including the exact season action or show action; without a remembered branch, prefer the episode list. Left and Right traverse enabled actions within each menu without activating them. Disabled or unavailable controls are skipped. The separate Seasons panel retains its Refresh episodes and Show more navigation.
 
 Live TV details keep channel selection as an inset preview. Provide Play, Record, Favorite, and Catch-up when the selected channel supports it. Do not show series watched or resume controls for live channels.
 
@@ -117,3 +136,27 @@ Record the Chromecast model (HD or 4K), Android build, WebView version, display 
 ## Release deployment
 
 See [release APK signing and Google OAuth production](ANDROID-RELEASE.md) for the signed sideloading build, upgrade and account authorization instructions.
+
+### YouTube channel actions
+
+Right from a subscription enters the video grid/list. Up from its first row reaches the channel's icon toolbar; Left/Right move among Favorite, Mark latest watched/unwatched, and Add to Watch Next (only for excluded subscriptions). The watched toggle applies to the latest upload, not the entire channel. Home's YouTube Watch Next long-press menu offers only Mark latest watched and Remove from Watch Next. Automatic subscription removal excludes that channel; a manually queued video is removed individually. Normal selection still plays the video.
+
+### YouTube playback handoff
+
+Android TV tries installed SmartTube variants first, followed by PipePipe (F-Droid, package `InfinityLoop1309.NewPipeEnhanced`), then official YouTube (TV/mobile). An unavailable app or failed intent launch falls through to the next candidate. Media Hub marks the video watched only after a successful external handoff, not after confirming playback completion. Browser playback still opens official YouTube. To check the PipePipe package on an emulator/device, run `adb shell pm list packages | grep -i newpipe`. Verify handoff with SmartTube installed, with only PipePipe installed, and with only official YouTube installed.
+
+### Adult channel visibility
+
+Live TV adult-content classification is automatic, using provider flags and category names. Manage visibility through Settings → Profile Management → Enable adult channels, protected by the global parental PIN. Edit categories only manages ordinary category visibility, independent of parental access. No manual classification overrides are supported.
+
+Live TV uses a red record circle for Start recording. In Downloads, a running live recording has a red stop square and Stop recording action. Movies, episodes and catch-up retain download icons. The existing transfer workflow is unchanged.
+
+### YouTube browsing
+
+All subscriptions and Favorites show the latest available upload from each applicable channel, newest first. Unwatched only hides watched latest uploads without substituting older videos. Individual channels retain full paged uploads; aggregate search filters latest uploads locally, while global Search can still search YouTube. Favorites are channel-level only; legacy video favorites are ignored and removed on the next channel favorite update. Watch history and Watch Next behavior are independent.
+
+### Catch-up verification
+
+The server checks yesterday's archive for advertised catch-up channels in categories enabled by at least one profile daily at 04:00 server-local time (configure `MEDIA_HUB_CATCHUP_REFRESH_TIME=HH:MM` in .env; set the container's TZ if needed). A missed daily scan is started after startup once the configured time has passed and cached channels exist. Results persist in SQLite per portal and channel. An empty successful response hides the Catch-up badge and list entry; errors preserve the last result. Unknown channels retain the provider flag. Use the refresh icon in Catch-up channels to start the same scan immediately. Scans are deduplicated, yield the portal lock between pages, stop as soon as a recording is found, and wait at least one second between archive page requests per account. Browsing a day no longer triggers verification of other days.
+
+Catch-up headers remain fixed above independently scrolling channel rows. When focused entries are removed, keyboard focus follows the next surviving entry, the previous entry at the end, or the parent controls if the collection is empty.

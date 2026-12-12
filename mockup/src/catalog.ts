@@ -87,7 +87,7 @@ export const groups: Record<Section, { all: string; total: string; favorites: st
 };
 export const sections: Section[] = ['Live TV', 'Movies', 'TV Series'];
 export const excludedDefaults: Record<Section, string[]> = {
-  'Live TV': ['Adult', 'Religion', 'Shopping'],
+  'Live TV': ['Religion', 'Shopping'],
   Movies: ['Adult', 'Horror'],
   'TV Series': ['Reality', 'Soap'],
 };
