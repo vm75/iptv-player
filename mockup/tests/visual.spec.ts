@@ -7,6 +7,11 @@ const currentBrowseViews = new Map([
   ['live/sky', 'live'],
   ['movies', 'movies'],
   ['series', 'series'],
+  ['home', 'home'],
+  ['series/stranger', 'series-details'],
+  ['catchup/sky', 'catchup'],
+  ['youtube', 'youtube'],
+  ['youtube/Veritasium', 'youtube-channel'],
 ]);
 const browseReferenceFont = (await Promise.all([
   ['Regular', 400], ['Bold', 700],

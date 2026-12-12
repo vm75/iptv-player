@@ -142,7 +142,7 @@ export function useBrowse(section: Section) {
     category: selected,
     setCategory: (value: string) => { setCategory(value); setLimit(browsePageSize); },
     items: items.slice(0, limit),
-    more: <BrowseLoadMarker shown={limit} total={items.length} batchSize={browsePageSize} loadMore={() => setLimit(current => current + browsePageSize)} />,
+    more: <BrowseLoadMarker key={JSON.stringify([section, selected, query, sort, pinFavorites])} shown={limit} total={items.length} batchSize={browsePageSize} loadMore={() => setLimit(current => current + browsePageSize)} />,
     list,
     tools,
   };

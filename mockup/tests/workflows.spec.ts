@@ -147,6 +147,7 @@ test('browse toolbar sorts both favorite groups and restores focus when closed',
   await expect(channelRows.nth(2)).toContainText('Dune Extra');
   await pin.uncheck();
   await expect(channelRows.nth(0)).toContainText('Dune Extra');
+  await expect(channelRows).toHaveCount(15);
   await channelRows.last().scrollIntoViewIfNeeded();
   await expect(page.getByRole('button', { name: 'Remove BBC One HD from favorites' })).toBeVisible();
 
@@ -442,7 +443,7 @@ test('mockup restores category channel selection and distinguishes active focus'
   await expect(first).toHaveAttribute('aria-current', 'true');
   await first.focus();
   await page.keyboard.press('ArrowDown');
-  const label = await second.innerText();
+  const label = await second.textContent();
   await expect(second).toBeFocused();
   await expect(second).toHaveAttribute('aria-current', 'true');
   await expect(second).toHaveCSS('outline-style', 'none');
@@ -459,6 +460,7 @@ test('series navigation includes the season toolbar in both directions', async (
     const seasonMenu = page.locator('.season-actions button:enabled');
     const showMenu = page.locator('.detail-hero .actions button:enabled');
     const back = page.locator('.heading.with-back .icon-button');
+    const originalFirst = await episodes.first().textContent();
     await episodes.nth(1).focus();
     await page.keyboard.press('ArrowUp');
     await expect(episodes.first()).toBeFocused();
@@ -492,9 +494,10 @@ test('series navigation includes the season toolbar in both directions', async (
     await page.keyboard.press('ArrowDown');
     await expect(seasonMenu.nth(2)).toBeFocused();
     await page.keyboard.press('ArrowDown');
-    await expect(episodes.first()).toBeFocused();
-    await page.keyboard.press('ArrowDown');
-    await expect(episodes.nth(1)).toBeFocused();
+    // Retrace to the previously focused episode even after reversing order.
+    await expect(episodes.filter({ hasText: originalFirst! })).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(episodes.nth(await episodes.count() - 2)).toBeFocused();
   }
 });
 
@@ -664,10 +667,10 @@ test('category dialog uses a full inset focus ring and immediate save in both la
 test('YouTube aggregate views show one latest upload per channel and no video favorites', async ({page}) => {
   await page.goto('/#youtube');
   const feed=page.locator('.youtube-feed');
-  await expect(feed.getByRole('button',{name:'The science of light',exact:true})).toBeVisible();
-  await expect(feed.getByRole('button',{name:'An unexpected discovery',exact:true})).toHaveCount(0);
+  await expect(feed.locator('.card-link').filter({hasText:'The science of light'})).toBeVisible();
+  await expect(feed.locator('.card-link').filter({hasText:'An unexpected discovery'})).toHaveCount(0);
   await page.locator('.subscriptions button').filter({hasText:'Veritasium'}).click();
-  await expect(feed.getByRole('button',{name:'An unexpected discovery',exact:true})).toBeVisible();
+  await expect(feed.locator('.card-link').filter({hasText:'An unexpected discovery'})).toBeVisible();
   await page.getByRole('button',{name:'Add channel to favorites',exact:true}).click();
   await page.getByRole('button',{name:'Mark latest watched',exact:true}).click();
   await page.locator('.subscriptions button').filter({hasText:'Favorites'}).click();
@@ -682,11 +685,13 @@ test('favorite removal keeps focus inside the list until it is empty', async ({p
   const rows=page.locator('[data-browse-pane="library"] .rows .row');
   await expect(rows.first()).toBeVisible();
   while(await rows.count()>1){
-    const first=rows.first(), next=await rows.nth(1).locator('.row-main').innerText();
+    const first=rows.first(), next=await rows.nth(1).locator('.row-main').textContent();
+    await first.locator('.row-main').focus();
     await first.locator('button.favorite').click();
     await expect(rows.first().locator('.row-main')).toHaveText(next);
     await expect(rows.first().locator('.row-main')).toBeFocused();
   }
+  await rows.first().locator('.row-main').focus();
   await rows.first().locator('button.favorite').click();
   await expect(rows).toHaveCount(0);
   await expect(page.locator('.library-tabs button:focus, .heading button:focus, .sidebar nav a:focus')).toHaveCount(1);

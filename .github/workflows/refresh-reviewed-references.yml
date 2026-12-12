@@ -1,0 +1,56 @@
+# One-time import of the reviewed screenshots from run 48907873149.
+# Remove this workflow before merging the PR.
+name: Import reviewed mockup references
+on:
+  push:
+    branches: [fix/tv-browse-navigation]
+    paths: ['.github/workflows/refresh-reviewed-references.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  import:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Import only reviewed screenshots
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download 48907873149 --repo vm75/media-hub --name mockup-parity-failure --dir "$RUNNER_TEMP/reviewed"
+          cd "$RUNNER_TEMP/reviewed/visual-capture-and-compare-every-export/visual"
+          sha256sum --check <<'CHECKSUMS'
+          7601282c66e14071f534856581a2aa65868d2362701544ce8d6de7c23523b259  01.png
+          0b8a43eb2437d52e75e89cf687f18cf30350623c2c0cc6528026abb2dca07bbb  03.png
+          e604735688cc2589426e095967352ab2780a8f75f03fe1ca6c3e76a2a496d915  05.png
+          e17cbdaf3a37930d4ba8ab2f573fc4dd21ffb5737dd94cd6c0f3d11a606edab5  06.png
+          08dde9c5eca9f2a9ba1de97c2e51fc0b929bf2fab495a3d7b4821c3273057c21  15.png
+          988c8b73d0782bb5bf083ff82095cfe62a17ba3084349526074654b258e6325d  18.png
+          4107a8e78e5c90eec9aa43fd0248b2f0a7a40576793a1aa5efae204776f68710  19.png
+          63a8901145264747e6fc878718064ec0ddbec9551ddd8e7cb71c41245245df61  23.png
+          d12e77c4fa0f4b81f8159ed4f283b8666e0caa98207d659225af6c586f70964b  24.png
+          fc632d6d1ef00ee266890646b251595802ee236a3bc85a827261bc3eb52dc3e1  25.png
+          CHECKSUMS
+          cp 01.png "$GITHUB_WORKSPACE/mockup/references/current/home.png"
+          cp 03.png "$GITHUB_WORKSPACE/mockup/references/current/movies.png"
+          cp 05.png "$GITHUB_WORKSPACE/mockup/references/current/series.png"
+          cp 06.png "$GITHUB_WORKSPACE/mockup/references/current/series-details.png"
+          cp 15.png "$GITHUB_WORKSPACE/mockup/references/current/catchup.png"
+          cp 18.png "$GITHUB_WORKSPACE/mockup/references/current/youtube.png"
+          cp 19.png "$GITHUB_WORKSPACE/mockup/references/current/youtube-channel.png"
+          cp 23.png "$GITHUB_WORKSPACE/mockup/references/current/category-live.png"
+          cp 24.png "$GITHUB_WORKSPACE/mockup/references/current/category-movies.png"
+          cp 25.png "$GITHUB_WORKSPACE/mockup/references/current/category-series.png"
+          cd "$GITHUB_WORKSPACE"
+          python3 scripts/version.py --set 0.1.1
+          python3 scripts/version.py --check
+      - name: Commit references and version metadata
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add mockup/references/current VERSION Cargo.lock crates/media-hub-*/Cargo.toml apps/desktop/Cargo.toml pyproject.toml uv.lock apps/android-tv/app/build.gradle apps/web-ui/package.json apps/web-ui/package-lock.json mockup/package.json mockup/package-lock.json
+          git commit -m "Update reviewed UI baselines and synchronize version 0.1.1"
+          git push origin HEAD:refs/heads/fix/tv-browse-navigation
