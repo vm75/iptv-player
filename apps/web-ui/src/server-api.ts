@@ -124,6 +124,7 @@ export class ServerApi {
     const affected = topic === 'favorites' ? ['counts', 'favorites', 'catalog', 'search', 'watch', 'history']
       : topic === 'watch' ? ['history', 'watch', 'series', 'catalog', 'search', 'favorites']
       : topic === 'series' ? ['series', 'history', 'catalog', 'watch', 'search']
+      : topic === 'catchup' ? ['catalog', 'search', 'favorites', 'history', 'watch']
       : topic === 'catalog' ? ['categories', 'counts', 'catalog', 'search', 'favorites', 'history', 'watch', 'series']
       : topic === 'portals' ? ['capabilities', 'categories', 'counts', 'catalog', 'search', 'details', 'epg', 'series', 'favorites', 'history', 'watch']
       : [...cacheable];
@@ -132,6 +133,7 @@ export class ServerApi {
       if (!affected.includes(name)) continue;
       if ((topic === 'watch' || topic === 'series') && name === 'catalog' && path.includes('kind=live')) continue;
       if (topic === 'series' && name === 'catalog' && path.includes('kind=movie')) continue;
+      if (topic === 'catchup' && name === 'catalog' && !path.includes('kind=live')) continue;
       this.reads.delete(path);
     }
   }
@@ -257,7 +259,10 @@ export class ServerApi {
   markSeries(id: string, watched: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'series', id, watched });
   }
-  archive(id: string, date: string, today?: string) { return this.call<{items: ArchiveProgram[]; catchup?: boolean; verified?: boolean}>('GET', endpoint('catchup', { id, date, ...(today ? { today } : {}) })); }
+  archive(id: string, date: string) { return this.call<{items: ArchiveProgram[]}>('GET', endpoint('catchup', { id, date })); }
+  catchupChannels() { return this.call<{items: ServerItem[]}>('GET', endpoint('catchup/channels')); }
+  catchupRefreshStatus() { return this.call<{running: boolean}>('GET', endpoint('catchup/refresh')); }
+  refreshCatchup() { return this.call<{running: boolean}>('POST', endpoint('catchup/refresh'), {}); }
   transfers() { return this.call<{items: Transfer[]}>('GET', endpoint('transfers')); }
   enqueueTransfer(selection: TransferSelection) { return this.call<{id?: number; added?: number}>('POST', endpoint('transfers'), selection); }
   changeTransfer(id: number, action: 'stop' | 'retry') { return this.call<{updated: boolean}>('PUT', endpoint('transfers/' + id), { action }); }

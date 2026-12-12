@@ -72,3 +72,5 @@ Two partial expression indexes on live media support channel-number ascending an
 ## Schema v18 — automatic adult detection only
 
 The migration drops the obsolete `adult_overrides` table. Existing manual classification rules are discarded; the global parental PIN, profiles and category exclusions are unchanged.
+
+Schema v19 adds `archive_availability` (portal identity, channel ID, last verified availability) and `archive_scan` (portal identity, last daily scan date). Only channels in a real category enabled in at least one account profile are scanned. Failed provider requests preserve previous results. Neither table contains stream URLs or credentials.

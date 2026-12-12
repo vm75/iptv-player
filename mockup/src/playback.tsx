@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Settings, Volume2, VolumeX } from 'lucide-react';
+import { ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RefreshCw, RotateCcw, RotateCw, Settings, Volume2, VolumeX } from 'lucide-react';
 import { channels, clock, getMedia, recorded, times, type Media } from './catalog';
 import { Categories, useBrowse } from './library';
 import { isDirectionalSelection } from './navigation';
@@ -208,7 +208,7 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
     <div className="live-layout">
       <Categories section="Live TV" value={category} change={changeCategory} />
       <section ref={channelList} data-browse-pane="channels" className={`panel channel-list ${list ? 'compact-channels' : ''}`}><h3>{category} {category === 'All Channels' && '(684)'}</h3>
-        {available.length ? available.map(item => <div key={item.id} className={`channel-row ${channel.id === item.id ? 'selected' : ''}`}>
+        <div className="catchup-channel-rows">{available.length ? available.map(item => <div key={item.id} className={`channel-row ${channel.id === item.id ? 'selected' : ''}`}>
           <HoldButton data-navigation="preview-on-focus" aria-current={channel.id === item.id || undefined}
             onFocus={() => {
               if (!isDirectionalSelection() || item.id === channel.id || full || actionChannel) return;
@@ -266,6 +266,12 @@ export function Catchup() {
   const { route, go, visible, profile, favorite, download } = useSession();
   const channel = getMedia(route[1] ?? 'sky');
   const [day, setDay] = useState(5);
+  const [scanRunning, setScanRunning] = useState(false);
+  useEffect(() => {
+    if (!scanRunning) return;
+    const timer = window.setTimeout(() => setScanRunning(false), 1200);
+    return () => window.clearTimeout(timer);
+  }, [scanRunning]);
   const channelList = useRef<HTMLElement>(null);
   const available = channels.filter(item => item.catchup && visible(item));
   useEffect(() => {
@@ -276,8 +282,8 @@ export function Catchup() {
     target?.scrollIntoView({ block: 'nearest' });
   }, []);
   return <><Heading title="Live TV / Catch-up" browseToolbar="heading" back={() => go(`live/${channel.id}`)} />
-    <div className="catch-layout"><aside ref={channelList} className="panel catch-channels" data-browse-pane="categories"><h3>Catch-up channels</h3><small>Only channels with recordings</small>
-      {available.length ? available.map(item => <div className={item.id === channel.id ? 'selected' : ''} key={item.id}><Row selectOnFocus selected={item.id === channel.id} title={item.title} detail="Catch-up available" open={() => { if (channel.id !== item.id) go(`catchup/${item.id}`); }} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} /></div>) : <Empty />}
+    <div className="catch-layout"><aside ref={channelList} className="panel catch-channels" data-browse-pane="categories"><div className="catchup-list-header"><h3>Catch-up channels</h3><IconButton label="Refresh catch-up availability" aria-busy={scanRunning} aria-disabled={scanRunning} data-list-config="" onClick={() => setScanRunning(true)}><RefreshCw className={scanRunning ? 'catchup-refresh-spinning' : ''} /></IconButton></div><small>Channels with advertised or verified recordings</small>{scanRunning && <small role="status">Checking yesterday’s recordings…</small>}
+      {available.length ? available.map(item => <div className={item.id === channel.id ? 'selected' : ''} key={item.id}><Row selectOnFocus selected={item.id === channel.id} title={item.title} detail="Catch-up available" open={() => { if (channel.id !== item.id) go(`catchup/${item.id}`); }} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} /></div>) : <Empty />}</div>
     </aside><section className="panel guide" data-browse-pane="results"><h2>{channel.title}</h2><p className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up available · Up to 7 days (example)</p>
       <div className="dates" data-browse-toolbar="results"><IconButton label="Previous day" disabled={day === 0} onClick={() => setDay(day - 1)}><ChevronLeft /></IconButton>
         {dates.map((date, index) => <Button selectOnFocus key={date} primary={index === day} aria-pressed={index === day} onClick={() => setDay(index)}>{date}</Button>)}

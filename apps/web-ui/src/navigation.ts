@@ -6,7 +6,7 @@ const axes: Record<string, [number, number]> = {
   ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
 };
 const textInputTypes = ['search', 'text', 'password', 'url', 'email', 'number', 'tel'];
-const scrollable = 'main,.rail,.sidebar nav,.channel-list,.phone-queue,.browse-layout > .categories,.browse-layout > section,.live-layout > .categories,.live-preview,.catch-channels,.guide,.settings-nav,.settings-main';
+const scrollable = 'main,.rail,.sidebar nav,.channel-list,.phone-queue,.browse-layout > .categories,.browse-layout > section,.live-layout > .categories,.live-preview,.catch-channels,.catchup-channel-rows,.guide,.settings-nav,.settings-main';
 const surface = () => document.querySelector('dialog[open], .player-overlay, .fixture-fullscreen, .tv-fullscreen') ?? document;
 const controls = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>(selector)].filter(element =>
   element.tabIndex >= 0 && !element.closest('[inert],details:not([open]) > :not(summary)') &&
@@ -155,8 +155,105 @@ function availableOrigin(origin: RegionOrigin) {
 }
 let directionalDestination: ((target: HTMLElement) => HTMLElement) | undefined;
 
+
+// Restore focus after a mutation removes a focused media item (including
+// actions performed in a modal). Keep the next surviving item, then the
+// previous one; never move to an unrelated section simply by DOM index.
+const recoveryCollections = [
+  ['.poster-grid, .rail', '.card', '.card-link'],
+  ['.episode-list', '.episode', 'button'],
+  ['.guide', '.catchup-program', '.program'],
+  ['.channel-list', '.channel-row', 'button'],
+  ['.catch-channels, .list-results, .rows, [data-browse-pane="library"], [data-browse-pane="results"], .settings-main, .saved-connections', '.row', '.row-main'],
+  ['.download-list', '.download-row', 'button'],
+  ['.youtube-subscriptions, .subscriptions', '.subscription-row', 'button'],
+  ['.categories, .season-list, .subscriptions', '[data-navigation="select-on-focus"]', ''],
+] as const;
+function installRemovalRecovery(recover: (target: HTMLElement, select: boolean) => void) {
+  type Snapshot = { screen: Element | null; route: string; scope: Element; pane: Element | null;
+    scopeSelector: string; itemSelector: string; primarySelector: string; item: HTMLElement;
+    active: HTMLElement; index: number; entries: HTMLElement[]; keys: string[] };
+  let saved: Snapshot | undefined;
+  let timer: number | undefined;
+  function primary(item: HTMLElement, query: string) {
+    const available = controls(item);
+    if (item.matches(selector) && item.tabIndex >= 0 && item.getClientRects().length) return item;
+    return available.find(control => query && control.matches(query)) ?? available[0];
+  }
+  function key(item: HTMLElement, query: string) {
+    // Identity lookup does not measure every item in a long collection.
+    const control = item.matches(selector) ? item : item.querySelector<HTMLElement>(query || selector) ?? item.querySelector<HTMLElement>(selector);
+    return control?.dataset.focusId ?? control?.getAttribute('aria-label') ?? control?.textContent?.trim() ?? item.textContent?.trim() ?? '';
+  }
+  function capture(target: HTMLElement) {
+    if (target.closest('dialog, .player-overlay, .tv-fullscreen, .fixture-fullscreen')) return;
+    saved = undefined;
+    for (const [scopeSelector,itemSelector,primarySelector] of recoveryCollections) {
+      const item = target.closest<HTMLElement>(itemSelector);
+      const scope = item?.closest(scopeSelector);
+      if (!item || !scope || scope === item) continue;
+      const entries = [...scope.querySelectorAll<HTMLElement>(itemSelector)].filter(candidate => candidate.closest(scopeSelector) === scope);
+      const index = entries.indexOf(item);
+      if (index < 0) continue;
+      saved = {screen:navigationScreen(),route:location.hash,scope,pane:scope.closest('[data-browse-pane],.shelf,.settings-main'),
+        scopeSelector,itemSelector,primarySelector,item,active:target,index,entries,keys:entries.map(entry=>key(entry,primarySelector))};
+      return;
+    }
+  }
+  const onFocus = (event: FocusEvent) => { if (event.target instanceof HTMLElement && event.target !== document.body) capture(event.target); };
+  const onPointer = (event: PointerEvent) => {
+    if (!(event.target instanceof Element) || event.target.closest('dialog')) return;
+    const target=event.target.closest<HTMLElement>('button,a[href],[role="button"]');
+    if (target) capture(target);
+    else saved=undefined;
+  };
+  function restore() {
+    const snapshot=saved;
+    if (!snapshot || document.querySelector('dialog[open], .player-overlay, .tv-fullscreen, .fixture-fullscreen')) return;
+    if (snapshot.route!==location.hash || snapshot.screen!==navigationScreen()) { saved=undefined; return; }
+    const active=document.activeElement;
+    if (active && active!==document.body && active!==document.documentElement) return;
+    if (snapshot.active.isConnected && snapshot.item.isConnected && snapshot.active.getClientRects().length && !snapshot.active.matches(':disabled')) return;
+    const scope=snapshot.scope.isConnected ? snapshot.scope :
+      snapshot.pane?.isConnected ? (snapshot.pane.matches(snapshot.scopeSelector) ? snapshot.pane : snapshot.pane.querySelector(snapshot.scopeSelector)) : null;
+    const entries=scope ? [...scope.querySelectorAll<HTMLElement>(snapshot.itemSelector)].filter(candidate=>candidate.closest(snapshot.scopeSelector)===scope) : [];
+    const targetAt=(index:number) => {
+      const old=snapshot.entries[index], id=snapshot.keys[index];
+      const entry=entries.includes(old) ? old : id ? entries.find(candidate=>key(candidate,snapshot.primarySelector)===id) : undefined;
+      return entry && primary(entry,snapshot.primarySelector);
+    };
+    let target=targetAt(snapshot.index);
+    for(let i=snapshot.index+1;!target && i<snapshot.entries.length;i++) target=targetAt(i);
+    for(let i=snapshot.index-1;!target && i>=0;i--) target=targetAt(i);
+    target ??= entries.length ? primary(entries[Math.min(snapshot.index,entries.length-1)],snapshot.primarySelector) : undefined;
+    if(target) { recover(target,true); return; }
+    // A loading placeholder is not an empty collection. Let the final
+    // result settle before falling back to its controlling navigation.
+    const parent=snapshot.pane?.isConnected ? snapshot.pane : scope;
+    if(parent?.querySelector('[role="status"]') && /loading/i.test(parent.querySelector('[role="status"]')?.textContent ?? '')) return;
+    const main=document.querySelector('main');
+    const category=main?.querySelector('[data-browse-pane="categories"]');
+    const parentControl=(parent && controls(parent).find(control=>control.hasAttribute('data-list-config') || control.closest('header,[data-browse-toolbar]')))
+      ?? (category && category!==parent ? controls(category).find(control=>control.matches('[aria-pressed="true"],.selected > button')) : undefined)
+      ?? (main && controls(main).find(control=>control.closest('.library-tabs') && control.getAttribute('aria-pressed')==='true'))
+      ?? (main && controls(main).find(control=>control.closest('.heading,[data-browse-toolbar="heading"],.library-tabs,.season-list')))
+      ?? document.querySelector<HTMLElement>('.sidebar nav [aria-current="page"]');
+    saved=undefined;
+    if(parentControl) recover(parentControl,false);
+  }
+  const observer=new MutationObserver(()=>{
+    if(!saved) return;
+    if(timer===undefined) timer=window.setTimeout(()=>{timer=undefined;restore();},50);
+  });
+  observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['open','disabled','hidden']});
+  window.addEventListener('focusin',onFocus);
+  window.addEventListener('pointerdown',onPointer,true);
+  return ()=>{observer.disconnect();window.clearTimeout(timer);window.removeEventListener('focusin',onFocus);window.removeEventListener('pointerdown',onPointer,true);};
+}
+
 export function useDirectionalFocus() {
   useEffect(() => {
+    const cleanupRecovery = installRemovalRecovery((target, select) => select ? focusForDirection(target) : focus(target));
     const toolbarOrigins = new WeakMap<Element, HTMLElement>();
     const paneOrigins = new WeakMap<Element, HTMLElement>();
     const playbackOrigins = new WeakMap<Element, HTMLElement>();
@@ -320,6 +417,14 @@ export function useDirectionalFocus() {
             const origin = toolbarOrigins.get(toolbar);
             return move(vertical > 0 ? (origin?.isConnected ? origin : firstRecordingControl ?? selectedChannel) : undefined);
           }
+          const refresh = category.querySelector<HTMLElement>('[data-list-config]');
+          const firstChannel = category.querySelector<HTMLElement>('.row-main');
+          if (refresh && active === refresh) {
+            if (vertical > 0) return move(firstChannel);
+            if (vertical < 0) return enterToolbar();
+            if (horizontal < 0) return move(sidebarEntry);
+          }
+          if (refresh && active === firstChannel && vertical < 0) return move(refresh);
           if (category.contains(active) && horizontal > 0) {
             if (firstRecordingControl) return enterPane(result);
             paneOrigins.set(result, active);
@@ -791,7 +896,7 @@ export function useDirectionalFocus() {
     window.addEventListener('pointerdown', clearHold);
     window.addEventListener('focusin', rememberFocus);
     window.addEventListener('pointerdown', cancelPaneEntry);
-    return () => { cancelPaneEntry(); window.removeEventListener('focusin', rememberFocus); window.removeEventListener('keydown', handleKeyDown); window.removeEventListener('keyup', handleKeyUp); window.removeEventListener('blur', clearHold); window.removeEventListener('pointerdown', clearHold); window.removeEventListener('pointerdown', cancelPaneEntry); };
+    return () => { cleanupRecovery(); cancelPaneEntry(); window.removeEventListener('focusin', rememberFocus); window.removeEventListener('keydown', handleKeyDown); window.removeEventListener('keyup', handleKeyUp); window.removeEventListener('blur', clearHold); window.removeEventListener('pointerdown', clearHold); window.removeEventListener('pointerdown', cancelPaneEntry); };
   }, []);
 }
 

@@ -103,7 +103,7 @@ struct PortalRuntime {
 
 pub struct Portal {
     pub key: String,
-    pub(crate) archive_cache: crate::media::ArchiveCache,
+    pub(crate) archive_sync: Arc<Semaphore>,
     runtime: RwLock<PortalRuntime>,
     pub commands: PortalSender,
     pub stream_limit: Arc<StreamLimit>,
@@ -376,7 +376,7 @@ impl Portal {
         let allow_multiple = Self::active_entry(&runtime).settings.allow_multiple_streams.unwrap_or(true);
         Self {
             key,
-            archive_cache: Default::default(),
+            archive_sync: Arc::new(Semaphore::new(1)),
             runtime: RwLock::new(runtime),
             commands,
             stream_limit: Arc::new(StreamLimit::new(allow_multiple)),

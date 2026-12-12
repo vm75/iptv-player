@@ -314,7 +314,12 @@ test('mobile layouts and TV directional focus', async ({ page }) => {
   await page.keyboard.press('ArrowLeft');
   await expect(sky).toBeFocused();
   for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowUp');
+  const refresh = page.getByRole('button', {name:'Refresh catch-up availability', exact:true});
+  await expect(refresh).toBeFocused();
+  await page.keyboard.press('ArrowUp');
   await expect(back).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(refresh).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('button', { name: /^BBC One HD/ })).toBeFocused();
   await page.keyboard.press('ArrowRight');
@@ -658,4 +663,20 @@ test('YouTube aggregate views show one latest upload per channel and no video fa
   await expect(feed.locator('.card-link')).toHaveCount(1);
   await page.getByRole('button',{name:'Unwatched only',exact:true}).click();
   await expect(feed.locator('.card-link')).toHaveCount(0);
+});
+
+
+test('favorite removal keeps focus inside the list until it is empty', async ({page}) => {
+  await page.goto('/?layout=tv#favorites');
+  const rows=page.locator('[data-browse-pane="library"] .rows .row');
+  await expect(rows.first()).toBeVisible();
+  while(await rows.count()>1){
+    const first=rows.first(), next=await rows.nth(1).locator('.row-main').innerText();
+    await first.locator('button.favorite').click();
+    await expect(rows.first().locator('.row-main')).toHaveText(next);
+    await expect(rows.first().locator('.row-main')).toBeFocused();
+  }
+  await rows.first().locator('button.favorite').click();
+  await expect(rows).toHaveCount(0);
+  await expect(page.locator('.library-tabs button:focus, .heading button:focus, .sidebar nav a:focus')).toHaveCount(1);
 });

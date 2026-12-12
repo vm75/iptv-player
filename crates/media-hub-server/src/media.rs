@@ -6,7 +6,6 @@ use media_hub_library::Entry;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
-use std::{collections::HashMap, sync::Mutex, time::{Duration, Instant}};
 
 pub async fn visible(app: &Shared, grant: &Grant, kind: &str, id: &str) -> Result<Entry> {
     if !api::identifier(id) { return Err(Error::invalid()); }
@@ -99,71 +98,8 @@ fn guide_json(g: media_hub_library::Guide) -> Value {
         "programs":g.programs.into_iter().map(|p| json!({"start":p.start,"end":p.end,"title":p.title,"description":p.description})).collect::<Vec<_>>() })
 }
 
-// Cache observations per real portal identity (not profile or channel ID alone).
-// Expire observations so provider changes can restore catch-up automatically.
-const ARCHIVE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-#[derive(Default)]
-pub(crate) struct ArchiveCache {
-    channels: Mutex<HashMap<(String, String), ArchiveEvidence>>,
-}
-struct ArchiveEvidence {
-    expires: Instant,
-    dates: HashMap<String, bool>,
-    verified: bool,
-    available: bool,
-}
-impl ArchiveCache {
-    pub(crate) fn available(&self, scope: &str, channel: &str) -> bool {
-        let cache = self.channels.lock().unwrap_or_else(|e| e.into_inner());
-        cache.get(&(scope.to_owned(), channel.to_owned()))
-            .filter(|entry| entry.expires > Instant::now()).is_none_or(|entry| entry.available)
-    }
-    // A positive day proves availability; a negative verdict needs every day
-    // in the current seven-day window, without any failed request.
-    fn observe(&self, scope: &str, channel: &str, window: &[String], day: &str, has_recordings: bool) -> (bool, bool, bool) {
-        let now = Instant::now();
-        let mut cache = self.channels.lock().unwrap_or_else(|e| e.into_inner());
-        cache.retain(|_, entry| entry.expires > now);
-        let entry = cache.entry((scope.to_owned(), channel.to_owned())).or_insert_with(|| ArchiveEvidence {
-            expires: now + ARCHIVE_TTL, dates: HashMap::new(), verified: false, available: true,
-        });
-        let before = entry.available;
-        if window.iter().any(|date| date == day) {
-            entry.dates.retain(|date, _| window.contains(date));
-            entry.dates.insert(day.to_owned(), has_recordings);
-            let positive = entry.dates.values().any(|present| *present);
-            let all_empty = window.len() == 7 && window.iter().all(|date| entry.dates.get(date) == Some(&false));
-            entry.verified = positive || all_empty;
-            entry.available = !all_empty;
-            if entry.verified { entry.expires = now + ARCHIVE_TTL; }
-        }
-        (entry.available, entry.verified, before != entry.available)
-    }
-}
-// Convert UTC epoch days into Gregorian calendar dates, without adding a
-// date/time dependency. Accept the client's local today within one UTC day.
-fn archive_date(days: i64) -> String {
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    let y = y + if m <= 2 { 1 } else { 0 };
-    format!("{y:04}-{m:02}-{d:02}")
-}
-fn archive_window(today: Option<&str>, now: i64) -> Vec<String> {
-    let utc_day = now.div_euclid(86400);
-    let end = (-1..=1).map(|offset| utc_day + offset)
-        .find(|day| today == Some(archive_date(*day).as_str())).unwrap_or(utc_day);
-    (end - 6..=end).map(archive_date).collect()
-}
-
 #[derive(Deserialize)]
-pub struct ArchiveQuery { id: String, date: String, today: Option<String> }
+pub struct ArchiveQuery { id: String, date: String }
 
 pub async fn archive(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<ArchiveQuery>) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
@@ -171,14 +107,8 @@ pub async fn archive(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
     let portal = app.portal(&grant);
     let mut connection = tokio::time::timeout(std::time::Duration::from_secs(10),portal.lock()).await.map_err(|_|Error::busy())?;
     portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
-    let scope = portal.archive_scope();
-    let rows = archive_guide(&portal, grant.profile, q.id.clone(), q.date.clone()).await?;
-    let window = archive_window(q.today.as_deref(), media_hub_core::epg::unix_now());
-    let (available, verified, changed) = portal.archive_cache.observe(&scope, &q.id, &window, &q.date, !rows.is_empty());
-    drop(connection);
-    if changed { app.events.publish(grant.account.clone(), None, "catalog"); }
-    Ok(Json(json!({"items":rows.into_iter().map(|p|json!({"id":p.id,"title":p.title,"start":p.start,"end":p.end})).collect::<Vec<_>>(),
-        "catchup":available,"verified":verified})))
+    let rows = archive_guide(&portal, grant.profile, q.id, q.date).await?;
+    Ok(Json(json!({"items":rows.into_iter().map(|p|json!({"id":p.id,"title":p.title,"start":p.start,"end":p.end})).collect::<Vec<_>>() })))
 }
 
 pub(crate) async fn archive_channel(app: &Shared, grant: &Grant, id: &str) -> Result<Entry> {
@@ -435,32 +365,3 @@ pub async fn maintain_favorites(app: Shared, grant: Grant) {
     }
 }
 
-#[cfg(test)]
-mod archive_availability_tests {
-    use super::*;
-    #[test]
-    fn seven_successful_empty_dates_required_and_portals_are_isolated() {
-        let cache = ArchiveCache::default();
-        let days = archive_window(Some("2024-03-01"), 1709251200);
-        assert_eq!(days.first().unwrap(), "2024-02-24");
-        assert_eq!(days.last().unwrap(), "2024-03-01");
-        for day in &days[..6] {
-            assert_eq!(cache.observe("portal-a", "42", &days, day, false), (true, false, false));
-        }
-        assert!(cache.available("portal-a", "42"));
-        assert_eq!(cache.observe("portal-a", "42", &days, &days[6], false), (false, true, true));
-        assert!(!cache.available("portal-a", "42"));
-        assert!(cache.available("portal-b", "42"));
-        assert!(cache.available("portal-a", "43"));
-        assert_eq!(cache.observe("portal-a", "42", &days, &days[3], true), (true, true, true));
-        assert!(cache.available("portal-a", "42"));
-    }
-    #[test]
-    fn missing_day_and_positive_recording_prevent_suppression() {
-        let cache = ArchiveCache::default();
-        let days = archive_window(None, 1709251200);
-        for day in &days[1..] { cache.observe("portal", "1", &days, day, false); }
-        assert!(cache.available("portal", "1"));
-        assert_eq!(cache.observe("portal", "1", &days, &days[0], true), (true, true, false));
-    }
-}

@@ -53,6 +53,7 @@ pub struct App {
     pub youtube: crate::youtube::Youtube,
     pub login: crate::login::Login,
     pub parental: crate::parental::Parental,
+    pub(crate) archive_cache: crate::archive::ArchiveCache,
     pub transfers: HashMap<String, media_hub_core::transfers::Transfers>,
     _transfer_root_lock: Option<std::fs::File>,
     pub store: Store,
@@ -161,6 +162,8 @@ impl App {
             (Some(Store::named(Library::open_server_reader(&config.database).map_err(|_| "Cannot open catalog reader")?, "browse")),
              Some(Store::named(Library::open_server_reader(&config.database).map_err(|_| "Cannot open history reader")?, "history")))
         };
+        let archive_cache = crate::archive::ArchiveCache::new(library.archive_availability()
+            .map_err(|_| "Cannot restore archive availability")?);
         let store = Store::named(library, "writer");
         let reads = reads.unwrap_or_else(|| store.clone());
         let history_reads = history_reads.unwrap_or_else(|| store.clone());
@@ -189,7 +192,7 @@ impl App {
         }
         let (shutdown, _) = watch::channel(false);
         let sessions = grants.iter().map(|grant| (grant.client.clone(), Default::default())).collect();
-        Ok(Arc::new(Self { youtube, login, parental:crate::parental::Parental::new(), transfers, _transfer_root_lock: transfer_root_lock, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
+        Ok(Arc::new(Self { youtube, login, archive_cache, parental:crate::parental::Parental::new(), transfers, _transfer_root_lock: transfer_root_lock, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
     }
 
     /// Deterministic default: the first configured grant on each account.

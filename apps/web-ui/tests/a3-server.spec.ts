@@ -32,7 +32,7 @@ test.beforeEach(async ({ page }) => {
       artwork: 'https://media.example.test/movie.png' });
     const series = { kind: 'series', id: 's1', title: 'Authorized test series', parent: null, position: 0, watched: false, favorite: false };
     const channel = { kind: 'live', id: 'l1', title: 'Authorized test channel', parent: null, position: 0, watched: false, favorite: false, portal_favorite: true, channel_number: 247, logo_available: true, catchup: true };
-    const archiveDates = new Set<string>();
+    let archiveScanRunning = false;
     const historyEpisode = { item: { ...series, kind: 'episode', title: 'Next test episode', id: 'episode-watch-id' },
       episode: ['show', 'season/1', 'episode/1', null], catalog_id: 's1' };
     w.a3Test = { requests, commands, failYouTube(value: boolean) { ytFail = value; }, connectYouTube() { ytConnected = true; },
@@ -276,14 +276,23 @@ test.beforeEach(async ({ page }) => {
           archive: { channel: 'l1', channel_title: channel.title, start: 1700000000 },
         }] : [] };
       }
+      else if (path === 'catchup/channels') {
+        const items = [channel, ...(localStorage.getItem('test-second-catchup-channel') ? [{ ...channel, id: 'l2', title: 'Second archived channel', channel_number: 248, catchup: true }] : [])];
+        data = { items: items.filter(item => item.catchup) };
+      }
+      else if (path === 'catchup/refresh') {
+        if (request.method === 'POST' && !archiveScanRunning) {
+          archiveScanRunning = true;
+          window.setTimeout(() => {
+            if (localStorage.getItem('test-empty-catchup') && !localStorage.getItem('test-failed-catchup')) channel.catchup = false;
+            archiveScanRunning = false;
+          }, 500);
+        }
+        data = { running: archiveScanRunning };
+      }
       else if (path === 'catchup') {
         if (localStorage.getItem('test-empty-catchup') && url.searchParams.get('id') === 'l1') {
-          archiveDates.add(url.searchParams.get('date') ?? '');
-          if (localStorage.getItem('test-failed-catchup') && archiveDates.size > 1) {
-            reply({status: 502, data: {error: {code: 'portal_error', message: 'Portal operation failed'}}}); return;
-          }
-          channel.catchup = archiveDates.size < 7;
-          reply({status, data: {items: [], catchup: channel.catchup, verified: !channel.catchup}}); return;
+          reply({status, data: {items: []}}); return;
         }
         const now = Math.floor(Date.now() / 1000);
         const items = [{ id: 'p1', title: 'Archived match', start: now - 7200, end: now - 3600 }];
@@ -1635,7 +1644,12 @@ test('Catch-up follows the channel, recordings, dates and Back focus paths', asy
   await expect(firstChannel).toHaveAttribute('aria-pressed', 'true');
   await expect(watch).toBeVisible();
   await page.keyboard.press('ArrowUp');
+  const refresh = page.getByRole('button', {name:'Refresh catch-up availability', exact:true});
+  await expect(refresh).toBeFocused();
+  await page.keyboard.press('ArrowUp');
   await expect(back).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(refresh).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(firstChannel).toBeFocused();
   await page.keyboard.press('ArrowRight');
@@ -1888,7 +1902,7 @@ test('category keyboard focus stays inside the scrollport', async ({ page }) => 
 });
 
 
-test('empty advertised catch-up is checked across seven dates and hidden without hiding live TV', async ({page}) => {
+test('manual catch-up refresh hides empty channels without scanning dates on the client', async ({page}) => {
   await page.addInitScript(() => {
     localStorage.setItem('test-empty-catchup', '1');
     localStorage.setItem('test-second-catchup-channel', '1');
@@ -1896,23 +1910,20 @@ test('empty advertised catch-up is checked across seven dates and hidden without
   await page.goto('/');
   await page.getByRole('link', {name:'Live TV', exact:true}).click();
   await page.getByRole('button', {name:'Catch-up', exact:true}).click();
+  await expect(page.getByText('No archived programmes for this date.')).toBeVisible();
+  const requests = () => page.evaluate(() => (window as any).a3Test.requests.filter((r:any) => r.path?.startsWith('/api/v1/catchup?') && new URL(r.path,'https://example.test').searchParams.get('id') === 'l1'));
+  expect(await requests()).toHaveLength(1);
   const channels = page.locator('.catch-channels');
+  const refresh = page.getByRole('button', {name:'Refresh catch-up availability', exact:true});
+  await refresh.click();
+  await expect(refresh).toHaveAttribute('aria-busy','true');
+  await channels.getByRole('button',{name:/^Authorized test channel/}).focus();
   await expect(channels.getByText('Authorized test channel', {exact:true})).toHaveCount(0);
-  await expect(channels.getByText('Second archived channel', {exact:true})).toBeVisible();
+  await expect(channels.getByRole('button',{name:/^Second archived channel/})).toBeFocused();
   await expect(page.getByRole('button', {name:'Watch Archived match', exact:true})).toBeVisible();
-  const dates = await page.evaluate(() => (window as any).a3Test.requests
-    .filter((r:any) => r.path?.startsWith('/api/v1/catchup?') && new URL(r.path,'https://example.test').searchParams.get('id') === 'l1')
-    .map((r:any) => new URL(r.path,'https://example.test').searchParams.get('date')));
-  expect(new Set(dates).size).toBe(7);
-  await page.keyboard.press('Escape');
-  await page.getByRole('link', {name:'Live TV', exact:true}).click();
-  const row = page.locator('.channel-row').filter({has:page.getByRole('button',{name:'Authorized test channel',exact:true})});
-  await expect(row).toBeVisible();
-  await expect(row.getByText('⌁ Catch-up')).toHaveCount(0);
-  await row.getByRole('button',{name:'Authorized test channel',exact:true}).click();
-  await expect(page.getByRole('button',{name:'Catch-up',exact:true})).toHaveCount(0);
+  expect(await requests()).toHaveLength(1);
 });
-test('catch-up verification errors do not hide advertised channels', async ({page}) => {
+test('failed archive refresh preserves advertised availability', async ({page}) => {
   await page.addInitScript(() => {
     localStorage.setItem('test-empty-catchup','1');
     localStorage.setItem('test-failed-catchup','1');
@@ -1921,6 +1932,8 @@ test('catch-up verification errors do not hide advertised channels', async ({pag
   await page.getByRole('link',{name:'Live TV',exact:true}).click();
   await page.getByRole('button',{name:'Catch-up',exact:true}).click();
   await expect(page.getByText('No archived programmes for this date.')).toBeVisible();
+  const refresh = page.getByRole('button',{name:'Refresh catch-up availability',exact:true});
+  await refresh.click();
+  await expect(refresh).toHaveAttribute('aria-busy','false');
   await expect(page.locator('.catch-channels').getByText('Authorized test channel',{exact:true})).toBeVisible();
-  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.filter((r:any) => r.path?.startsWith('/api/v1/catchup?')).length)).toBe(2);
 });

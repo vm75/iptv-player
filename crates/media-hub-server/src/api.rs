@@ -54,6 +54,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/details", get(crate::media::details))
         .route("/api/v1/epg", get(crate::media::epg))
         .route("/api/v1/catchup", get(crate::media::archive))
+        .route("/api/v1/catchup/channels", get(crate::archive::channels))
+        .route("/api/v1/catchup/refresh", get(crate::archive::status).post(crate::archive::refresh))
         .route("/api/v1/transfers", get(crate::transfers::list).post(crate::transfers::enqueue))
         .route("/api/v1/transfers/{id}", put(crate::transfers::change).delete(crate::transfers::remove))
         .route("/api/v1/saved/stream/{client}/{ticket}", get(crate::transfers::stream))
@@ -193,7 +195,7 @@ pub(crate) fn entry(app: &Shared, row: Entry, artwork_base: &str, portal: &crate
     let artwork = resolve_entry_artwork(&raw, artwork_base);
     let logo_available = row.item.kind == "live" && app.channel_logos.has_logo(&row.item.title, &raw);
     let catchup = row.item.kind == "live" && media_hub_providers::stalker::archive_enabled(&raw)
-        && portal.archive_cache.available(&portal.archive_scope(), &row.item.id);
+        && app.archive_cache.available(&portal.archive_scope(), &row.item.id);
     let year = media_hub_providers::stalker::field(&raw, &["year"]);
     let mut obj = json!({"id": row.item.id, "kind": row.item.kind, "parent": row.item.parent,
         "title": row.item.title, "channel_number": row.channel_number, "added": row.item.added, "favorite": row.favorite, "portal_favorite": row.portal_favorite,

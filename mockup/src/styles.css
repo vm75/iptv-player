@@ -834,3 +834,25 @@ html.tv:not(.browser-client) .shell .browse-layout > section[data-browse-pane="r
   }
   html:not(.tv) .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar { display: block; width: 8px; }
 }
+
+.catchup-list-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.catchup-list-header h3 { margin: 0; }
+.catchup-list-header .icon-button { flex: none; color: var(--accent); }
+.catchup-refresh-spinning { animation: catchup-spin 1s linear infinite; }
+@keyframes catchup-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .catchup-refresh-spinning { animation: none; } }
+
+/* The Catch-up page and its list header stay fixed; only rows scroll. */
+@media (min-width: 651px) {
+  .shell.page-catchup { grid-template-rows: minmax(0,1fr); }
+  .shell.page-catchup > main { display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden; }
+  .shell.page-catchup .heading { flex:none; }
+  .shell.page-catchup .catch-layout { flex:1; min-height:0; grid-template-rows:minmax(0,1fr); align-items:stretch; }
+  .shell.page-catchup .catch-layout > .panel { min-height:0; min-width:0; height:auto; overflow-y:auto; }
+}
+.shell .catch-layout > .catch-channels { display:flex; flex-direction:column; overflow:hidden; }
+.catch-channels > :not(.catchup-channel-rows) { flex:none; }
+.catchup-channel-rows { flex:1; min-height:0; overflow-y:auto; scrollbar-width:thin; padding:3px; margin:-3px; }
+html.tv .catchup-channel-rows { scrollbar-width:none; }
+html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
+@media (max-width:650px) { .catchup-channel-rows { max-height:40dvh; } }

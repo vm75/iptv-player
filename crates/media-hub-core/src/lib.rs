@@ -73,6 +73,10 @@ pub enum Command {
         profile: i64, channel: String, date: String,
         reply: Reply<Vec<media_hub_providers::stalker::ArchiveProgram>>,
     },
+    ArchiveProbe {
+        profile: i64, channel: String, date: String, page: usize,
+        reply: Reply<Option<bool>>,
+    },
     Capture {
         account: String,
         selection: Selection,
@@ -179,6 +183,7 @@ pub fn worker_with_store(
                 Command::Finish(..) => "worker.finish",
                 Command::Epg { .. } => "worker.epg",
                 Command::ArchiveGuide { .. } => "worker.archive_guide",
+                Command::ArchiveProbe { .. } => "worker.archive_probe",
                 Command::Disconnect => "worker.disconnect",
                 Command::Shutdown(..) => "worker.shutdown",
             });
@@ -600,6 +605,17 @@ pub fn worker_with_store(
                             let _ = reply.send(Err(error));
                         }
                     }
+                    continue;
+                }
+                Command::ArchiveProbe { profile, channel, date, page, reply } => {
+                    let account = if let Some(store) = &store {
+                        store.run(move |db| db.profile_account(profile)).await.ok()
+                    } else { active_account.clone() };
+                    let result = match portal.as_mut().filter(|_| account.is_some() && account == active_account) {
+                        Some(owner) => owner.archive_probe(&channel,&date,page).await.map_err(|e|e.to_string()),
+                        None => Err("Connect to this channel's portal first".into()),
+                    };
+                    let _ = reply.send(result);
                     continue;
                 }
                 Command::ArchiveGuide { profile, channel, date, reply } => {
