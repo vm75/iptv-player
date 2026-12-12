@@ -239,6 +239,14 @@ impl Library {
         self.db.query_row("SELECT date('now','localtime'),strftime('%H:%M','now','localtime'),date('now','localtime','-1 day')",[],
             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
     }
+    /// The same seven calendar dates exposed by the catch-up client, newest first.
+    pub fn archive_days(&self, day: &str) -> Result<Vec<String>> {
+        let mut stmt = self.db.prepare("WITH RECURSIVE days(n) AS (
+            SELECT 0 UNION ALL SELECT n+1 FROM days WHERE n<6)
+            SELECT date(?1, '-' || n || ' days') FROM days ORDER BY n")?;
+        let rows = stmt.query_map([day], |r| r.get(0))?;
+        rows.collect()
+    }
     // Check only real categories enabled by at least one account profile.
     // A channel belonging to multiple enabled categories is still scanned once.
     pub fn archive_candidates(&self, account: &str) -> Result<Vec<(String,String)>> {
