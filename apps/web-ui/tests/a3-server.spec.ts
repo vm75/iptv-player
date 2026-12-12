@@ -299,6 +299,9 @@ test.beforeEach(async ({ page }) => {
         if (localStorage.getItem('test-second-catchup-channel')) {
           items.push({ id: 'p2', title: 'Archived highlights', start: now - 3600, end: now - 1200 });
         }
+        if (localStorage.getItem('test-slow-catchup')) {
+          setTimeout(() => reply({status,data:{items}}), 800); return;
+        }
         data = { items };
       }
       else if (path === 'search') data = { items: [movie(), series, channel], limit: 100 };
@@ -1626,6 +1629,14 @@ test('Catch-up follows the channel, recordings, dates and Back focus paths', asy
   await page.keyboard.press('ArrowRight');
   await expect(activeDate).toBeFocused();
   await expect(activeDate).toHaveText(originalDate);
+  await page.keyboard.press('ArrowRight');
+  await expect(activeDate).toBeFocused();
+  await expect(activeDate).toHaveText('Today');
+  for (let i=0;i<9;i++) await page.keyboard.press('ArrowLeft');
+  await expect(dates.locator('button:focus')).toHaveCount(1);
+  for (let i=0;i<9;i++) await page.keyboard.press('ArrowRight');
+  await expect(activeDate).toHaveText('Today');
+  await expect(activeDate).toBeFocused();
   await expect(watch).toBeVisible();
   await page.keyboard.press('ArrowUp');
   await expect(back).toBeFocused();
@@ -1642,7 +1653,13 @@ test('Catch-up follows the channel, recordings, dates and Back focus paths', asy
   await page.keyboard.press('ArrowUp');
   await expect(firstChannel).toBeFocused();
   await expect(firstChannel).toHaveAttribute('aria-pressed', 'true');
+  await expect(activeDate).toHaveText('Today');
   await expect(watch).toBeVisible();
+  // Holding Up must not escape the channel list even when already at its top.
+  await page.keyboard.down('ArrowUp');
+  for (let i=0;i<8;i++) await page.keyboard.down('ArrowUp');
+  await page.keyboard.up('ArrowUp');
+  await expect(firstChannel).toBeFocused();
   await page.keyboard.press('ArrowUp');
   const refresh = page.getByRole('button', {name:'Refresh catch-up availability', exact:true});
   await expect(refresh).toBeFocused();
@@ -1652,6 +1669,7 @@ test('Catch-up follows the channel, recordings, dates and Back focus paths', asy
   await expect(refresh).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(firstChannel).toBeFocused();
+  await expect(watch).toBeVisible();
   await page.keyboard.press('ArrowRight');
   await expect(watch).toBeFocused();
   await page.keyboard.press('ArrowLeft');
@@ -1936,4 +1954,43 @@ test('failed archive refresh preserves advertised availability', async ({page}) 
   await refresh.click();
   await expect(refresh).toHaveAttribute('aria-busy','false');
   await expect(page.locator('.catch-channels').getByText('Authorized test channel',{exact:true})).toBeVisible();
+});
+
+test('Catch-up refuses entry to dates or recordings while the selected channel is loading, and resets to Today', async ({page}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('test-second-catchup-channel','1');
+    localStorage.setItem('test-slow-catchup','1');
+  });
+  await page.goto('/');
+  await page.getByRole('link',{name:'Live TV',exact:true}).click();
+  await page.getByRole('button',{name:'Catch-up',exact:true}).click();
+  const channels = page.locator('.catch-channels');
+  const first = channels.getByRole('button',{name:/^Authorized test channel/});
+  const second = channels.getByRole('button',{name:/^Second archived channel/});
+  const dates = page.locator('.dates');
+  const guide = page.locator('.guide');
+  const watch = guide.getByRole('button',{name:'Watch Archived match',exact:true});
+  await expect(watch).toBeVisible();
+  await dates.getByRole('button',{name:'Today',exact:true}).click();
+  await page.keyboard.press('ArrowLeft');
+  await expect(dates.getByRole('button',{pressed:true})).not.toHaveText('Today');
+  await second.click();
+  await expect(dates.getByRole('button',{pressed:true})).toHaveText('Today');
+  await expect(guide).toHaveAttribute('aria-busy','true');
+  await page.keyboard.press('ArrowRight');
+  await expect(second).toBeFocused();
+  await expect(watch).toBeVisible();
+  await expect(second).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(watch).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(second).toBeFocused();
+  await page.keyboard.down('ArrowUp');
+  for(let i=0;i<8;i++) await page.keyboard.down('ArrowUp');
+  await page.keyboard.up('ArrowUp');
+  await expect(first).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(channels.getByRole('button',{name:'Refresh catch-up availability',exact:true})).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('button',{name:'Back',exact:true})).toBeFocused();
 });

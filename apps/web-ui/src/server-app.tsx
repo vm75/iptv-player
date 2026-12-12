@@ -1187,6 +1187,8 @@ function catchupDays() {
 function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, openDownloads, initialChannel }: Actions & { initialChannel?: ServerItem }) {
   const days = useMemo(catchupDays, []);
   const [dayIndex, setDayIndex] = useViewState('catchup-day', 6);
+  const guide = useRef<HTMLElement>(null);
+  const [dayChannel, setDayChannel] = useViewState('catchup-day-channel', initialChannel?.id ?? '');
   const [selectedId, setSelectedId] = useViewState('catchup-channel', initialChannel?.id ?? '');
   const [archiveRevision, setArchiveRevision] = useState(0);
   const [scanRunning, setScanRunning] = useState(false);
@@ -1201,7 +1203,15 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
   const channelsResult = useLoad('catchup-channels', revisions.liveCatalog + scanRevision, async () => (await api.catchupChannels()).items);
   const available = channelsResult.value ?? (initialChannel?.catchup ? [initialChannel] : []);
   const channel = available.find(item => item.id === selectedId) ?? available[0];
-  const selectedDay = days[dayIndex] ?? days[6];
+  const changedChannel = dayChannel !== (channel?.id ?? '');
+  const currentDay = changedChannel ? days.length - 1 : dayIndex;
+  const selectedDay = days[currentDay] ?? days[6];
+  useLayoutEffect(() => {
+    if (!changedChannel) return;
+    setDayChannel(channel?.id ?? '');
+    setDayIndex(days.length - 1);
+    guide.current?.scrollTo({ top: 0, behavior: 'instant' });
+  }, [channel?.id, changedChannel]);
   const archive = useLoad('archive:' + (channel?.id ?? '') + ':' + selectedDay.date, revisions.epg + archiveRevision,
     () => api.archive(channel!.id, selectedDay.date), !!channel, browseSelectionDelay);
 
@@ -1264,15 +1274,15 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
             trailing={<Favorite title={item.title} active={item.favorite} action={() => favorite(item)} />} />
         </div>) : !channelsResult.loading && <Empty>No catch-up channels available</Empty>}</div>
       </aside>
-      <section className="panel guide" data-browse-pane="results">
+      <section ref={guide} className="panel guide" data-browse-pane="results" aria-busy={archive.loading}>
         {channel ? <>
           <h2>{channel.title}</h2>
           <p className="accent">⌁ Catch-up available</p>
           <div className="dates" data-browse-toolbar="results">
-            <IconButton label="Previous day" disabled={dayIndex <= 0} onClick={() => setDayIndex(Math.max(0, dayIndex - 1))}><ChevronLeft /></IconButton>
-            {days.map((entry, index) => <Button selectOnFocus key={entry.date} data-focus-id={'date:' + entry.date} primary={index === dayIndex} aria-pressed={index === dayIndex}
+            <IconButton label="Previous day" disabled={currentDay <= 0} onClick={() => setDayIndex(Math.max(0, currentDay - 1))}><ChevronLeft /></IconButton>
+            {days.map((entry, index) => <Button selectOnFocus key={entry.date} data-focus-id={'date:' + entry.date} primary={index === currentDay} aria-pressed={index === currentDay}
               onClick={() => setDayIndex(index)}>{entry.short}</Button>)}
-            <IconButton label="Next day" disabled={dayIndex >= days.length - 1} onClick={() => setDayIndex(Math.min(days.length - 1, dayIndex + 1))}><ChevronRight /></IconButton>
+            <IconButton label="Next day" disabled={currentDay >= days.length - 1} onClick={() => setDayIndex(Math.min(days.length - 1, currentDay + 1))}><ChevronRight /></IconButton>
           </div>
           <h3>{selectedDay.heading} · Recorded programs</h3>
           <Status result={archive} retry={() => setArchiveRevision(value => value + 1)} />

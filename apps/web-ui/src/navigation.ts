@@ -110,6 +110,12 @@ function directionalTarget(active: HTMLElement, candidates: HTMLElement[], [dx, 
 
 // Keep repeated vertical movement inside the current collection.
 function verticalCollection(active: HTMLElement) {
+  const catchChannels = active.closest('.catch-channels');
+  if (catchChannels) {
+    // Header controls are single-tap exits, never part of a held scroll.
+    if (active.matches('[data-list-config]')) return { scope: active, items: [active] };
+    if (active.matches('.row-main')) return { scope: catchChannels, items: controls(catchChannels).filter(item => item.matches('.row-main')) };
+  }
   if (active.closest('dialog[open], .player-overlay, .fixture-fullscreen, .tv-fullscreen, [data-browse-toolbar], .season-actions')) return;
   const grid = active.closest('.poster-grid');
   if (grid && active.matches('.card-link')) return { scope: grid, items: controls(grid).filter(item => item.matches('.card-link')) };
@@ -409,41 +415,57 @@ export function useDirectionalFocus() {
         if (axis && category?.matches('.catch-channels') && result?.matches('.guide')) {
           const [horizontal, vertical] = axis;
           const dates = result.querySelector('.dates');
-          const selectedChannel = category.querySelector<HTMLElement>('.selected .row-main')
-            ?? category.querySelector<HTMLElement>('.row-main');
-          const firstRecordingControl = result.querySelector<HTMLElement>('.program, [role="alert"] button');
-
+          const channels = controls(category).filter(item => item.matches('.row-main'));
+          const selectedChannel = channels.find(item => item.getAttribute('aria-pressed') === 'true') ?? channels[0];
+          const refresh = category.querySelector<HTMLElement>('[data-list-config]');
+          const programs = controls(result).filter(item => item.matches('.program'));
+          const firstRecording = programs[0];
+          const rows = [...result.querySelectorAll('.catchup-program')];
           if (toolbar && toolbar === top) {
             const origin = toolbarOrigins.get(toolbar);
-            return move(vertical > 0 ? (origin?.isConnected ? origin : firstRecordingControl ?? selectedChannel) : undefined);
+            return move(vertical > 0 ? (origin?.isConnected ? origin : refresh ?? selectedChannel) : undefined);
           }
-          const refresh = category.querySelector<HTMLElement>('[data-list-config]');
-          const firstChannel = category.querySelector<HTMLElement>('.row-main');
-          if (refresh && active === refresh) {
-            if (vertical > 0) return move(firstChannel);
+          if (active === refresh) {
+            if (vertical > 0) return move(channels[0]);
             if (vertical < 0) return enterToolbar();
+            return move(horizontal < 0 ? sidebarEntry : undefined);
+          }
+          if (category.contains(active)) {
             if (horizontal < 0) return move(sidebarEntry);
+            if (horizontal > 0) {
+              // No deferred entry, date fallback, or error-button fallback.
+              // A new Right press is required once recordings are ready.
+              if (!firstRecording || result.getAttribute('aria-busy') === 'true') return move();
+              paneOrigins.set(result, active);
+              return move(firstRecording);
+            }
+            const rowControl = active.closest('.row')?.querySelector<HTMLElement>('.row-main');
+            const index = rowControl ? channels.indexOf(rowControl) : -1;
+            if (index === 0 && vertical < 0) return move(refresh);
+            return move(index >= 0 ? channels[index + vertical] : undefined);
           }
-          if (refresh && active === firstChannel && vertical < 0) return move(refresh);
-          if (category.contains(active) && horizontal > 0) {
-            if (firstRecordingControl) return enterPane(result);
-            paneOrigins.set(result, active);
-            return enterToolbar(dates);
-          }
-          if (dates && toolbar === dates && vertical > 0) {
+          if (dates && toolbar === dates) {
+            if (horizontal) {
+              const buttons = controls(dates);
+              return move(buttons[buttons.indexOf(active) + horizontal]);
+            }
+            if (vertical < 0) return enterToolbar();
+            if (result.getAttribute('aria-busy') === 'true' || !firstRecording) return move();
             const origin = toolbarOrigins.get(dates);
-            if (firstRecordingControl) return move(origin && result.contains(origin) ? origin : firstRecordingControl);
-            const channelOrigin = paneOrigins.get(result);
-            return move(channelOrigin?.isConnected ? channelOrigin : selectedChannel);
+            return move(origin?.isConnected && origin.closest('.catchup-program') ? origin : firstRecording);
           }
-          if (result.contains(active) && !toolbar) {
+          if (result.contains(active)) {
             const row = active.closest('.catchup-program');
-            if (vertical < 0 && !row?.previousElementSibling?.matches('.catchup-program')) return enterToolbar(dates);
+            if (!row) return move(horizontal < 0 ? selectedChannel : undefined);
             if (horizontal < 0) {
               const origin = paneOrigins.get(result);
-              return move(origin?.isConnected ? origin : selectedChannel);
+              return move(origin?.isConnected && category.contains(origin) ? origin : selectedChannel);
             }
-            if (horizontal > 0) return move(row ? directionalTarget(active, controls(row), axis, true) : undefined);
+            if (horizontal > 0) return move(directionalTarget(active, controls(row), axis, true));
+            const index = rows.indexOf(row);
+            if (index === 0 && vertical < 0) return enterToolbar(dates);
+            const adjacent = rows[index + vertical];
+            return move(adjacent ? nearestByX(active, controls(adjacent)) : undefined);
           }
         }
 
@@ -802,6 +824,11 @@ export function useDirectionalFocus() {
           event.altKey || event.ctrlKey || event.metaKey ||
           active.closest('dialog[open], .player-overlay, .fixture-fullscreen, .tv-fullscreen') ||
           document.querySelector('dialog[open], .player-overlay, .fixture-fullscreen, .tv-fullscreen')) {
+        navigate(event); return;
+      }
+      // Catch-up owns its strict directional graph. Generic reverse-region
+      // memory must not override a blocked edge or jump into the date strip.
+      if (active.closest('.catch-layout, .page-catch-up .heading, .page-catchup .heading')) {
         navigate(event); return;
       }
       const screen = navigationScreen();

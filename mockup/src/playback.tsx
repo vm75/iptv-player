@@ -208,7 +208,7 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
     <div className="live-layout">
       <Categories section="Live TV" value={category} change={changeCategory} />
       <section ref={channelList} data-browse-pane="channels" className={`panel channel-list ${list ? 'compact-channels' : ''}`}><h3>{category} {category === 'All Channels' && '(684)'}</h3>
-        <div className="catchup-channel-rows">{available.length ? available.map(item => <div key={item.id} className={`channel-row ${channel.id === item.id ? 'selected' : ''}`}>
+        {available.length ? available.map(item => <div key={item.id} className={`channel-row ${channel.id === item.id ? 'selected' : ''}`}>
           <HoldButton data-navigation="preview-on-focus" aria-current={channel.id === item.id || undefined}
             onFocus={() => {
               if (!isDirectionalSelection() || item.id === channel.id || full || actionChannel) return;
@@ -265,7 +265,12 @@ const dates = ['Wed 2', 'Thu 3', 'Fri 4', 'Sat 5', 'Sun 6', 'Mon 7', 'Today'];
 export function Catchup() {
   const { route, go, visible, profile, favorite, download } = useSession();
   const channel = getMedia(route[1] ?? 'sky');
-  const [day, setDay] = useState(5);
+  const [day, setDay] = useState(dates.length - 1);
+  const guide = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    setDay(dates.length - 1);
+    guide.current?.scrollTo({ top: 0, behavior: 'instant' });
+  }, [channel.id]);
   const [scanRunning, setScanRunning] = useState(false);
   useEffect(() => {
     if (!scanRunning) return;
@@ -283,8 +288,8 @@ export function Catchup() {
   }, []);
   return <><Heading title="Live TV / Catch-up" browseToolbar="heading" back={() => go(`live/${channel.id}`)} />
     <div className="catch-layout"><aside ref={channelList} className="panel catch-channels" data-browse-pane="categories"><div className="catchup-list-header"><h3>Catch-up channels</h3><IconButton label="Refresh catch-up availability" aria-busy={scanRunning} aria-disabled={scanRunning} data-list-config="" onClick={() => setScanRunning(true)}><RefreshCw className={scanRunning ? 'catchup-refresh-spinning' : ''} /></IconButton></div><small>Channels with advertised or verified recordings</small>{scanRunning && <small role="status">Checking yesterday’s recordings…</small>}
-      {available.length ? available.map(item => <div className={item.id === channel.id ? 'selected' : ''} key={item.id}><Row selectOnFocus selected={item.id === channel.id} title={item.title} detail="Catch-up available" open={() => { if (channel.id !== item.id) go(`catchup/${item.id}`); }} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} /></div>) : <Empty />}</div>
-    </aside><section className="panel guide" data-browse-pane="results"><h2>{channel.title}</h2><p className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up available · Up to 7 days (example)</p>
+      <div className="catchup-channel-rows">{available.length ? available.map(item => <div className={item.id === channel.id ? 'selected' : ''} key={item.id}><Row selectOnFocus selected={item.id === channel.id} title={item.title} detail="Catch-up available" open={() => { if (channel.id !== item.id) go(`catchup/${item.id}`); }} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} /></div>) : <Empty />}</div>
+    </aside><section ref={guide} className="panel guide" data-browse-pane="results"><h2>{channel.title}</h2><p className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up available · Up to 7 days (example)</p>
       <div className="dates" data-browse-toolbar="results"><IconButton label="Previous day" disabled={day === 0} onClick={() => setDay(day - 1)}><ChevronLeft /></IconButton>
         {dates.map((date, index) => <Button selectOnFocus key={date} primary={index === day} aria-pressed={index === day} onClick={() => setDay(index)}>{date}</Button>)}
         <IconButton label="Next day" disabled={day === dates.length - 1} onClick={() => setDay(day + 1)}><ChevronRight /></IconButton>

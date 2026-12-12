@@ -22,9 +22,9 @@ const routes = [
   'youtube', 'youtube/Veritasium', 'settings/YouTube', 'pair', 'youtube-player/light',
 ];
 const modals = [
-  ['Category settings/Live TV.png', 'live/sky', 'Manage Live TV categories'],
-  ['Category settings/Movies.png', 'movies', 'Manage Movies categories'],
-  ['Category settings/TV Series.png', 'series', 'Manage TV Series categories'],
+  ['Category settings/Live TV.png', 'live/sky', 'Edit categories'],
+  ['Category settings/Movies.png', 'movies', 'Edit categories'],
+  ['Category settings/TV Series.png', 'series', 'Edit categories'],
   ['Download confirmation/Season.png', 'series/stranger', 'Download season 3'],
   ['YouTube/Connect Google account.png', 'settings/YouTube', 'Connect Google'],
 ];
@@ -64,7 +64,7 @@ test('capture and compare every export', async ({ page }, info) => {
     await page.addStyleTag({ content: browseReferenceFont });
     await page.evaluate(() => document.fonts.ready);
     const browse = currentBrowseViews.get(route);
-    const current = !modal ? browse : browse && modal.startsWith('Manage ') ? 'category-' + browse : undefined;
+    const current = !modal ? browse : browse && modal === 'Edit categories' ? 'category-' + browse : undefined;
     const screenshot = modal ? await page.getByRole('dialog').screenshot() : await page.screenshot();
     const reference = current ? join('current', current + '.png') : file;
     if (['all', 'changed'].includes(info.config.updateSnapshots)) {
