@@ -154,6 +154,16 @@ test('browser Back and Forward restore routes and catalog state without adding e
 });
 
 test('live preview expands and returns to the focused row with the same lease', async ({ page, browser, request }) => {
+  // Recent Chrome versions advertise native HLS. Exercise that capability
+  // even on Chromium builds where native HLS is not available.
+  if (process.env.MEDIA_HUB_BROWSER_TEST_FORMAT !== 'webm') {
+    await page.addInitScript(() => {
+      const original = HTMLMediaElement.prototype.canPlayType;
+      HTMLMediaElement.prototype.canPlayType = function (type: string) {
+        return type.toLowerCase() === 'application/vnd.apple.mpegurl' ? 'maybe' : original.call(this, type);
+      };
+    });
+  }
   let segment: string | undefined;
   page.on('response', response => { if (response.url().includes('?part=') && response.headers()['content-type'] === 'video/mp2t') segment = response.url(); });
   await signIn(page, 'b'.repeat(64));
@@ -166,7 +176,12 @@ test('live preview expands and returns to the focused row with the same lease', 
   await expect(channel.locator('img')).toHaveClass(/is-loaded/);
   const video = page.locator('video');
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(0);
-  if (process.env.MEDIA_HUB_BROWSER_TEST_FORMAT !== 'webm') expect(segment).toBeTruthy();
+  if (process.env.MEDIA_HUB_BROWSER_TEST_FORMAT !== 'webm') {
+    expect(segment).toBeTruthy();
+    expect(await video.evaluate(element => element.canPlayType('application/vnd.apple.mpegurl'))).toBe('maybe');
+    // hls.js attaches a MediaSource blob rather than the native playlist URL.
+    expect(await video.evaluate(element => element.currentSrc)).toMatch(/^blob:/);
+  }
   const other = await browser.newPage({ baseURL: new URL(page.url()).origin });
   try {
     await signIn(other, 'b'.repeat(64));

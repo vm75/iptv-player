@@ -103,10 +103,17 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
       video.load();
     };
     emit(video);
-    if (media.kind === 'hls' && !video.canPlayType('application/vnd.apple.mpegurl')) {
+    if (media.kind === 'hls') {
       void import('hls.js').then(({ default: Hls }) => {
         if (listeners.signal.aborted) return;
-        if (!Hls.isSupported()) throw new Error();
+        // Prefer MSE playback: Chromium's native HLS demuxer can stall on
+        // otherwise playable IPTV streams even when canPlayType reports support.
+        if (!Hls.isSupported()) {
+          if (!video.canPlayType('application/vnd.apple.mpegurl')) throw new Error();
+          video.src = media.url;
+          play(video, !media.onDemand);
+          return;
+        }
         hls = new Hls({ enableWorker: false });
         hls.on(Hls.Events.ERROR, (_, failure) => {
           if (!failure.fatal || listeners.signal.aborted) return;
