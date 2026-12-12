@@ -95,7 +95,12 @@ fn start(app: Shared, grant: Grant, force: bool) {
             let raw: Value=serde_json::from_str(&raw).ok()?;
             archive_enabled(&raw).then_some(id)
         }).collect();
+        let candidate_count = candidates.len();
+        eprintln!("catchup refresh start date={yesterday} candidates={candidate_count}");
         if candidates.is_empty() { return; }
+        let mut positive = 0usize;
+        let mut negative = 0usize;
+        let mut inconclusive = 0usize;
         let mut completed = true;
         'channels: for id in candidates {
             let mut outcome = None;
@@ -108,12 +113,13 @@ fn start(app: Shared, grant: Grant, force: bool) {
                     };
                     if portal.archive_scope()!=scope { completed=false; break 'channels; }
                     if portal.connect(&mut connection,grant.base_profile).await.is_err() {
+                        completed=false;
                         break 'channels;
                     }
                     let (reply, done)=oneshot::channel();
                     if portal.commands.send(Command::ArchiveProbe {
                         profile:grant.base_profile,channel:id.clone(),date:yesterday.clone(),page,reply
-                    }).is_err() { break 'channels; }
+                    }).is_err() { completed=false; break 'channels; }
                     // Wait only for one provider page, then release the lock.
                     done.await
                 };
@@ -129,13 +135,21 @@ fn start(app: Shared, grant: Grant, force: bool) {
                     _ => break, // Preserve the last verified value.
                 }
             }
+            media_hub_core::diagnostics::log(format_args!(
+                "catchup channel index={} outcome={outcome:?}", positive + negative + inconclusive + 1));
             if let Some(available)=outcome {
                 let (key,channel)=(scope.clone(),id.clone());
                 if app.store.run(move |db|db.set_archive_availability(&key,&channel,available)).await.is_ok() {
                     app.archive_cache.set(scope.clone(),id,available);
+                    if available { positive += 1; } else { negative += 1; }
+                } else {
+                    inconclusive += 1;
                 }
+            } else {
+                inconclusive += 1;
             }
         }
+        eprintln!("catchup refresh end date={yesterday} candidates={candidate_count} available={positive} unavailable={negative} inconclusive={inconclusive} completed={completed}");
         if completed && portal.archive_scope()==scope {
             let _=app.store.run(move |db|db.set_archive_scan_day(&scope,&day)).await;
         }
