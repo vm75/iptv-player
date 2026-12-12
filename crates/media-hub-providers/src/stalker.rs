@@ -142,6 +142,10 @@ pub struct Page {
 }
 impl Page {
     pub fn total_pages(&self) -> usize { self.total_items.div_ceil(self.page_size.max(1)).max(1) }
+    fn incomplete_archive_page(&self, p: usize) -> bool {
+        self.rows.is_empty() && self.reported_total.is_some_and(|total|
+            total > p.saturating_sub(1).saturating_mul(self.page_size))
+    }
 }
 #[derive(Clone)]
 pub struct Playback {
@@ -806,7 +810,7 @@ impl Stalker {
         }
         if available { return Ok(Some(true)); }
         // A page that contradicts the reported item count cannot establish absence.
-        if data.rows.is_empty() && data.reported_total.is_some_and(|total| total > (p-1).saturating_mul(data.page_size)) {
+        if data.incomplete_archive_page(p) {
             return Err(Error::Response("incomplete archive page"));
         }
         if data.total_pages() > 200 { return Err(Error::Response("archive page limit")); }
@@ -1091,6 +1095,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn archive_empty_page_must_agree_with_pagination() {
+        let missing = page(json!({"data":[],"total_items":15,"max_page_items":7})).unwrap();
+        assert!(missing.incomplete_archive_page(1));
+        assert!(missing.incomplete_archive_page(3));
+        assert!(!missing.incomplete_archive_page(4));
+        let empty = page(json!({"data":[],"total_items":0,"max_page_items":7})).unwrap();
+        assert!(!empty.incomplete_archive_page(1));
+    }
     #[test] fn page_counts() {
         let p = page(json!({"data":[{}],"total_items":"15","max_page_items":"7"})).unwrap();
         assert_eq!(p.total_pages(),3);
